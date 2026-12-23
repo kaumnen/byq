@@ -1,5 +1,8 @@
-/// JSON strings and characters.
+/// What the JSON printer and reader share.
 namespace byq.json
+
+/// goccy/go-json fails when arrays and objects are nested deeper. Printing them takes yq too long to find out.
+priv const MAX_DEPTH: u64 = 10000
 
 /// Bytes in the UTF-8 character at `i`, 0 when there is none that Go would take.
 priv fn char_len(b: [u8], i: u64, end: u64) -> u64 {
@@ -14,6 +17,14 @@ priv fn char_len(b: [u8], i: u64, end: u64) -> u64 {
     if d < low || d > high { return 0 }
     for k in i + 2..i + n { if b[k] & 0xc0 != 0x80 { return 0 } }
     n
+}
+
+/// The end of the digits at `from`.
+@inline
+priv fn digits_end(b: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < b.len && b[i] >= '0' && b[i] <= '9' { i += 1 }
+    i
 }
 
 /// Where the characters end that a string can have as they are: ascii without controls, `"` and `\`.

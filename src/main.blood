@@ -50,22 +50,26 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
     let end: u64 = w.e.src.len()
     if end >= 1 << 31 { fail Unsupported { what: "input over 2 GB" } }
     let b: [u8] = w.e.src.view_range(from, end)
-    if std.bytes.starts_with(b, b"\xff\xfe") || std.bytes.starts_with(b, b"\xfe\xff") {
+    let is_json: bool = o.input == Format.Json
+    if !is_json && (std.bytes.starts_with(b, b"\xff\xfe") || std.bytes.starts_with(b, b"\xfe\xff")) {
         fail Unsupported { what: "UTF-16 input" }
     }
     // eval-all only does this for the first file
     let later: bool = o.together && index > 0
-    let lead: Lead = if later { Lead { text: std.bytes.Bytes.new() } } else { read_lead(b) }
+    let lead: Lead = if later || is_json { Lead { text: std.bytes.Bytes.new() } } else { read_lead(b) }
     let parser: yaml.Parser = if later { yaml.Parser.whole(from) } else { yaml.Parser.new(lead.from, lead.line) }
+    let reader: json.Reader = json.Reader.new(from)
     let at: yaml.Origin = yaml.Origin {
         file: index.to_u32()
         from: if later { from.to_u32() } else { lead.from.to_u32() }
-        line: lead.line.to_u32()
+        // nodes from json have no line in yq
+        line: if is_json { 0 } else { lead.line.to_u32() }
         together: o.together
     }
     loop {
         if !o.together { w.e.clear() }
-        let root: Option<u32> = parser.next(w.e.src.view_of(), mut w.e.t)?
+        let root: Option<u32> = if is_json { reader.next(w.e.src.view_of(), mut w.e.t)? }
+            else { parser.next(w.e.src.view_of(), mut w.e.t)? }
         // only comments: yq prints them with an empty node
         let empty: bool = root is .None
         if empty && (at.doc > 0 || lead.text.len() == 0) { break }
@@ -107,7 +111,6 @@ priv fn all(mut w: Work, o: Opts) needs { World, std.sys.Stdio } fails { Bad, Un
 
 priv fn start() needs { World, std.sys.Stdio } fails { Bad, Unsupported, std.sys.IoError } {
     let o: Opts = parse_args(std.os.args())?
-    if o.input != Format.Yaml { fail Unsupported { what: "json files" } }
     let w: Work = Work { e: Eval.new(), p: Printer.new() }
     w.e.merge_to_spec = o.merge_to_spec
     let expr: str = if !o.pretty { o.expr.clone() } else if o.expr == "" { PRETTY.clone() } else { "${o.expr} | $PRETTY" }

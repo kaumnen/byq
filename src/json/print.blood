@@ -1,9 +1,6 @@
 /// `Tree` to JSON. Ported from yq's encoder_json.go and candidate_node_json.go, with the bytes of goccy/go-json.
 namespace byq.json
 
-/// Deeper than this goccy/go-json gives up, long after yq got too slow to find out.
-priv const MAX_DEPTH: u64 = 10000
-
 /// An array or object that is not finished.
 @derive(Copy)
 priv struct Open {
@@ -92,7 +89,8 @@ priv fn scalar(t: byq.yaml.Tree, src: [u8], n: byq.yaml.Node, mut out: std.bytes
     let custom: bool = false
     let tag: u16 = n.tag
     if tag == byq.yaml.TAG_AUTO { tag = byq.yaml.resolve(v) }
-    else if tag >= byq.yaml.TAG_OTHER && v.len > 0 && !t.bytes(src, t.tags[(tag - byq.yaml.TAG_OTHER).to_u64()]).starts_with("!!") {
+    else if tag >= byq.yaml.TAG_OTHER && v.len > 0
+        && !t.bytes(src, t.tags[(tag - byq.yaml.TAG_OTHER).to_u64()]).starts_with("!!") {
         custom = true
         tag = guess_tag(v)?
     }
@@ -106,7 +104,9 @@ priv fn scalar(t: byq.yaml.Tree, src: [u8], n: byq.yaml.Node, mut out: std.bytes
 /// The type of a value with a custom tag: yq reads the value as yaml again and takes the tag it gets there.
 priv fn guess_tag(v: [u8]) -> u16 fails { byq.Unsupported } {
     if is_word(v) { return byq.yaml.resolve(v) }
-    if v.starts_with(b"\xff\xfe") || v.starts_with(b"\xfe\xff") { fail byq.Unsupported { what: "UTF-16 in a value with a custom tag" } }
+    if v.starts_with(b"\xff\xfe") || v.starts_with(b"\xfe\xff") {
+        fail byq.Unsupported { what: "UTF-16 in a value with a custom tag" }
+    }
     let lead: byq.Lead = byq.read_lead(v)
     let t: byq.yaml.Tree = byq.yaml.Tree.new()
     let p: byq.yaml.Parser = byq.yaml.Parser.new(lead.from, lead.line)
@@ -169,13 +169,6 @@ priv fn float(v: [u8], mut out: std.bytes.Bytes) fails { byq.Bad } {
 priv fn bad_value(v: [u8], kind: str) -> byq.Bad {
     let s: str = std.text.from_utf8_lossy(v)
     byq.Bad { msg: "cannot write '$s' as a JSON $kind" }
-}
-
-/// The end of the digits at `from`.
-priv fn digits_end(b: [u8], from: u64) -> u64 {
-    let i: u64 = from
-    while i < b.len && b[i] >= '0' && b[i] <= '9' { i += 1 }
-    i
 }
 
 /// A JSON number with a point or an exponent.

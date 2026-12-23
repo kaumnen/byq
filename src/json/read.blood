@@ -1,0 +1,289 @@
+/// JSON to `Tree`. Ported from yq's decoder_json.go and candidate_node_json.go, takes what goccy/go-json takes.
+namespace byq.json
+
+/// An array or object that is not finished.
+@derive(Copy)
+priv struct Parent {
+    priv node: u32
+    priv last: u32 = 0
+    priv map: bool
+    /// how many items an array has, or the key of the next value
+    priv key: u32 = 0
+}
+
+/// Reads one value after another, each is a document.
+pub struct Reader {
+    priv at: u64
+    priv open: Vec<Parent>
+}
+
+/// `from` is where the input starts.
+pub fn Reader.new(from: u64) -> Reader { Reader { at: from, open: [] } }
+
+/// The root of the next document, `.None` at the end of the input.
+/// Fails only after the documents before the mistake, like yq: `1 x` gives a document first.
+pub fn Reader.next(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) -> Option<u32> fails { byq.Bad } {
+    r.at = skip_space(src, r.at)
+    if r.at == src.len { return .None }
+    r.open.clear()
+    let root: u32 = t.nodes.len().to_u32()
+    loop {
+        // here a value starts
+        let c: u8 = byte_at(src, r.at)
+        if c == '{' || c == '[' {
+            if r.start(src, mut t, c == '{')? { continue }
+        } else {
+            let n: byq.yaml.Node = r.scalar(src, mut t, c)?
+            r.hook(mut t, n)
+        }
+        if !r.after(src, mut t)? { return .Some(root) }
+    }
+}
+
+@inline
+priv fn byte_at(src: [u8], i: u64) -> u8 { if i < src.len { src[i] } else { 0 } }
+
+@inline
+priv fn skip_space(src: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < src.len && (src[i] == ' ' || src[i] == '\n' || src[i] == '\t' || src[i] == '\r') { i += 1 }
+    i
+}
+
+@cold
+priv fn unexpected(src: [u8], at: u64) -> byq.Bad {
+    if at >= src.len { return byq.Bad { msg: "JSON ends too early" } }
+    byq.Bad { msg: "unexpected character in JSON at byte $at" }
+}
+
+/// Adds a node to the array or object that is open.
+@inline
+priv fn Reader.hook(mut r: Reader, mut t: byq.yaml.Tree, n: byq.yaml.Node) -> u32 {
+    let id: u32 = t.nodes.len().to_u32()
+    let depth: u64 = r.open.len()
+    let m: byq.yaml.Node = n
+    if depth > 0 {
+        let p: Parent = r.open[depth - 1]
+        if p.last == 0 { t.nodes[p.node].child = id } else { t.nodes[p.last].next = id }
+        r.open[depth - 1].last = id
+        m.parent = p.node
+        m.key = if p.map { p.key } else { byq.yaml.AT_INDEX | p.key }
+        if !p.map { r.open[depth - 1].key = p.key + 1 }
+    }
+    t.nodes.push(m)
+    id
+}
+
+/// An array or object starts. False when it is empty and with that done.
+priv fn Reader.start(mut r: Reader, src: [u8], mut t: byq.yaml.Tree, map: bool) -> bool fails { byq.Bad } {
+    if r.open.len() == MAX_DEPTH { fail byq.Bad { msg: "JSON nested deeper than 10,000 levels" } }
+    let id: u32 = r.hook(mut t, if map { byq.yaml.Node { kind: .Map, tag: byq.yaml.TAG_MAP } }
+        else { byq.yaml.Node { kind: .Seq, tag: byq.yaml.TAG_SEQ } })
+    r.at = skip_space(src, r.at + 1)
+    if byte_at(src, r.at) == (if map { '}' } else { ']' }) { r.at += 1; return false }
+    r.open.push(Parent { node: id, map: map })
+    if map { r.key(src, mut t)? }
+    true
+}
+
+/// Reads a key and the colon, up to where its value starts.
+@inline
+priv fn Reader.key(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) fails { byq.Bad } {
+    if byte_at(src, r.at) != '"' { fail unexpected(src, r.at) }
+    let i: u64 = r.open.len() - 1
+    r.open[i].key = byq.yaml.IS_KEY
+    let text: byq.yaml.Text = r.string(src, mut t)?
+    r.open[i].key = r.hook(mut t, byq.yaml.Node { text: text, tag: byq.yaml.TAG_STR })
+    r.at = skip_space(src, r.at)
+    if byte_at(src, r.at) != ':' { fail unexpected(src, r.at) }
+    r.at = skip_space(src, r.at + 1)
+}
+
+/// After a value: closes what ends here and goes to the next value. False when the document is done.
+@inline
+priv fn Reader.after(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) -> bool fails { byq.Bad } {
+    loop {
+        let depth: u64 = r.open.len()
+        if depth == 0 { return false }
+        let map: bool = r.open[depth - 1].map
+        r.at = skip_space(src, r.at)
+        let c: u8 = byte_at(src, r.at)
+        if c == ',' {
+            r.at = skip_space(src, r.at + 1)
+            if map { r.key(src, mut t)? }
+            return true
+        }
+        if c != (if map { '}' } else { ']' }) { fail unexpected(src, r.at) }
+        r.at += 1
+        r.open.truncate(depth - 1)
+    }
+}
+
+@inline
+priv fn Reader.scalar(mut r: Reader, src: [u8], mut t: byq.yaml.Tree, c: u8) -> byq.yaml.Node fails { byq.Bad } {
+    match c {
+        '"' => byq.yaml.Node { text: r.string(src, mut t)?, tag: byq.yaml.TAG_STR }
+        't' => byq.yaml.Node { text: r.word(src, "true")?, tag: byq.yaml.TAG_BOOL }
+        'f' => byq.yaml.Node { text: r.word(src, "false")?, tag: byq.yaml.TAG_BOOL }
+        'n' => byq.yaml.Node { text: r.word(src, "null")?, tag: byq.yaml.TAG_NULL }
+        _ => r.number(src, mut t)?
+    }
+}
+
+priv fn Reader.word(mut r: Reader, src: [u8], word: [u8]) -> byq.yaml.Text fails { byq.Bad } {
+    let from: u64 = r.at
+    for c in word {
+        if byte_at(src, r.at) != c { fail unexpected(src, r.at) }
+        r.at += 1
+    }
+    range(from, r.at)
+}
+
+@inline
+priv fn range(from: u64, to: u64) -> byq.yaml.Text { byq.yaml.Text { at: from.to_u32(), len: (to - from).to_u32() } }
+
+/// What the side buffer got since `start`.
+priv fn side_from(t: byq.yaml.Tree, start: u64) -> byq.yaml.Text {
+    byq.yaml.Text { at: start.to_u32() | byq.yaml.SIDE, len: (t.side.len() - start).to_u32() }
+}
+
+/// The string that starts here. It stays in the input when it has no escapes and is good UTF-8.
+@inline
+priv fn Reader.string(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) -> byq.yaml.Text fails { byq.Bad } {
+    let from: u64 = r.at + 1
+    let i: u64 = good_end(src, from)
+    if byte_at(src, i) != '"' { return r.odd_string(src, mut t, from, i)? }
+    r.at = i + 1
+    range(from, i)
+}
+
+/// Where the characters end that a string has as they are: at a quote, an escape, a control or a byte that is no UTF-8.
+@inline
+priv fn good_end(src: [u8], from: u64) -> u64 {
+    let i: u64 = plain_end(src, from, src.len)
+    while i < src.len && src[i] >= 0x80 {
+        let n: u64 = char_len(src, i, src.len)
+        if n == 0 { break }
+        i = plain_end(src, i + n, src.len)
+    }
+    i
+}
+
+/// `stop` is the first place where the text is not what the input has.
+priv fn Reader.odd_string(mut r: Reader, src: [u8], mut t: byq.yaml.Tree, from: u64, stop: u64) -> byq.yaml.Text
+    fails { byq.Bad } {
+    let start: u64 = t.side.len()
+    let done: u64 = from
+    let i: u64 = stop
+    loop {
+        let c: u8 = byte_at(src, i)
+        if c < 0x20 { fail unexpected(src, i) }
+        t.side.push_bytes(src[done..i])
+        if c == '"' { break }
+        if c == '\\' { done = unescape(src, i + 1, mut t.side)? } else {
+            t.side.push_scalar(0xfffd)
+            done = i + 1
+        }
+        i = good_end(src, done)
+    }
+    r.at = i + 1
+    side_from(t, start)
+}
+
+/// Reads what follows a backslash and tells where it ends.
+priv fn unescape(src: [u8], at: u64, mut out: std.bytes.Bytes) -> u64 fails { byq.Bad } {
+    let c: u8 = byte_at(src, at)
+    match c {
+        '"' | '\\' | '/' => out.push_byte(c)
+        'b' => out.push_byte(8)
+        'f' => out.push_byte(12)
+        'n' => out.push_byte('\n')
+        'r' => out.push_byte('\r')
+        't' => out.push_byte('\t')
+        'u' => {
+            let .Some(code) = hex4(src, at + 1) else { fail unexpected(src, at) }
+            if code & 0xfc00 == 0xd800 && byte_at(src, at + 5) == '\\' && byte_at(src, at + 6) == 'u' {
+                let low: u32 = hex4(src, at + 7) ?? 0
+                if low & 0xfc00 == 0xdc00 {
+                    out.push_scalar(0x10000 + ((code & 0x3ff) << 10 | (low & 0x3ff)))
+                    return at + 11
+                }
+            }
+            // half of a pair becomes U+FFFD
+            out.push_scalar(code)
+            return at + 5
+        }
+        _ => fail unexpected(src, at)
+    }
+    at + 1
+}
+
+priv fn hex4(src: [u8], at: u64) -> Option<u32> {
+    let v: u32 = 0
+    for i in at..at + 4 {
+        let c: u8 = byte_at(src, i)
+        let x: u8 = c | 0x20
+        if c >= '0' && c <= '9' { v = v << 4 | (c - '0').to_u32() }
+        else if x >= 'a' && x <= 'f' { v = v << 4 | (x - 'a' + 10).to_u32() }
+        else { return .None }
+    }
+    .Some(v)
+}
+
+/// A number ends where it can't go on, so `01` is `0` and then `1`.
+priv fn Reader.number(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) -> byq.yaml.Node fails { byq.Bad } {
+    let from: u64 = r.at
+    let digits: u64 = if byte_at(src, from) == '-' { from + 1 } else { from }
+    let i: u64 = if byte_at(src, digits) == '0' { digits + 1 } else { digits_end(src, digits) }
+    if i == digits { fail unexpected(src, i) }
+    let c: u8 = byte_at(src, i)
+    if c != '.' && c != 'e' && c != 'E' && i - digits <= 15 {
+        r.at = i
+        // yq prints `-0` as `0`
+        return byq.yaml.Node { text: range(if src[digits] == '0' { digits } else { from }, i), tag: byq.yaml.TAG_INT }
+    }
+    if c == '.' {
+        let end: u64 = digits_end(src, i + 1)
+        if end == i + 1 { fail unexpected(src, end) }
+        if byte_at(src, end) | 0x20 != 'e' && is_short(src, digits, i, end) {
+            r.at = end
+            return byq.yaml.Node { text: range(from, end), tag: byq.yaml.TAG_FLOAT }
+        }
+        i = end
+    }
+    if byte_at(src, i) | 0x20 == 'e' {
+        let sign: u8 = byte_at(src, i + 1)
+        let exp: u64 = if sign == '+' || sign == '-' { i + 2 } else { i + 1 }
+        i = digits_end(src, exp)
+        if i == exp { fail unexpected(src, i) }
+    }
+    r.at = i
+    let .Some(x) = byq.go_parse_float(src[from..i]) else { fail byq.Bad { msg: "number in JSON is too big" } }
+    float_node(mut t, x)
+}
+
+/// Go prints a decimal as it is written when a float has room for all its digits, the last one is not 0,
+/// and it is not so big or small that it gets an exponent.
+@inline
+priv fn is_short(src: [u8], from: u64, point: u64, end: u64) -> bool {
+    if end - from > 16 || point - from > 6 || src[end - 1] == '0' { return false }
+    if src[from] != '0' { return true }
+    for i in point + 1..std.num.min(point + 5, end) { if src[i] != '0' { return true } }
+    false
+}
+
+/// yq has only floats here, one that is a whole number becomes an integer.
+priv fn float_node(mut t: byq.yaml.Tree, x: f64) -> byq.yaml.Node {
+    let start: u64 = t.side.len()
+    let tag: u16 = byq.yaml.TAG_INT
+    let limit: f64 = 9223372036854775808.0
+    if x >= -limit && x < limit && x.to_i64().to_f64() == x { byq.go_push_int(mut t.side, .Decimal, x.to_i64()) }
+    else if x == limit && std.os.host_cpu() == std.os.CpuArch.Aarch64 {
+        // Go turns 2^63 into the biggest integer on arm, on x86 it stays a float
+        t.side.push_str("9223372036854775807")
+    } else {
+        tag = byq.yaml.TAG_FLOAT
+        byq.go_push_float(mut t.side, x)
+    }
+    byq.yaml.Node { text: side_from(t, start), tag: tag }
+}

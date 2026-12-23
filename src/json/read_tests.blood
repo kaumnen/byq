@@ -1,0 +1,53 @@
+namespace byq.json
+
+/// Every document as compact JSON.
+priv fn read_all(input: [u8]) -> str {
+    let t: byq.yaml.Tree = byq.yaml.Tree.new()
+    let r: Reader = Reader.new(0)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        while r.next(input, mut t)? is .Some(id) { emit(t, input, id, 0, mut out)? }
+    } catch {
+        byq.Bad { .. } => { out.push_str("bad") }
+        byq.Unsupported { .. } => { out.push_str("unsupported") }
+    }
+    out.into_str_lossy()
+}
+
+test "documents follow each other, also without a space" {
+    assert read_all(" \n") == ""
+    assert read_all("{} [ ]\n01true\"a\"null") == "{}\n[]\n0\n1\ntrue\n\"a\"\nnull\n"
+    assert read_all("[1] x") == "[1]\nbad"
+}
+
+test "broken json" {
+    for s in ["[1,]", "{\"a\":1,}", "[1 2]", "[01]", "{a:1}", "{\"a\"}", "[1}", "[", "\"a", "\"\t\"", "\"\\x\"", "\"\\u12\"",
+        "1.", "-", "1e+", "+1", "nul", "NaN", "1e999", "// a\n1", "\u{feff}1"] {
+        assert read_all(s) == "bad"
+    }
+}
+
+test "numbers go through a float" {
+    assert read_all("[1.0, -0, 1.50, 1E5, 1234567.5, 0.00001]") == "[1,0,1.5,100000,1.2345675e+06,1e-05]\n"
+    assert read_all("[0.0001, 999999.25, 100.0, 1e-999]") == "[0.0001,999999.25,100,0]\n"
+    assert read_all("[9007199254740993, 9223372036854774784, 1e19]") == "[9007199254740992,9223372036854774784,1e+19]\n"
+}
+
+test "strings that are not in the input as they are" {
+    assert read_all("\"\\u00e9\\/\\n\\ud83d\\ude00é\"") == "\"é/\\n😀é\"\n"
+    assert read_all("\"\\ud83d\\ud83d\\ude00\\udc00x\"") == "\"\u{fffd}😀\u{fffd}x\"\n"
+    assert read_all(b"{\"\xff\xc3\\t\":\"\xc3\xa9\"}") == "{\"\u{fffd}\u{fffd}\\t\":\"é\"}\n"
+}
+
+test "nodes know their parents and keys" {
+    let t: byq.yaml.Tree = byq.yaml.Tree.new()
+    let r: Reader = Reader.new(0)
+    assert r.next("{\"a\": [1, {}], \"b\": 2}", mut t)? == .Some(1)
+    // in the order of the input: map, a, list, 1, {}, b, 2
+    let parents: Vec<u32> = [0, 1, 1, 3, 3, 1, 1]
+    let keys: Vec<u32> = [0, byq.yaml.IS_KEY, 2, byq.yaml.AT_INDEX, byq.yaml.AT_INDEX | 1, byq.yaml.IS_KEY, 6]
+    for i in 0..7 {
+        assert t.nodes[i + 1].parent == parents[i]
+        assert t.nodes[i + 1].key == keys[i]
+    }
+}
