@@ -86,6 +86,7 @@ test "yq knows the key that a key had as a value" {
         assert answer(".[\"b\"] | key", "a: 1\n") == "b\n"
         assert answer(".[\"b\"] | key | key", "a: 1\n") == "unsupported"
         assert answer(".a | key | key", "a: 1\n") == ""
+        assert answer("(.[] | key) = \"a\" | array_to_map", "- x\n") == "unsupported"
     }
 }
 

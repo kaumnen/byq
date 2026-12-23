@@ -88,7 +88,10 @@ priv fn Eval.key_node(mut e: Eval, id: u32) -> u32 fails { Unsupported } {
     let text: yaml.Text = e.int_text(index_of(n.key).to_i64())
     // yq says yes to `is_key` for an index that was read from a file
     let key: u32 = if n.key & NEW_INDEX == NEW_INDEX { 0 } else { yaml.IS_KEY }
-    e.t.add(yaml.Node { tag: yaml.TAG_INT, text: text, parent: n.parent, key: key })
+    let new: u32 = e.t.add(yaml.Node { tag: yaml.TAG_INT, text: text, parent: n.parent, key: key })
+    // yq would change the index
+    e.freeze(new)
+    new
 }
 
 /// `level` up, a negative one counts from the root.

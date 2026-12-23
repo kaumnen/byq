@@ -341,10 +341,16 @@ priv fn Eval.mark_shared(mut e: Eval, id: u32) {
     while k != 0 { e.mark_shared(k); k = e.next(k) }
 }
 
+/// Nothing may change `id`, a node that was just made.
+pub fn Eval.freeze(mut e: Eval, id: u32) {
+    e.shared.append_move(std.Vec.filled(id.to_u64() - e.shared.len(), false))
+    e.shared.push(true)
+}
+
 /// To call before a node changes.
 @inline
 pub fn Eval.touch(e: Eval, id: u32) fails { Unsupported } {
-    if id.to_u64() < e.shared.len() && e.shared[id] { fail Unsupported { what: "changing items that `-` left in a list" } }
+    if id.to_u64() < e.shared.len() && e.shared[id] { fail Unsupported { what: "changing something that yq has in two places" } }
 }
 
 /// yq's `UpdateFrom`: `id` gets content, value, tag and what else `from` has. `flags` as for `=`.
