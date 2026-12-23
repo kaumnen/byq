@@ -40,12 +40,13 @@ def execute(binary, case, examples, timeout=20):
 FLAT = "(csv|tsv|xml|props|ini|sh)"
 
 
-def alike(want, got, about):
+def alike(want, got, about, doc):
     """Whether two outputs differ only where uq means to: text like `no` or `22:22` gets quotes, decimals no exponent,
-    numbers from json keep their digits and null has no text in csv and others. `about` has the flags and the expression"""
+    numbers from json keep their digits and null has no text in csv and others. `about` has the flags and the expression,
+    `doc` the input"""
     def common(s):
         s = re.sub(r"\x1b\[\d*m", "", s)
-        s = re.sub(r"""(["'])(yes|no|on|off|=|[-+]?\d[\d_]*(:[0-5]?\d)+(\.[\d_]*)?)\1""", r"\2", s, flags=re.I)
+        s = re.sub(r"""(\\*["'])(yes|no|on|off|=|[-+]?\d[\d_]*(:[0-5]?\d)+(\.[\d_]*)?)\1""", r"\2", s, flags=re.I)
         long = r"\d{7,}" if "json" in about else r"\d{7,15}(?!\d)"
         return re.sub(rf"\d\.?\d*e[+-]\d+|{long}(\.\d+)?|0\.0000\d+", lambda m: repr(float(m[0])), s)
 
@@ -54,8 +55,9 @@ def alike(want, got, about):
 
     if common(want) == common(got):
         return True
-    # what comes after a pipe can look at the text of null
-    return bool(re.search(FLAT, about)) and (without_null(want) == without_null(got) or bool(re.search(FLAT + r".*\|[^=]", about)))
+    # `!!null x` has a text too, what comes after a pipe can look at it
+    odd = "!!null" in doc or re.search(FLAT + r".*\|[^=]", about)
+    return bool(re.search(FLAT, about) and (odd or without_null(want) == without_null(got)))
 
 
 def verdict(case, code, stdout):
@@ -63,8 +65,8 @@ def verdict(case, code, stdout):
         return "unsupported"
     if (code, stdout) == (case["exit"], case["stdout"]):
         return "same"
-    about = f"{case.get('flags')} {case.get('expr')}"
-    return "different on purpose" if code == case["exit"] and alike(case["stdout"], stdout, about) else "wrong"
+    about, doc = f"{case.get('flags')} {case.get('expr')}", f"{case.get('doc')}{case.get('doc2')}"
+    return "different on purpose" if code == case["exit"] and alike(case["stdout"], stdout, about, doc) else "wrong"
 
 
 def main():

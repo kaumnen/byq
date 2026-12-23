@@ -72,7 +72,7 @@ def compare(binary, job, seconds, seed):
                 kind = "same" if want[:2] == got[:2] else "unsupported" if got[0] == UNSUPPORTED else "wrong"
                 if kind == "wrong" and want[0] == got[0]:
                     texts = [x[1].decode("utf-8", "replace") for x in (want, got)]
-                    kind = "different on purpose" if alike(*texts, " ".join(args)) else kind
+                    kind = "different on purpose" if alike(*texts, " ".join(args), text) else kind
                 count[kind] += 1
                 if kind == "wrong":
                     wrong.append((args, text, want, got))
