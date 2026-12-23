@@ -85,6 +85,11 @@ test "an alias finds the last anchor, also of an earlier document" {
     assert t.nodes[5].child == 3
 }
 
+test "a nested map or list tagged as null has nothing in it" {
+    assert parsed("a: !!null [b]\n")? == "{<a> <>};"
+    assert parsed("!!null [b]\n")? == "[<b>];"
+}
+
 test "tags in short form" {
     let src: str = "[!!str a, !<tag:yaml.org,2002:int> b, ! c, !x d, \"e\", f, !x g, !!y h]"
     let t: Tree = Tree.new()

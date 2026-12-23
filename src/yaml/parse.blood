@@ -252,6 +252,12 @@ priv fn Parser.close(mut p: Parser, mut t: Tree, line: Text, foot: Text) {
         e.foot = last
         t.set_extra(f.node, e)
     }
+    // yq never looks into a map or list with this tag, unless it is the root
+    if t.nodes[f.node].tag == TAG_NULL && i > 0 {
+        t.nodes[f.node].kind = .Scalar
+        t.nodes[f.node].child = 0
+        p.anchors.for_each_mut(|_, mut node| { if node > f.node { node = 0 } })
+    }
     p.done(mut t, f.node)
 }
 
@@ -415,7 +421,7 @@ priv fn Parser.open_plain(mut p: Parser, src: [u8], mut t: Tree, kind: Kind, x: 
     p.stem_note = stem
 }
 
-priv fn Parser.alias(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad } {
+priv fn Parser.alias(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
     let tok: Token = p.tokens[p.head]
     let from: u64 = tok.text.at.to_u64()
     let name: [u8] = src[from..from + tok.text.len.to_u64()]
@@ -423,6 +429,7 @@ priv fn Parser.alias(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad } {
         let s: str = std.text.from_utf8_lossy(name)
         fail bad_at(tok.start, "unknown anchor '$s' referenced")
     }
+    if target == 0 { fail byq.Unsupported { what: "aliases to something in a list or map tagged as null" } }
     p.pop_state()
     let id: u32 = p.add(src, mut t, Node { kind: .Alias, text: tok.text, child: target, pos: tok.start.pos }, Text {}, true)
     p.done(mut t, id)
