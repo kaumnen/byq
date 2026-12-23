@@ -55,6 +55,11 @@ Flags:
                                       keys of a map win over those it merges in with <<
       --security-allow-write-any-path
                                       let --split-exp write outside of the current folder
+      --csv-separator CHARACTER       what is between the cells of csv (,)
+      --csv-auto-parse=false          don't read lists and maps in cells of csv, keep them as text
+      --tsv-auto-parse=false          the same for tsv
+      --properties-separator TEXT     what to write between key and value (\" = \")
+      --properties-array-brackets     a[0].b for places in lists, not a.0.b
   -h, --help
   -V, --version
 

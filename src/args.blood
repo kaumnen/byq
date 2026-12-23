@@ -39,6 +39,15 @@ pub struct Opts {
     pub colors: bool = false
     pub no_colors: bool = false
     pub ini: ini.Options = ini.Options {}
+    /// `--csv-separator`
+    pub comma: u8 = ','
+    /// `--csv-auto-parse` and `--tsv-auto-parse`: cells with lists and maps become that
+    pub csv_parse: bool = true
+    pub tsv_parse: bool = true
+    /// `--properties-separator`
+    pub props_between: str = " = "
+    /// `--properties-array-brackets`: `a[0]`, not `a.0`
+    pub props_brackets: bool = false
     pub expr: str = ""
     pub files: Vec<str> = []
 }
@@ -100,6 +109,14 @@ priv fn parse_indent(v: str) -> u32 fails { Bad, Unsupported } {
 priv fn parse_delimiters(v: str) -> str fails { Unsupported } {
     for i in 0..v.len() { if v.byte(i) >= 0x80 { fail Unsupported { what: "delimiters that are not ascii" } } }
     if v == "" { "=:" } else { v.clone() }
+}
+
+/// One byte, `\n` and the like count as one.
+priv fn parse_char(name: str, v: str) -> u8 fails { Bad } {
+    let s: str = v.replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r")
+    s = s.replace("\\f", "\x0c").replace("\\v", "\x0b")
+    if s.len() != 1 { fail Bad { msg: "invalid argument \"$v\" for \"--$name\" flag" } }
+    s.byte(0)
 }
 
 priv fn known_format(v: str) -> Option<Format> {
@@ -181,6 +198,11 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "ini-preserve-quotes" => { r.o.ini.keep_quotes = parse_bool(name, v)? }
         "ini-key-value-delimiters" => { r.o.ini.delimiters = parse_delimiters(v)? }
         "string-interpolation" => { r.o.interpolate = parse_bool(name, v)? }
+        "csv-separator" => { r.o.comma = parse_char(name, v)? }
+        "csv-auto-parse" => { r.o.csv_parse = parse_bool(name, v)? }
+        "tsv-auto-parse" => { r.o.tsv_parse = parse_bool(name, v)? }
+        "properties-separator" => { r.o.props_between = v.clone() }
+        "properties-array-brackets" => { r.o.props_brackets = parse_bool(name, v)? }
         "security-disable-env-ops" => { r.o.no_env = parse_bool(name, v)? }
         "security-disable-file-ops" => { r.o.no_files = parse_bool(name, v)? }
         "security-enable-system-operator" => { r.o.system = parse_bool(name, v)? }

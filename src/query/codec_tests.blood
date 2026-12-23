@@ -2,8 +2,11 @@ namespace byq
 
 /// `doc` as another format, like `-p` and `-o`.
 priv fn converted(input: Format, output: Format, doc: str) -> str needs { World, Posix, std.sys.Stdio } {
+    converted_with(Opts { input: input, output: output }, doc)
+}
+
+priv fn converted_with(o: Opts, doc: str) -> str needs { World, Posix, std.sys.Stdio } {
     let w: Work = Work { e: Eval.new(), p: Printer.new() }
-    let o: Opts = Opts { files: ["x"], input: input, output: output }
     try {
         w.exp = w.e.parse(".")?
         w.e.files.push("x")
@@ -68,6 +71,18 @@ test "csv" {
     }
 }
 
+test "csv with flags" {
+    provide { Sealed } {
+        let o: Opts = Opts { input: .Csv, comma: ';', csv_parse: false }
+        assert converted_with(o, "a;b\n{c: 2};5\n") == "- a: '{c: 2}'\n  b: 5\n"
+        o = Opts { output: .Csv, comma: ';' }
+        assert converted_with(o, "- [\"a,b\", \"c;d\"]\n") == "a,b;\"c;d\"\n"
+        o.comma = '"'
+        assert converted_with(o, "- [1]\n") == "bad"
+        assert converted_with(o, "- a: 1\n") == ""
+    }
+}
+
 test "properties" {
     provide { Sealed } {
         let props: str = "# one\na.b = 1\na.c : x \\\n  y\nl.0=\\u00e9\n"
@@ -76,5 +91,15 @@ test "properties" {
         let doc: str = "# top\n\na: 1 # l\nb:\n  - x=y\n  - {c: \"é\"}\ne: {}\n"
         assert converted(.Yaml, .Props, doc) == "# top\n\n# l\na = 1\nb.0 = x=y\nb.1.c = é\n"
         assert converted(.Yaml, .Props, "a: 1\n---\nb: 2\n") == "a = 1\nb = 2\n"
+    }
+}
+
+test "properties with flags" {
+    provide { Sealed } {
+        let o: Opts = Opts { output: .Props, props_between: ": ", props_brackets: true }
+        assert converted_with(o, "a: [1, {b: 2}, [3]]\n") == "a[0]: 1\na[1].b: 2\na[2][0]: 3\n"
+        o = Opts { input: .Props, props_brackets: true }
+        assert converted_with(o, "a[0].b = 1\na[1][0] = 2\nc[x] = 3\n")
+            == "a:\n  - b: \"1\"\n  - - \"2\"\nc[x]: \"3\"\n"
     }
 }

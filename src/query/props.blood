@@ -89,7 +89,7 @@ pub fn Eval.write_props(mut e: Eval, id: u32, quote: bool, mut out: std.bytes.By
             out.push_byte('\n')
         }
         put_prop(e.text(x.key), " :=#!", mut out)
-        out.push_str(" = ")
+        out.push_str(if e.opts.props_between == "" { " = " } else { e.opts.props_between })
         put_prop(e.text(x.value), "", mut out)
         out.push_byte('\n')
     }
@@ -122,8 +122,10 @@ priv fn Eval.collect_props(mut e: Eval, mut p: Props, id: u32, key: u32, quote: 
     let n: i64 = 0
     while k != 0 {
         let child: u32 = if kind is .Map { e.next(k) } else { k }
-        if len > 0 { path.push_byte('.') }
+        let bracket: bool = len > 0 && kind is .Seq && e.opts.props_brackets
+        if len > 0 { path.push_byte(if bracket { '[' } else { '.' }) }
         if kind is .Map { path.push_bytes(e.value(k)) } else { path.push_i64(n) }
+        if bracket { path.push_byte(']') }
         e.collect_props(mut p, child, if kind is .Map { k } else { 0 }, quote, mut path)?
         path.truncate(len)
         n += 1
@@ -282,8 +284,8 @@ priv fn push_prop_char(b: [u8], i: u64, mut out: std.bytes.Bytes) -> u64 fails {
     i + 2
 }
 
-/// A map, none when there is no input.
-pub fn Eval.read_props(mut e: Eval, b: [u8]) -> Option<u32> needs { std.sys.Env } fails { Bad, Unsupported } {
+/// A map, none when there is no input. With `brackets` there may be indexes like `a[0]`.
+pub fn Eval.read_props(mut e: Eval, b: [u8], brackets: bool) -> Option<u32> needs { std.sys.Env } fails { Bad, Unsupported } {
     if b.len == 0 { return .None }
     let p: Props = Props {}
     read_prop_lines(b, mut p, mut e.t)?
@@ -292,14 +294,14 @@ pub fn Eval.read_props(mut e: Eval, b: [u8]) -> Option<u32> needs { std.sys.Env 
     let root: u32 = e.t.add(yaml.Node { kind: .Map, tag: yaml.TAG_MAP })
     let mark: u64 = e.pool.len()
     for i in 0..p.list.len() {
-        e.assign_prop(root, p.list[i])?
+        e.assign_prop(root, p.list[i], brackets)?
         e.pool.truncate(mark)
     }
     .Some(root)
 }
 
-priv fn Eval.assign_prop(mut e: Eval, root: u32, x: Prop) fails { Bad, Unsupported } {
-    let steps: Vec<Step> = e.prop_steps(x.key)
+priv fn Eval.assign_prop(mut e: Eval, root: u32, x: Prop, brackets: bool) fails { Bad, Unsupported } {
+    let steps: Vec<Step> = e.prop_steps(x.key, brackets)
     if x.has_note {
         let last: Step = steps[steps.len() - 1]
         let name: yaml.Text = if last.is_int { e.int_text(last.num) } else { last.text }
@@ -323,18 +325,37 @@ priv fn Eval.assign_prop(mut e: Eval, root: u32, x: Prop) fails { Bad, Unsupport
 }
 
 /// Parts between dots, numbers are indexes.
-priv fn Eval.prop_steps(e: Eval, key: yaml.Text) -> Vec<Step> {
+priv fn Eval.prop_steps(e: Eval, key: yaml.Text, brackets: bool) -> Vec<Step> {
     let out: Vec<Step> = []
     let b: [u8] = e.text(key)
     let at: u64 = 0
     while at <= b.len {
         let end: u64 = std.bytes.find_byte(b, at, b.len, '.')
         let text: yaml.Text = yaml.Text { at: key.at + at.to_u32(), len: (end - at).to_u32() }
-        out.push(if prop_index(b[at..end]) is .Some(n) { Step { text: text, is_int: true, num: n } }
-            else { Step { text: text } })
+        if !brackets || !bracket_steps(b[at..end], text, mut out) {
+            out.push(if prop_index(b[at..end]) is .Some(n) { Step { text: text, is_int: true, num: n } }
+                else { Step { text: text } })
+        }
         at = end + 1
     }
     out
+}
+
+/// Adds the steps of `a[0][1]`, which is at `x`. False when `b` is not like that.
+priv fn bracket_steps(b: [u8], x: yaml.Text, mut out: Vec<Step>) -> bool {
+    let open: u64 = std.bytes.find_byte(b, 0, b.len, '[')
+    if open == b.len { return false }
+    let before: u64 = out.len()
+    if open > 0 { out.push(Step { text: yaml.Text { at: x.at, len: open.to_u32() } }) }
+    let at: u64 = open
+    while at < b.len {
+        let end: u64 = std.bytes.find_byte(b, at, b.len, ']')
+        let n: Option<i64> = if b[at] == '[' && end < b.len { prop_index(b[at + 1..end]) } else { .None }
+        let .Some(num) = n else { out.truncate(before); return false }
+        out.push(Step { is_int: true, num: num })
+        at = end + 1
+    }
+    true
 }
 
 /// Go's `strconv.ParseInt(s, 10, 32)`
