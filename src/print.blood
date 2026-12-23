@@ -37,7 +37,7 @@ priv fn Printer.whole(mut p: Printer, mut e: Eval, id: u32, o: Opts) needs { std
     if tag != yaml.TAG_NULL && !(tag == yaml.TAG_BOOL && e.value(id).eq("false")) { p.matched = true }
     // yq never moves on from the first file here, so later files get a separator each time
     let other: bool = p.last_doc != home.doc || p.first_file != home.file
-    if other && o.output == Format.Yaml && !o.no_doc && !e.text(e.origin(id).lead).starts_with(MARK) {
+    if other && (o.output == Format.Yaml || o.output == Format.Kyaml) && !o.no_doc && !e.text(e.origin(id).lead).starts_with(MARK) {
         p.out.push_str("---\n")
     }
     p.last_doc = home.doc

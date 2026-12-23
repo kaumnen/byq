@@ -4,7 +4,7 @@ namespace byq
 /// Scripts look for yq's name and version in this line.
 pub const VERSION: str = "byq 0.0.0, works like yq (https://github.com/mikefarah/yq/) version v4.55.1\n"
 
-pub const HELP: str = "byq reads, changes and converts yaml, json, xml, toml, ini, properties, csv and tsv. It takes the expressions and flags of yq v4:
+pub const HELP: str = "byq reads, changes and converts yaml, kyaml, json, xml, toml, ini, properties, csv and tsv. It takes the expressions and flags of yq v4:
 https://mikefarah.gitbook.io/yq/
 
 Usage:

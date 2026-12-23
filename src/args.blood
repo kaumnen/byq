@@ -137,13 +137,14 @@ priv fn known_format(v: str) -> Option<Format> {
         "base64url" => .Some(.Base64Url)
         "uri" => .Some(.Uri)
         "shell" | "s" | "sh" => .Some(.Shell)
+        "kyaml" | "ky" => .Some(.Kyaml)
         _ => .None
     }
 }
 
 priv fn is_other_format(v: str) -> bool {
     match v {
-        "kyaml" | "ky" | "hcl" | "h" | "tf" | "lua" | "l" => true
+        "hcl" | "h" | "tf" | "lua" | "l" => true
         _ => false
     }
 }
@@ -336,6 +337,7 @@ priv fn check_formats(mut r: Raw) fails { Bad, Unsupported } {
     } else if is_auto(r.output) { r.output = "yaml" }
     r.o.output = format_of(r.output, "output")?
     r.o.input = format_of(r.input, "files")?
+    if r.o.input == Format.Kyaml { r.o.input = .Yaml }
     if r.o.input == Format.Shell { fail Bad { msg: "no support for shell input format" } }
     r.o.unwrap = r.unwrap ?? (r.o.output == Format.Yaml || r.o.output == Format.Props)
 }

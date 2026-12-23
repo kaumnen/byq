@@ -1,0 +1,134 @@
+/// Kyaml: yaml with brackets, commas and quotes everywhere. Ported from yq.
+namespace byq
+
+pub fn Eval.write_kyaml(e: Eval, id: u32, how: How, mut out: std.bytes.Bytes) {
+    put_lead(mut out, e.text(e.origin(id).lead), how.no_doc, how.colors)
+    if e.kind(id) is .Scalar && how.unwrap {
+        out.push_bytes(e.value(id))
+        out.push_byte('\n')
+        return
+    }
+    let from: u64 = out.len()
+    let x: yaml.Extra = e.t.extra(id)
+    put_notes(e.text(x.head), 0, mut out)
+    e.kyaml_node(id, 0, how.indent, mut out)
+    put_line_note(e.text(x.line), mut out)
+    out.push_byte('\n')
+    put_lead(mut out, e.text(x.foot), how.no_doc, how.colors)
+    if how.colors { add_colors(mut out, from, how.format) }
+}
+
+priv fn Eval.kyaml_node(e: Eval, id: u32, indent: u32, step: u32, mut out: std.bytes.Bytes) {
+    match e.kind(id) {
+        .Alias => {
+            let to: u32 = e.t.nodes[id].child
+            if to == 0 { out.push_str("null") } else { e.kyaml_node(to, indent, step, mut out) }
+        }
+        .Scalar => {
+            let b: [u8] = e.value(id)
+            match e.tag(id) {
+                yaml.TAG_NULL => out.push_str("null")
+                yaml.TAG_BOOL => change_case(b, false, mut out)
+                yaml.TAG_INT | yaml.TAG_FLOAT => out.push_bytes(b)
+                _ => put_kyaml_quoted(b, mut out)
+            }
+        }
+        .Map => {
+            if e.first(id) == 0 { out.push_str("{}"); return }
+            out.push_str("{\n")
+            let k: u32 = e.first(id)
+            while k != 0 { k = e.kyaml_pair(k, indent + step, step, mut out) }
+            put_spaces(indent, mut out)
+            out.push_byte('}')
+        }
+        .Seq => {
+            if e.first(id) == 0 { out.push_str("[]"); return }
+            out.push_str("[\n")
+            let k: u32 = e.first(id)
+            while k != 0 {
+                let x: yaml.Extra = e.t.extra(k)
+                put_notes(e.text(x.head), indent + step, mut out)
+                put_spaces(indent + step, mut out)
+                e.kyaml_node(k, indent + step, step, mut out)
+                out.push_byte(',')
+                put_line_note(e.text(x.line), mut out)
+                out.push_byte('\n')
+                put_notes(e.text(x.foot), indent + step, mut out)
+                k = e.next(k)
+            }
+            put_spaces(indent, mut out)
+            out.push_byte(']')
+        }
+    }
+}
+
+/// Writes the pair of key `k` and gives the next key.
+priv fn Eval.kyaml_pair(e: Eval, k: u32, indent: u32, step: u32, mut out: std.bytes.Bytes) -> u32 {
+    let v: u32 = e.next(k)
+    let mine: yaml.Extra = e.t.extra(k)
+    let x: yaml.Extra = e.t.extra(v)
+    put_notes(e.text(mine.head), indent, mut out)
+    if !e.text(x.head).eq(e.text(mine.head)) { put_notes(e.text(x.head), indent, mut out) }
+    put_spaces(indent, mut out)
+    let name: [u8] = e.value(k)
+    if is_bare_key(name) { out.push_bytes(name) } else { put_kyaml_quoted(name, mut out) }
+    out.push_str(": ")
+    e.kyaml_node(v, indent, step, mut out)
+    out.push_byte(',')
+    put_line_note(e.text(if x.line.len > 0 { x.line } else { mine.line }), mut out)
+    out.push_byte('\n')
+    put_notes(e.text(if x.foot.len > 0 { x.foot } else { mine.foot }), indent, mut out)
+    e.next(v)
+}
+
+priv fn is_bare_key(b: [u8]) -> bool {
+    if b.len == 0 || b[0] == '-' || (b[0] >= '0' && b[0] <= '9') { return false }
+    for i in 0..b.len { if !is_letter_or_digit(b[i]) && b[i] != '_' && b[i] != '-' { return false } }
+    true
+}
+
+priv fn put_spaces(n: u32, mut out: std.bytes.Bytes) { for _ in 0..n { out.push_byte(' ') } }
+
+priv fn put_kyaml_quoted(b: [u8], mut out: std.bytes.Bytes) {
+    out.push_byte('"')
+    let i: u64 = 0
+    while i < b.len {
+        let c: u8 = b[i]
+        if c >= ' ' && c != '"' && c != '\\' { i += push_char(mut out, b, i); continue }
+        i += 1
+        match c {
+            '\n' => out.push_str("\\n")
+            '\r' => out.push_str("\\r")
+            '\t' => out.push_str("\\t")
+            '"' => out.push_str("\\\"")
+            '\\' => out.push_str("\\\\")
+            _ => { out.push_str("\\u"); out.push_hex(c.to_u64(), 4, .Upper) }
+        }
+    }
+    out.push_byte('"')
+}
+
+/// Comments with a line for each.
+priv fn put_notes(b: [u8], indent: u32, mut out: std.bytes.Bytes) {
+    let at: u64 = 0
+    while at < b.len {
+        let nl: u64 = std.bytes.find_byte(b, at, b.len, '\n')
+        let stop: u64 = if nl < b.len && nl > at && b[nl - 1] == '\r' { nl - 1 } else { nl }
+        let line: [u8] = b[at..stop]
+        at = nl + 1
+        if trim(line).len == 0 { continue }
+        put_spaces(indent, mut out)
+        if !after_space(line, "#") { out.push_str("# ") }
+        out.push_bytes(line)
+        out.push_byte('\n')
+    }
+}
+
+/// The first line of a comment that is behind something.
+priv fn put_line_note(b: [u8], mut out: std.bytes.Bytes) {
+    let text: [u8] = trim(b)
+    let line: [u8] = trim(text[0..std.bytes.find_byte(text, 0, text.len, '\n')])
+    if line.len == 0 { return }
+    out.push_str(if line[0] == '#' { " " } else { " # " })
+    out.push_bytes(line)
+}

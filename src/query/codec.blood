@@ -18,6 +18,7 @@ pub struct How {
 pub fn Eval.write(mut e: Eval, id: u32, how: How, mut out: std.bytes.Bytes)
     needs { std.sys.Env } fails { Bad, Unsupported } {
     if how.format == Format.Yaml { return e.write_yaml(id, how, mut out)? }
+    if how.format == Format.Kyaml { return e.write_kyaml(id, how, mut out) }
     if how.format == Format.Props { put_raw_lead(mut out, e.text(e.origin(id).lead)) }
     match how.format {
         .Json => if !(e.kind(id) is .Scalar && how.unwrap) {
@@ -81,7 +82,7 @@ pub fn Eval.read(mut e: Eval, format: Format, x: yaml.Text, first: bool) -> Opti
     needs { std.sys.Env } fails { Bad, Unsupported } {
     let b: Vec<u8> = e.text(x).to_vec()
     match format {
-        .Yaml => return e.read_yaml(b, !first)?
+        .Yaml | .Kyaml => return e.read_yaml(b, !first)?
         .Props => return e.read_props(b, e.opts.props_brackets)?
         .Csv => return e.read_csv(x, b, e.opts.comma, e.opts.csv_parse)?
         .Tsv => return e.read_csv(x, b, '\t', e.opts.tsv_parse)?

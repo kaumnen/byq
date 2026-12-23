@@ -56,6 +56,8 @@ pub enum Op {
 @derive(Copy, Eq)
 pub enum Format {
     Yaml, Json, Toml, Ini, Props, Csv, Tsv, Xml, Base64, Base64Url, Uri
+    /// only for output, it is read as yaml
+    Kyaml
     /// one word for a shell
     Sh
     /// a variable for every value

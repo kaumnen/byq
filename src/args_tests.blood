@@ -34,6 +34,7 @@ test "what yq refuses and what byq can't do yet" {
         assert refuses("-o lua . x") == "unsupported"
         assert refuses(". x.TF") == "unsupported"
         assert refuses("-o shell . x") == "ok" && refuses("-p shell . x") == "bad" && refuses(". x.sh") == "bad"
+        assert args("-p ky . x")?.input == Format.Yaml && args(". x.kyaml")?.output == Format.Kyaml
         assert refuses("--csv-separator \\t . x") == "ok" && refuses("--csv-separator ab . x") == "bad"
         assert refuses("-i . x") == "ok"
         assert refuses("-i . -") == "bad"

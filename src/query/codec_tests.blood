@@ -117,3 +117,13 @@ test "shell variables" {
         assert converted_with(o, "$$x\n") == "value=$$x\n"
     }
 }
+
+test "kyaml" {
+    provide { Sealed } {
+        let o: Opts = Opts { output: .Kyaml, unwrap: false }
+        let doc: str = "# top\na: 1 # one\n# b\nb c: [x, !!bool True, ~, {}] # list\n# end\n---\n\"a\\\"\\e\"\n"
+        assert converted_with(o, doc) == "# top\n{\n  a: 1, # one\n  # b\n  \"b c\": [\n    \"x\",\n    true,\n    null,\n    {},\n  ], # list\n}\n# end\n---\n\"a\\\"\\u001B\"\n"
+        o.indent = 0
+        assert converted_with(o, "a: {b: 2}\n") == "{\na: {\nb: 2,\n},\n}\n"
+    }
+}
