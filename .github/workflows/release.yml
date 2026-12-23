@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: the tag is the version
         if: github.ref_type == 'tag'
-        run: grep -F "\"uq ${GITHUB_REF_NAME#v}, works like yq" src/help.blood
+        run: grep -F "\"uq ${GITHUB_REF_NAME#v}\\n\"" src/help.blood
       - uses: ./.github/actions/blood
       - name: install musl and qemu
         if: runner.os == 'Linux'

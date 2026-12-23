@@ -1,11 +1,10 @@
 /// What `--help` and `--version` print.
 namespace uq
 
-/// Scripts look for yq's name and version in this line.
-pub const VERSION: str = "uq 0.0.0, works like yq (https://github.com/mikefarah/yq/) version v4.55.1\n"
+pub const VERSION: str = "uq 0.0.0\n"
 
-pub const HELP: str = "uq reads, changes and converts yaml, json, xml, toml, ini, lua, properties, csv and tsv. It takes the expressions and flags of yq v4:
-https://mikefarah.gitbook.io/yq/
+pub const HELP: str = "uq reads, changes and converts yaml, json, xml, toml, ini, lua, properties, csv and tsv.
+The docs are at https://github.com/kaumnen/uq/tree/main/docs
 
 Usage:
   uq [flags] [expression] [file]...
@@ -67,8 +66,12 @@ Flags:
       --lua-suffix TEXT               and after it (\";\\n\")
       --lua-unquoted                  a = 1, not [\"a\"] = 1
       --lua-globals                   a global variable for each key
+      --security-disable-file-ops     no expression can load files
+      --security-disable-env-ops      or read environment variables
+      --security-enable-system-operator
+                                      let expressions run programs with system
   -h, --help
   -V, --version
 
-What yq can do and uq can't do yet ends with exit code 3.
+What uq can't do yet ends with exit code 3.
 "
