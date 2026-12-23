@@ -16,8 +16,8 @@ SHA256 = {
     "linux_arm64": "f776c79bfd8ab9c2ddef36a2a2c27b8b44f9cd0ab56f7e6ce1e39e5884a985db",
 }
 PYYAML = "6.0.5"
-STRINGS = ["", " ", "x", "two words", " lead", "trail ", "true", "no", "null", "~", "1", "1.0", "0x1F", "1e3", "-", "- a", "a: b", "# c", "a #b",
-           "it's", '"quoted"', "back\\slash", "\\n", "line\nbreak", "\n", "end\n", "tab\there", "${var.x}", "$${x}", "%{if}", "$", "%", "$x",
+STRINGS = ["", " ", "x", "two words", " lead", "trail ", "true", "no", "22:22", "08:30", "=", "null", "~", "1", "1.0", "0x1F", "1e3", "-", "- a", "a: b",
+           "# c", "a #b", "it's", '"quoted"', "back\\slash", "\\n", "line\nbreak", "\n", "end\n", "tab\there", "${var.x}", "$${x}", "%{if}", "$", "%", "$x",
            "`x`", "$(x)", "*", "&a", "!t", "[1]", "{a}", "a,b", "a;b", "a=b", "é", "日本", "😀", "<b>", "&amp;", "]]>", "--", "2026-01-15",
            "2026-01-15T10:00:00Z", "/usr/bin", "a|b", "<<", "a\\", "'", '"', "'''", '"""', "]]", "%s", "a\r\nb"]
 KEYS = ["a", "b_c", "key", "x1", "d-e", "two words", "a.b", "1", "true", "é", "a:b", "#k", '"', "a=b", "$k", "", "end", "nil", "-"]

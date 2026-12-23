@@ -71,9 +71,8 @@ def compare(binary, job, seconds, seed):
             for args, text, want, got in pool.map(check, [job(rnd) for _ in range(500)]):
                 kind = "same" if want[:2] == got[:2] else "unsupported" if got[0] == UNSUPPORTED else "wrong"
                 if kind == "wrong" and want[0] == got[0]:
-                    nulls = {"csv", "tsv", "xml", "props", "ini", "shell"} & {*args}
                     texts = [x[1].decode("utf-8", "replace") for x in (want, got)]
-                    kind = "different on purpose" if alike(*texts, nulls) else kind
+                    kind = "different on purpose" if alike(*texts, " ".join(args)) else kind
                 count[kind] += 1
                 if kind == "wrong":
                     wrong.append((args, text, want, got))

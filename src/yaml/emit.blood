@@ -244,7 +244,7 @@ priv fn Printer.node(mut p: Printer, t: Tree, src: [u8], id: u32, mut out: std.b
     if n.kind is .Scalar {
         let v: [u8] = t.bytes(src, n.text)
         p.scan = scan_scalar(v)
-        p.desolve(src, v, n)
+        p.desolve(v, n)
         // yq's empty tag
         if p.tag >= TAG_OTHER && t.tags[p.tag - TAG_OTHER].len == 0 { p.tag = TAG_AUTO }
         check_anchor(t, src, p.anchor)?
@@ -285,13 +285,13 @@ priv fn Printer.binary(mut p: Printer, t: Tree, src: [u8], n: Node, v: [u8], mut
 
 /// Drops the tag of a scalar when reading it back gives the same one, and picks the style to start with.
 @inline
-priv fn Printer.desolve(mut p: Printer, src: [u8], v: [u8], n: Node) {
+priv fn Printer.desolve(mut p: Printer, v: [u8], n: Node) {
     let tag: u16 = n.tag
     let style: u8 = n.style
     if style & TAGGED != 0 {
         if tag == TAG_AUTO { tag = resolve(v) }
     } else if tag == TAG_STR {
-        if style & QUOTED == 0 && (resolve(v) != TAG_STR || is_old_bool(v) && !is_plain_in(src, n)) { style = DOUBLE }
+        if style & QUOTED == 0 && (resolve(v) != TAG_STR || style & PLAIN == 0 && is_old_value(v)) { style = DOUBLE }
         tag = TAG_AUTO
     } else if tag == TAG_INT || tag == TAG_FLOAT { tag = TAG_AUTO }
     else if tag == TAG_NULL || tag == TAG_BOOL || tag == TAG_TIMESTAMP || tag == TAG_MERGE {
@@ -303,9 +303,11 @@ priv fn Printer.desolve(mut p: Printer, src: [u8], v: [u8], n: Node) {
         else if style & LITERAL != 0 { LITERAL } else { FOLDED }
 }
 
-/// Words that are booleans in yaml 1.1, which many tools still read.
-priv fn is_old_bool(v: [u8]) -> bool {
-    if v.len < 2 || v.len > 3 { return false }
+/// Text that yaml 1.1 takes for something else, many tools still read that: `no`, `22:22` or `=`.
+pub fn is_old_value(v: [u8]) -> bool {
+    if v.len == 0 { return false }
+    if v[0] == '+' || v[0] == '-' || (v[0] >= '0' && v[0] <= '9') { return is_base_60(v) }
+    if v.len > 3 { return false }
     for word in ["no", "on", "yes", "off"] {
         if word.len() == v.len && (v[0] | 0x20) == word.byte(0) {
             let same: bool = true
@@ -313,13 +315,26 @@ priv fn is_old_bool(v: [u8]) -> bool {
             if same { return true }
         }
     }
-    false
+    v.eq("=")
 }
 
-/// Whether someone wrote it without quotes in a yaml file.
-priv fn is_plain_in(src: [u8], n: Node) -> bool {
-    if n.pos == NO_POS || n.text.at & SIDE != 0 { return false }
-    n.text.at == 0 || src[n.text.at - 1] != '"' && src[n.text.at - 1] != '\''
+/// Groups of digits with colons, all but the first below 60, and maybe a fraction.
+priv fn is_base_60(v: [u8]) -> bool {
+    let i: u64 = if v[0] == '+' || v[0] == '-' { 1 } else { 0 }
+    let from: u64 = i
+    while i < v.len && ((v[i] >= '0' && v[i] <= '9') || (v[i] == '_' && i > from)) { i += 1 }
+    if i == from || i == v.len || v[i] != ':' { return false }
+    while i < v.len && v[i] == ':' {
+        let start: u64 = i + 1
+        i = start
+        while i < v.len && v[i] >= '0' && v[i] <= '9' { i += 1 }
+        if i == start || i > start + 2 || (i == start + 2 && v[start] > '5') { return false }
+    }
+    if i < v.len && v[i] == '.' {
+        i += 1
+        while i < v.len && ((v[i] >= '0' && v[i] <= '9') || v[i] == '_') { i += 1 }
+    }
+    i == v.len
 }
 
 priv fn check_anchor(t: Tree, src: [u8], x: Text) fails { uq.Bad } {

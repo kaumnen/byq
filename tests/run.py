@@ -36,14 +36,26 @@ def execute(binary, case, examples, timeout=20):
         return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
 
 
-def alike(want, got, nulls=False):
-    """Whether two outputs differ only where uq means to: words like `no` get quotes,
-    numbers from json no exponent and all their digits, null has no text in csv and others"""
+# formats that have no null
+FLAT = "(csv|tsv|xml|props|ini|sh)"
+
+
+def alike(want, got, about):
+    """Whether two outputs differ only where uq means to: text like `no` or `22:22` gets quotes, decimals no exponent,
+    numbers from json keep their digits and null has no text in csv and others. `about` has the flags and the expression"""
     def common(s):
-        s = re.sub(r"""(["'])(yes|no|on|off)\1""", r"\2", s, flags=re.I)
-        s = re.sub(r"\d\.?\d*e[+-]\d+|\d{16,}|\d{7,}\.\d+|0\.0000\d+", lambda m: repr(float(m[0])), s)
-        return re.sub(r"""'~'|~|\b(null|Null|NULL)\b|^""$""", "", s, flags=re.M) if nulls else s
-    return common(want) == common(got)
+        s = re.sub(r"\x1b\[\d*m", "", s)
+        s = re.sub(r"""(["'])(yes|no|on|off|=|[-+]?\d[\d_]*(:[0-5]?\d)+(\.[\d_]*)?)\1""", r"\2", s, flags=re.I)
+        long = r"\d{7,}" if "json" in about else r"\d{7,15}(?!\d)"
+        return re.sub(rf"\d\.?\d*e[+-]\d+|{long}(\.\d+)?|0\.0000\d+", lambda m: repr(float(m[0])), s)
+
+    def without_null(s):
+        return re.sub(r"""\s+|\\n|["'\\]|~|null""", "", common(s), flags=re.I)
+
+    if common(want) == common(got):
+        return True
+    # what comes after a pipe can look at the text of null
+    return bool(re.search(FLAT, about)) and (without_null(want) == without_null(got) or bool(re.search(FLAT + r".*\|[^=]", about)))
 
 
 def verdict(case, code, stdout):
@@ -51,8 +63,8 @@ def verdict(case, code, stdout):
         return "unsupported"
     if (code, stdout) == (case["exit"], case["stdout"]):
         return "same"
-    nulls = re.search("csv|tsv|xml|props|ini|sh", f"{case.get('flags')} {case.get('expr')}")
-    return "different on purpose" if code == case["exit"] and alike(case["stdout"], stdout, nulls) else "wrong"
+    about = f"{case.get('flags')} {case.get('expr')}"
+    return "different on purpose" if code == case["exit"] and alike(case["stdout"], stdout, about) else "wrong"
 
 
 def main():

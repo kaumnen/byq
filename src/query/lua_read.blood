@@ -506,6 +506,6 @@ priv fn Eval.lua_number_node(mut e: Eval, n: f64) -> u32 fails { Unsupported } {
     if is_int { out.push_i64(n.to_i64()) }
     else if n != n { out.push_str(".nan") }
     else if n - n != 0.0 { out.push_str(if n > 0.0 { ".inf" } else { "-.inf" }) }
-    else { go_push_float(mut out, n) }
+    else { push_decimal(mut out, n) }
     e.t.add(yaml.Node { tag: if is_int { yaml.TAG_INT } else { yaml.TAG_FLOAT }, text: e.t.keep(out.view_of()) })
 }

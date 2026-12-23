@@ -24,7 +24,9 @@ pub const FLOW: u8 = 32
 pub const QUOTED: u8 = 30
 /// `Node.style` has this too: a map that TOML gets as an inline table
 pub const INLINE: u8 = 64
-/// all but `INLINE`
+/// The same bit for a scalar: someone wrote it in yaml without quotes, though older parsers read it as something else.
+pub const PLAIN: u8 = 64
+/// all but `INLINE` and `PLAIN`
 pub const LOOK: u8 = 63
 
 /// a plain scalar without a tag, `resolve` works out its type when someone asks

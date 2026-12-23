@@ -384,11 +384,13 @@ priv fn Parser.node(mut p: Parser, src: [u8], mut t: Tree, block: bool, indentle
         p.pop_state()
         let tok: Token = p.tokens[p.head]
         let tag: u16 = if x.tag != 0 { x.tag } else if tok.style != 0 { TAG_STR } else { TAG_AUTO }
+        let text: Text = p.own(mut t, tok.text)
+        let plain: bool = tag == TAG_AUTO && is_old_value(t.bytes(src, text))
         let n: Node = Node {
-            text: p.own(mut t, tok.text)
+            text: text
             pos: x.start.pos
             tag: tag
-            style: if x.tagged { tok.style | TAGGED } else { tok.style }
+            style: tok.style | (if x.tagged { TAGGED } else { 0u8 }) | (if plain { PLAIN } else { 0u8 })
         }
         let id: u32 = p.add(src, mut t, n, x.anchor, true)
         p.done(mut t, id)

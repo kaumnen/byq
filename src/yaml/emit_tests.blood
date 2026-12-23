@@ -40,7 +40,8 @@ test "plain values get quotes only when they need them" {
 test "a string that looks like something else is quoted" {
     assert print_one(Node { tag: TAG_STR }, "123")? == "\"123\"\n"
     assert print_one(Node { tag: TAG_STR }, "abc")? == "abc\n"
-    for old in ["no", "Yes", "ON", "off"] { assert print_one(Node { tag: TAG_STR }, old)? == "\"$old\"\n" }
+    for old in ["no", "Yes", "ON", "off", "22:22", "-1:30:00.5", "08:30", "="] { assert print_one(Node { tag: TAG_STR }, old)? == "\"$old\"\n" }
+    for text in ["22:60", "1:234", "1:2:x", "==", "nor"] { assert print_one(Node { tag: TAG_STR }, text)? == "$text\n" }
     assert print_one(Node { tag: TAG_NULL }, "abc")? == "!!null abc\n"
     assert print_one(Node { tag: TAG_INT }, "abc")? == "abc\n"
     assert print_one(Node { tag: TAG_INT, style: TAGGED }, "1")? == "!!int 1\n"

@@ -187,7 +187,7 @@ pub fn Eval.read_csv(mut e: Eval, x: yaml.Text, src: [u8], comma: u8, parse: boo
 /// A cell is yaml if it can be. yq's `parseSnippet`
 priv fn Eval.csv_cell(mut e: Eval, x: yaml.Text, parse: bool) -> u32 fails { Unsupported } {
     if x.len == 0 { return e.t.add(yaml.Node { tag: yaml.TAG_NULL }) }
-    if is_word(e.text(x)) { return e.t.add(yaml.Node { text: x }) }
+    if is_word(e.text(x)) && !yaml.is_old_value(e.text(x)) { return e.t.add(yaml.Node { text: x }) }
     if is_plain(e.text(x)) { return e.t.add(yaml.Node { tag: yaml.TAG_STR, text: x }) }
     let b: Vec<u8> = e.text(x).to_vec()
     let id: u32 = try { e.snippet(b)? } catch {

@@ -271,6 +271,11 @@ pub fn go_push_float(mut out: std.bytes.Bytes, x: f64) {
     out.push_i64(e.abs())
 }
 
+/// Without an exponent, unless it is tiny or has no room in 64 bits.
+pub fn push_decimal(mut out: std.bytes.Bytes, x: f64) {
+    if x.abs() >= 0.000001 && x.abs() < 9223372036854775808.0 { go_push_fixed(mut out, x) } else { go_push_float(mut out, x) }
+}
+
 /// Go's `strconv.FormatFloat(x, 'f', -1, 64)`: never an exponent
 pub fn go_push_fixed(mut out: std.bytes.Bytes, x: f64) {
     if push_odd_float(mut out, x) { return }

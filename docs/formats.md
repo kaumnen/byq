@@ -32,6 +32,8 @@ db:
 
 Comments, anchors, quotes and the order of keys stay as they are. The indentation is made the same everywhere, `-I` sets how wide it is and `-c` doesn't indent lists below their key. `-P` prints everything in the usual block style.
 
+New text gets quotes when a parser could take it for something else. That includes `no`, `on` and `22:22`, which are booleans and numbers for older ones.
+
 ```sh
 uq -P app.yaml
 ```

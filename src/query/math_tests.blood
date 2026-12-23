@@ -4,7 +4,10 @@ test "numbers keep how they are written" {
     provide { Sealed } {
         assert answer(".a + .b, .a * .b, .b - .a", "a: 0x1F\nb: 2\n") == "0x21\n0x3E\n-29\n"
         assert answer(".a / .b, .a % .b, .a + 0.5", "a: 7\nb: 2\n") == "3.5\n1\n7.5\n"
-        assert answer(".a * 1000000", "a: 1.5\n") == "1.5e+06\n"
+        assert answer(".a * 1000000", "a: 1.5\n") == "1500000\n"
+        // words that were plain stay plain, new ones get quotes
+        assert answer("{\"z\": \"no\"} * .", "a: no\nb: 22:22\n") == "z: \"no\"\na: no\nb: 22:22\n"
+        assert answer(".a + 1, .a * 1e20, .a / 1e20", "a: 801949274.45\n") == "801949275.45\n8.019492744500001e+28\n8.0194927445e-12\n"
     }
 }
 

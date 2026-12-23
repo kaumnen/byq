@@ -103,7 +103,7 @@ priv fn calc_numbers(mut e: Eval, op: Op, l: u32, r: u32, ints: bool) -> u32 fai
     } else {
         let a: f64 = math_float(e.value(l))?
         let b: f64 = math_float(e.value(r))?
-        go_push_float(mut out, float_result(op, a, b))
+        push_decimal(mut out, float_result(op, a, b))
         if e.is_core(tag) { tag = yaml.TAG_FLOAT }
     }
     let text: yaml.Text = e.t.keep(out.view_of())

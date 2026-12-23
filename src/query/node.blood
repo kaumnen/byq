@@ -347,7 +347,7 @@ pub fn Eval.freeze(mut e: Eval, id: u32) {
     e.shared.push(true)
 }
 
-/// Sets the style, `INLINE` stays what it was.
+/// Sets the style, `INLINE` and `PLAIN` stay what they were.
 pub fn Eval.set_look(mut e: Eval, id: u32, style: u8) {
     e.t.nodes[id].style = e.t.nodes[id].style & yaml.INLINE | style & yaml.LOOK
 }
