@@ -16,6 +16,9 @@
 </p>
 <p align="center"><i>11 MB of YAML on an M1 Pro</i></p>
 
+> [!NOTE]
+> Blood is still unstable and uq evolves with it. Flags and output can change before 1.0, so use a fixed version in scripts and CI.
+
 - queries, edits, merges and converts files
 - keeps comments, anchors and the order of keys
 - one 2 MB binary, nothing else to install
@@ -76,7 +79,7 @@ The chart and the memory are for [GitHub's OpenAPI description](https://github.c
 ## GitHub Actions
 
 ```yaml
-- uses: kaumnen/uq@v0
+- uses: kaumnen/uq@v0.1.0
   id: image
   with:
     cmd: uq '.services.web.image' compose.yaml
