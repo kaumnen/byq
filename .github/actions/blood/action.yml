@@ -1,0 +1,21 @@
+name: install blood
+description: puts the pinned compiler on the PATH
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) name=linux-x86_64 sha=84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7 ;;
+          Linux-ARM64) name=linux-arm64 sha=0a743a752bc9577bb88f3b4a73ca159025f5397d893754c868adaec1799b280c ;;
+          macOS-ARM64) name=macos-arm64 sha=37dc883a2d77a5331526331da3afc10ed796ebaae739c5d676e05614f3cd4d92 ;;
+          *) echo "no blood for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+        esac
+        cd "$RUNNER_TEMP"
+        archive="blood-0.0.20-$name.tar.gz"
+        curl -fsSLO --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.20/$archive"
+        echo "$sha  $archive" | shasum -a 256 -c
+        mkdir blood
+        tar -xzf "$archive" -C blood
+        echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"

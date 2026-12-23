@@ -18,17 +18,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - name: install blood
-        env:
-          ARCHIVE: blood-0.0.20-linux-x86_64.tar.gz
-          SHA256: 84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7
-        run: |
-          cd "$RUNNER_TEMP"
-          curl -fsSLO --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.20/$ARCHIVE"
-          echo "$SHA256  $ARCHIVE" | shasum -a 256 -c
-          mkdir blood
-          tar -xzf "$ARCHIVE" -C blood
-          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/blood
       - name: build
         run: blood build byq.main -o byq
       - name: unit tests

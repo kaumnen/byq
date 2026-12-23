@@ -1,0 +1,107 @@
+name: release
+
+# without a tag it only builds and tests
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux_amd64
+            os: ubuntu-24.04
+            target: --target x86_64-unknown-linux-musl
+            cpu: -march=x86-64
+            old: qemu-x86_64 -cpu qemu64
+          - name: linux_arm64
+            os: ubuntu-24.04-arm
+            target: --target aarch64-unknown-linux-musl
+            cpu: -march=armv8-a
+            old: qemu-aarch64 -cpu cortex-a53
+          - name: darwin_arm64
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - name: the tag is the version
+        if: github.ref_type == 'tag'
+        run: grep -F "\"byq ${GITHUB_REF_NAME#v}, works like yq" src/help.blood
+      - uses: ./.github/actions/blood
+      - name: install musl and qemu
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq musl-dev qemu-user
+      - name: build
+        env:
+          CPU: ${{ matrix.cpu }}
+        run: |
+          if [ -n "$CPU" ]; then export BLOOD_CPU="$CPU"; fi
+          blood build byq.main -o byq ${{ matrix.target }}
+          file byq
+      - name: compare with yq
+        run: |
+          python3 tests/run.py ./byq
+          python3 tests/files.py ./byq
+          python3 tests/fuzz.py ./byq 20 "$GITHUB_RUN_NUMBER"
+          python3 tests/fuzz_query.py ./byq 20 "$GITHUB_RUN_NUMBER"
+          python3 tests/fuzz_formats.py ./byq 20 "$GITHUB_RUN_NUMBER"
+      - name: run it on an old processor
+        if: matrix.old
+        run: |
+          printf '#!/bin/sh\nexec ${{ matrix.old }} %s/byq "$@"\n' "$PWD" > old
+          chmod +x old
+          python3 tests/run.py ./old
+      - run: release/pack.sh byq ${{ matrix.name }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: checksums and formula
+        run: |
+          release/licenses.sh > dist/LICENSES.txt
+          (cd dist && sha256sum byq_* > checksums.txt && cat checksums.txt)
+          version=${GITHUB_REF_NAME#v}
+          release/formula.sh "$version" dist/checksums.txt | tee byq.rb
+      - name: install with homebrew
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          release/try-formula.sh byq.rb
+      - name: release
+        if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+      - name: update the homebrew tap
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASER_TOKEN }}
+        run: |
+          sha=$(gh api repos/kaumnen/homebrew-tap/contents/byq.rb --jq .sha 2>/dev/null) || sha=
+          gh api -X PUT repos/kaumnen/homebrew-tap/contents/byq.rb -f message="byq $GITHUB_REF_NAME" \
+            -f content="$(base64 -w0 byq.rb)" ${sha:+-f sha="$sha"} --jq .commit.html_url
