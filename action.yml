@@ -1,15 +1,12 @@
 name: uq
-description: Extremely fast processor for yaml, json, xml, toml and more, with the expressions of yq.
+description: Extremely fast processor for yaml, json, xml, toml and more
 branding:
   icon: zap
   color: yellow
 
 inputs:
   cmd:
-    description: What to run, for example yq '.a.b' file.yml. Without it uq only gets installed.
-  replace-yq:
-    description: Set to true to have uq as yq in later steps too.
-    default: "false"
+    description: What to run, for example uq '.a.b' file.yml. Without it uq only gets installed.
 
 outputs:
   result:
@@ -23,5 +20,4 @@ runs:
       shell: sh
       env:
         UQ_CMD: ${{ inputs.cmd }}
-        UQ_REPLACE_YQ: ${{ inputs.replace-yq }}
       run: sh "$GITHUB_ACTION_PATH/release/action.sh"

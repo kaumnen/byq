@@ -1,5 +1,5 @@
 #!/bin/sh
-# Packs a binary the way yq names its files: pack.sh BINARY linux_amd64
+# Packs a binary for a release: pack.sh BINARY linux_amd64
 set -eu
 binary=$1 name=uq_$2
 cd "$(dirname "$0")/.."

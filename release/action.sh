@@ -23,14 +23,11 @@ if [ ! -x "$dir/bin/uq" ]; then
     chmod +x "$dir/$name"
     mv "$dir/$name" "$dir/bin/uq"
 fi
-mkdir -p "$dir/yq"
-ln -sf ../bin/uq "$dir/yq/yq"
 
 echo "$dir/bin" >> "$GITHUB_PATH"
-if [ "$UQ_REPLACE_YQ" = true ]; then echo "$dir/yq" >> "$GITHUB_PATH"; fi
 
 if [ -n "$UQ_CMD" ]; then
-    export PATH="$dir/yq:$dir/bin:$PATH"
+    export PATH="$dir/bin:$PATH"
     set +u
     result=$(eval "$UQ_CMD")
     end=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')

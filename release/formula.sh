@@ -38,14 +38,6 @@ class Uq < Formula
   def install
     bin.install "uq"
     prefix.install "LICENSES.txt"
-    (libexec/"bin").install_symlink bin/"uq" => "yq"
-  end
-
-  def caveats
-    <<~EOS
-      To have it as yq too, put this in front of your PATH:
-        export PATH="#{opt_libexec}/bin:\$PATH"
-    EOS
   end
 
   test do

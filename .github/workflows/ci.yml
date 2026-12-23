@@ -51,12 +51,10 @@ jobs:
       - id: action
         uses: ./
         with:
-          cmd: yq -o json '.a.b' sample.yml
-          replace-yq: true
+          cmd: uq -o json '.a.b' sample.yml
       - name: check the action
         env:
           RESULT: ${{ steps.action.outputs.result }}
         run: |
           test "$RESULT" = "$(printf '[\n  1,\n  "x y"\n]')"
-          uq --version
-          yq --version | grep '^uq'
+          uq --version | grep '^uq'
