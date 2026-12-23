@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Run byq and the real yq on mutated yaml until they differ: fuzz.py BINARY [SECONDS] [SEED] [FILE...]
+
+Without files it mutates the documents from cases.jsonl, with files it mutates pieces of those."""
+import collections, json, os, random, subprocess, sys, tempfile, textwrap, time
+from concurrent.futures import ThreadPoolExecutor
+import fetch
+from run import HERE, UNSUPPORTED
+
+COMMENTS = ["# one\n", "# two\n\n", "\n# three\n", "  # four\n", " # five", "#six\n", "    # seven\n", "- # eight\n", "\n\n", "# a\n# b\n"]
+TOKENS = ['"', "'", "[", "]", "{", "}", ": ", ":", "- ", "-", "\n", "\n\n", "  ", " ", "&a ", "*a", "*a : ", "|\n", ">\n", "|2-\n",
+          ">+\n", "#", " #", "!t ", "!!str ", "! ", "!<x> ", "? ", "?", "%", "%YAML 1.1\n", "%TAG ! tag:x,1:\n", "---\n", "--- ", "...\n",
+          "\t", "~", "é", "😀", ",", "\\", "\\n", "\\x41", "\\\n", "0x", "1e3", "null", "<<: ", "\r\n", "\r", "\u0085", "\u2028",
+          "\ufeff", "`", "@", "[]", "{}", '""', "''", "- - ", "- a: b\n"]
+FLAGS = [[], [], [], ["-I4"], ["-c"], ["-N"], ["-r=false"], ["-0"], ["-e"], ["ea"], ["-c", "-I=9"]]
+
+
+def seeds(files, rnd):
+    if not files:
+        with open(os.path.join(HERE, "cases.jsonl"), encoding="utf-8") as f:
+            return sorted({c[k] for c in map(json.loads, f) for k in ("doc", "doc2") if c.get(k)})
+    found = []
+    for name in files:
+        with open(name, encoding="utf-8", newline="") as f:
+            lines = f.read().split("\n")
+        for _ in range(200):
+            at = rnd.randrange(len(lines))
+            found.append(textwrap.dedent("\n".join(lines[at:at + rnd.randint(3, 16)])) + "\n")
+    return found
+
+
+def mutate(s, rnd):
+    for _ in range(rnd.choice((0, 1, 1, 1, 2, 3, 5))):
+        kind, at = rnd.random(), rnd.randrange(len(s) + 1)
+        starts = [0] + [i + 1 for i, c in enumerate(s) if c == "\n"]
+        line = rnd.choice(starts)
+        if kind < .35:
+            s = s[:line] + rnd.choice(COMMENTS) + s[line:]
+        elif kind < .7:
+            s = s[:at] + rnd.choice(TOKENS) + s[at:]
+        elif kind < .8:
+            s = s[:at] + s[at + rnd.randint(1, 4):]
+        elif kind < .87:
+            s = s[:line] + " " * rnd.randint(1, 4) + s[line:]
+        elif kind < .94:
+            s = s[:at] + s[max(0, at - 12):at] + s[at:]
+        else:
+            other = rnd.choice(starts)
+            s = s[:line] + s[other:other + rnd.randint(5, 60)] + s[line:]
+    return s
+
+
+def execute(binary, args, text):
+    env = {"PATH": "/usr/bin:/bin"}
+    r = subprocess.run([binary, *args], input=text.encode(), env=env, capture_output=True, timeout=60)
+    return r.returncode, r.stdout, r.stderr
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    byq, yq = os.path.abspath(sys.argv[1]), fetch.yq()
+    seconds, seed = float((sys.argv[2:] or ["30"])[0]), int((sys.argv[3:] or ["1"])[0])
+    rnd = random.Random(seed)
+    texts, count, wrong = seeds(sys.argv[4:], rnd), collections.Counter(), []
+
+    def check(job):
+        args, text = job
+        return args, text, execute(yq, args, text), execute(byq, args, text)
+
+    end = time.time() + seconds
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        while time.time() < end and len(wrong) < 10:
+            jobs = [([*rnd.choice(FLAGS), "."], mutate(rnd.choice(texts), rnd)) for _ in range(500)]
+            for args, text, want, got in pool.map(check, jobs):
+                same = want[:2] == got[:2]
+                count["same" if same else "unsupported" if got[0] == UNSUPPORTED else "wrong"] += 1
+                if not same and got[0] != UNSUPPORTED:
+                    wrong.append((args, text, want, got))
+    for args, text, want, got in wrong[:10]:
+        print(f"{' '.join(args)} on {text!r}")
+        print(f"  yq   exit {want[0]} {want[1]!r}")
+        print(f"  byq  exit {got[0]} {got[1]!r} {got[2].decode('utf-8', 'replace').strip()[:200]}")
+    print(f"seed {seed}: {count['same']} same, {count['unsupported']} unsupported, {count['wrong']} wrong")
+    sys.exit(1 if wrong else 0)
+
+
+if __name__ == "__main__":
+    main()

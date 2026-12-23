@@ -31,6 +31,8 @@ jobs:
           echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
       - name: build
         run: blood build byq.main -o byq
+      - name: unit tests
+        run: blood test
       - name: recorded results still match yq
         run: python3 tests/run.py "$(python3 tests/fetch.py)"
       - name: compare byq with yq
@@ -39,3 +41,5 @@ jobs:
           cat result.txt
           tail -2 result.txt >> "$GITHUB_STEP_SUMMARY"
           exit ${failed:-0}
+      - name: compare on mutated yaml
+        run: python3 tests/fuzz.py ./byq 60 "$GITHUB_RUN_NUMBER"
