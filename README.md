@@ -1,10 +1,12 @@
-# uq
+<h1 align="center">uq</h1>
 
-[![ci](https://github.com/kaumnen/uq/actions/workflows/ci.yml/badge.svg)](https://github.com/kaumnen/uq/actions/workflows/ci.yml)
-[![release](https://img.shields.io/github/v/release/kaumnen/uq)](https://github.com/kaumnen/uq/releases)
-[![license](https://img.shields.io/github/license/kaumnen/uq)](LICENSE)
+<p align="center">An extremely fast command line processor for yaml, json, xml, toml and more, written in <a href="https://github.com/anomalyco/blood">Blood</a>.</p>
 
-An extremely fast command line processor for yaml, json, xml, toml and more, written in [Blood](https://github.com/anomalyco/blood).
+<p align="center">
+  <a href="https://github.com/kaumnen/uq/actions/workflows/ci.yml"><img src="https://github.com/kaumnen/uq/actions/workflows/ci.yml/badge.svg" alt="ci"></a>
+  <a href="https://github.com/kaumnen/uq/releases"><img src="https://img.shields.io/github/v/release/kaumnen/uq" alt="release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/kaumnen/uq" alt="license"></a>
+</p>
 
 <p align="center">
   <picture>
