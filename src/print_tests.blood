@@ -1,0 +1,34 @@
+namespace byq
+
+priv fn lead_is(src: [u8], text: [u8], from: u64, line: u64) -> bool {
+    let r: Lead = read_lead(src)
+    r.text.view_of().eq(text) && r.from == from && r.line == line
+}
+
+test "what comes before the yaml" {
+    assert lead_is("a: 1\n", "", 0, 1)
+    assert lead_is("# x\n\na: 1\n", "# x\n\n", 5, 3)
+    assert lead_is("---\r\na: 1\n", "$$yqDocSeparator$$\r\n", 5, 2)
+    assert lead_is("%YAML 1.1\n---\na", "%YAML 1.1\n$$yqDocSeparator$$\n", 14, 3)
+    assert lead_is("# only", "# only", 6, 2)
+}
+
+test "yaml on the line of the separator" {
+    assert lead_is("--- a\n", "$$yqDocSeparator$$\n", 4, 1)
+    assert lead_is("--- # x\na", "$$yqDocSeparator$$\n# x\n", 8, 2)
+    assert lead_is("---a\n", "", 0, 1)
+}
+
+priv fn printed_lead(b: [u8], o: Opts) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    put_lead(mut out, b, o)
+    out.into_str_lossy()
+}
+
+test "leading text is printed as comments" {
+    let o: Opts = Opts {}
+    assert printed_lead("# x\n  # y\n\nz\n", o) == "# x\n  # y\n\n# z\n"
+    assert printed_lead("$$yqDocSeparator$$\r\n%YAML 1.1", o) == "---\r\n%YAML 1.1\n"
+    o.no_doc = true
+    assert printed_lead("$$yqDocSeparator$$\n# x\n", o) == "# x\n"
+}

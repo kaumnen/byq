@@ -1,0 +1,222 @@
+/// Reads the command line the way yq does.
+namespace byq
+
+pub struct Opts {
+    /// `eval-all`: read everything, then print
+    pub together: bool = false
+    pub null_input: bool = false
+    pub no_doc: bool = false
+    pub nul: bool = false
+    pub exit_status: bool = false
+    pub unwrap: bool = true
+    pub look: yaml.Look = yaml.Look {}
+    pub expr: str = ""
+    pub files: Vec<str> = []
+}
+
+priv fn part(b: [u8], from: u64, to: u64) -> str { std.text.from_utf8_lossy(b[from..to]) }
+
+@derive(Copy)
+priv enum Takes { Flag, Value }
+
+priv fn long_name(c: u8) -> str {
+    match c {
+        'v' => "verbose", 'j' => "tojson", 'o' => "output-format", 'p' => "input-format"
+        'n' => "null-input", 'N' => "no-doc", 'I' => "indent", 'V' => "version", 'i' => "inplace"
+        'r' => "unwrapScalar", '0' => "nul-output", 'P' => "prettyPrint", 'e' => "exit-status"
+        'C' => "colors", 'M' => "no-colors", 'f' => "front-matter", 'c' => "yaml-compact-seq-indent"
+        's' => "split-exp", 'h' => "help"
+        _ => ""
+    }
+}
+
+priv fn takes(name: str) -> Option<Takes> {
+    match name {
+        "verbose" | "tojson" | "null-input" | "no-doc" | "version" | "inplace" | "unwrapScalar" | "nul-output"
+        | "prettyPrint" | "exit-status" | "colors" | "no-colors" | "yaml-compact-seq-indent" | "help"
+        | "debug-node-info" | "xml-strict-mode" | "xml-keep-namespace" | "xml-raw-token" | "xml-skip-proc-inst"
+        | "xml-skip-directives" | "csv-auto-parse" | "tsv-auto-parse" | "lua-unquoted" | "lua-globals"
+        | "ini-preserve-quotes" | "properties-array-brackets" | "security-force-never-escape-shell-output"
+        | "string-interpolation" | "header-preprocess" | "yaml-fix-merge-anchor-to-spec"
+        | "security-disable-env-ops" | "security-disable-file-ops" | "security-enable-system-operator"
+        | "security-allow-write-any-path" => .Some(.Flag)
+        "output-format" | "input-format" | "indent" | "front-matter" | "split-exp" | "split-exp-file" | "from-file"
+        | "expression" | "xml-attribute-prefix" | "xml-content-name" | "xml-proc-inst-prefix" | "xml-directive-name"
+        | "csv-separator" | "lua-prefix" | "lua-suffix" | "ini-key-value-delimiters" | "properties-separator"
+        | "shell-key-separator" => .Some(.Value)
+        _ => .None
+    }
+}
+
+/// Go's `strconv.ParseBool`
+priv fn parse_bool(name: str, v: str) -> bool fails { Bad } {
+    match v {
+        "1" | "t" | "T" | "true" | "TRUE" | "True" => true
+        "0" | "f" | "F" | "false" | "FALSE" | "False" => false
+        _ => fail Bad { msg: "invalid argument \"$v\" for \"--$name\" flag" }
+    }
+}
+
+priv fn parse_indent(v: str) -> u32 fails { Bad, Unsupported } {
+    let b: [u8] = v
+    if b.len > 1 && b[0] == '0' { fail Unsupported { what: "--indent $v" } }
+    if b.len > 9 { fail Unsupported { what: "--indent $v" } }
+    let n: u32 = std.num.parse_u32(v) catch { _ => fail Bad { msg: "invalid indent \"$v\"" } }
+    // yq's yaml printer keeps it between 2 and 9
+    if n < 2 { 2 } else if n > 9 { 9 } else { n }
+}
+
+priv fn is_yaml_name(v: str) -> bool { v == "yaml" || v == "y" || v == "yml" }
+
+priv fn is_other_format(v: str) -> bool {
+    match v {
+        "kyaml" | "ky" | "json" | "j" | "props" | "p" | "properties" | "csv" | "c" | "tsv" | "t" | "xml" | "x"
+        | "base64" | "base64url" | "uri" | "toml" | "hcl" | "h" | "tf" | "shell" | "s" | "sh" | "lua" | "l"
+        | "ini" | "i" => true
+        _ => false
+    }
+}
+
+priv fn is_auto(v: str) -> bool { v == "" || v == "auto" || v == "a" }
+
+priv struct Raw {
+    priv o: Opts = Opts {}
+    priv input: str = ""
+    priv output: str = ""
+    priv words: Vec<str> = []
+}
+
+priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
+    match name {
+        "output-format" => { r.output = v.clone() }
+        "input-format" => { r.input = v.clone() }
+        "indent" => { r.o.look.indent = parse_indent(v)? }
+        "null-input" => { r.o.null_input = parse_bool(name, v)? }
+        "no-doc" => { r.o.no_doc = parse_bool(name, v)? }
+        "nul-output" => { r.o.nul = parse_bool(name, v)? }
+        "exit-status" => { r.o.exit_status = parse_bool(name, v)? }
+        "unwrapScalar" => { r.o.unwrap = parse_bool(name, v)? }
+        "yaml-compact-seq-indent" => { r.o.look.compact = parse_bool(name, v)? }
+        "verbose" | "no-colors" | "yaml-fix-merge-anchor-to-spec" => { let _: bool = parse_bool(name, v)? }
+        "header-preprocess" | "string-interpolation" => {
+            if !parse_bool(name, v)? { fail Unsupported { what: "--$name=$v" } }
+        }
+        _ => {
+            if takes(name) is .Some(.Flag) && !parse_bool(name, v)? { return }
+            fail Unsupported { what: "--$name" }
+        }
+    }
+}
+
+/// `-abc`, `-ovalue`, `-o=value`, `-o value`
+priv fn set_short(mut r: Raw, args: Vec<str>, arg: str, mut next: u64) fails { Bad, Unsupported } {
+    let i: u64 = 1
+    while i < arg.len() {
+        let name: str = long_name(arg.byte(i))
+        if name == "" { fail Bad { msg: "unknown shorthand flag in $arg" } }
+        i += 1
+        if i + 1 < arg.len() && arg.byte(i) == '=' { return set(mut r, name, part(arg, i + 1, arg.len()))? }
+        if takes(name) is .Some(.Flag) { set(mut r, name, "true")?; continue }
+        if i < arg.len() { return set(mut r, name, part(arg, i, arg.len()))? }
+        return set(mut r, name, following(args, arg, mut next)?)?
+    }
+}
+
+priv fn following(args: Vec<str>, arg: str, mut next: u64) -> str fails { Bad } {
+    if next >= args.len() { fail Bad { msg: "flag needs an argument: $arg" } }
+    next += 1
+    args[next - 1].clone()
+}
+
+priv fn set_long(mut r: Raw, args: Vec<str>, arg: str, mut next: u64) fails { Bad, Unsupported } {
+    let eq: u64 = arg.find("=") ?? arg.len()
+    let name: str = part(arg, 2, eq)
+    let .Some(kind) = takes(name) else { fail Bad { msg: "unknown flag: --$name" } }
+    if eq < arg.len() { return set(mut r, name, part(arg, eq + 1, arg.len()))? }
+    if kind is .Flag { return set(mut r, name, "true")? }
+    set(mut r, name, following(args, arg, mut next)?)?
+}
+
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.kind != std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+}
+
+/// yq reads a pipe or a file on stdin without being told to, but not a terminal or `/dev/null`.
+priv fn is_piped() -> bool needs { std.sys.Fs } {
+    let .Some(s) = std.sys.Stdio.stdin_stat() else { return false }
+    s.mode & 0o170000 != 0o020000
+}
+
+pub fn parse_args(args: Vec<str>) -> Opts needs { std.sys.Fs } fails { Bad, Unsupported } {
+    let r: Raw = Raw {}
+    let next: u64 = 0
+    let command: bool = true
+    while next < args.len() {
+        let arg: str = args[next].clone()
+        next += 1
+        if arg == "--" {
+            while next < args.len() { r.words.push(args[next].clone()); next += 1 }
+        } else if arg.starts_with("--") { set_long(mut r, args, arg, mut next)? }
+        else if arg.starts_with("-") && arg.len() > 1 { set_short(mut r, args, arg, mut next)? }
+        else if command {
+            command = false
+            match arg {
+                "eval" | "e" => {}
+                "eval-all" | "ea" => { r.o.together = true }
+                "completion" | "help" | "__complete" | "__completeNoDesc" => { fail Unsupported { what: arg } }
+                _ => { r.words.push(arg) }
+            }
+        } else { r.words.push(arg) }
+    }
+    split_words(mut r)?
+    check_formats(r)?
+    r.o
+}
+
+/// The first word is the expression, unless it is a file.
+priv fn split_words(mut r: Raw) needs { std.sys.Fs } fails { Bad, Unsupported } {
+    let n: u64 = r.words.len()
+    let first_is_file: bool = n > 0 && is_file(r.words[0])
+    if !r.o.null_input && n < 2 && !first_is_file && is_piped() && (n == 0 || r.words[0] != "-") { r.words.push("-") }
+    let at: u64 = 0
+    if first_is_file {
+        if r.words[0].ends_with(".yq") { fail Unsupported { what: "expression files" } }
+    } else if r.words.len() > 0 && r.words[0] != "-" {
+        r.o.expr = r.words[0].clone()
+        at = 1
+    }
+    while at < r.words.len() { r.o.files.push(r.words[at].clone()); at += 1 }
+    if r.o.null_input && r.o.files.len() > 0 { fail Bad { msg: "cannot pass files in when using null-input flag" } }
+    if !r.o.null_input && r.o.files.len() == 0 { fail Unsupported { what: "printing its help" } }
+}
+
+priv fn check_formats(r: Raw) fails { Bad, Unsupported } {
+    let input: str = r.input.clone()
+    if is_auto(input) {
+        input = "yaml"
+        if r.o.files.len() > 0 {
+            let ext: str = extension(r.o.files[0])
+            if is_other_format(ext) { input = ext }
+        }
+        if is_auto(r.output) && !is_yaml_name(input) { fail Unsupported { what: "$input files" } }
+    }
+    if !is_auto(r.output) && !is_yaml_name(r.output) {
+        if is_other_format(r.output) { fail Unsupported { what: "${r.output} output" } }
+        fail Bad { msg: "unknown format '${r.output}'" }
+    }
+    if !is_yaml_name(input) {
+        if is_other_format(input) { fail Unsupported { what: "$input files" } }
+        fail Bad { msg: "unknown format '$input'" }
+    }
+}
+
+/// lower case, without the dot
+priv fn extension(path: str) -> str {
+    let b: [u8] = path
+    let i: u64 = b.len
+    while i > 0 && b[i - 1] != '/' {
+        i -= 1
+        if b[i] == '.' { return std.text.ascii_lower_str(part(path, i + 1, b.len)) }
+    }
+    ""
+}

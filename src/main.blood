@@ -3,7 +3,97 @@ namespace byq
 /// exit code for anything yq can do and byq can't yet
 pub const UNSUPPORTED: u8 = 3
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("Error: byq does not support this yet")
-    UNSUPPORTED
+/// Output is written out when there is this much of it.
+priv const ENOUGH: u64 = 1 << 16
+
+priv fn read_input(path: str, mut stdin_done: bool) -> Vec<u8> needs { std.sys.Fs, std.sys.Stdio } fails { Bad } {
+    if path == "-" && stdin_done { return [] }
+    try {
+        if path != "-" { return std.sys.Fs.read(path)? }
+        stdin_done = true
+        std.sys.Stdio.read_all_bytes(1 << 31)?.into_vec()
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let why: str = kind.message()
+            fail Bad { msg: "open $path: $why" }
+        }
+    }
+}
+
+priv fn flush(mut p: Printer) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if p.out.len() > 0 { std.sys.Stdio.write_out(p.out.view_of())?; p.out.clear() }
+}
+
+/// Prints every document of one file and says how many there were.
+priv fn file(mut p: Printer, mut t: yaml.Tree, src: [u8], index: u64, o: Opts) -> u64
+    needs { std.sys.Stdio } fails { Bad, Unsupported, std.sys.IoError } {
+    if src.len >= 1 << 31 { fail Unsupported { what: "input over 2 GB" } }
+    if std.bytes.starts_with(src, b"\xff\xfe") || std.bytes.starts_with(src, b"\xfe\xff") {
+        fail Unsupported { what: "UTF-16 input" }
+    }
+    // eval-all only does this for the first file
+    let later: bool = o.together && index > 0
+    let lead: Lead = if later { Lead { text: std.bytes.Bytes.new() } } else { read_lead(src) }
+    let parser: yaml.Parser = if later { yaml.Parser.whole() } else { yaml.Parser.new(lead.from, lead.line) }
+    let doc: u64 = 0
+    loop {
+        t.clear()
+        let at: Place = Place { file: index, doc: doc }
+        let root: Option<u32> = parser.next(src, mut t)?
+        if root is .Some(id) { p.node(t, src, id, lead.text.view_of(), at, o)? }
+        else if doc == 0 && lead.text.len() > 0 {
+            // only comments: yq prints them with an empty node
+            let id: u32 = t.add(yaml.Node { tag: yaml.TAG_NULL })
+            p.node(t, src, id, lead.text.view_of(), at, o)?
+            break doc + 1
+        } else { break doc }
+        lead.text.clear()
+        doc += 1
+        if !o.together && p.out.len() >= ENOUGH { flush(mut p)? }
+        continue
+    }
+}
+
+priv fn all(mut p: Printer, o: Opts) needs { std.sys.Fs, std.sys.Stdio } fails { Bad, Unsupported, std.sys.IoError } {
+    let t: yaml.Tree = yaml.Tree.new()
+    let docs: u64 = 0
+    let stdin_done: bool = false
+    for i in 0..o.files.len() {
+        let path: str = o.files[i].clone()
+        let data: Vec<u8> = read_input(path, mut stdin_done)?
+        docs += try { file(mut p, mut t, data.view_of(), i, o)? } catch {
+            Bad { msg } => fail Bad { msg: "bad file '$path': $msg" }
+            _ => ?
+        }
+    }
+    if docs == 0 {
+        t.clear()
+        let id: u32 = t.add(yaml.Node { tag: yaml.TAG_NULL })
+        p.node(t, "", id, "", Place {}, o)?
+    }
+}
+
+priv fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { Bad, Unsupported, std.sys.IoError } {
+    let o: Opts = parse_args(std.os.args())?
+    let expr: str = std.text.trim(o.expr)
+    if expr != "" && expr != "." { fail Unsupported { what: "this expression" } }
+    let p: Printer = Printer.new()
+    try { all(mut p, o)? } catch {
+        Bad { msg } => {
+            // what came before the error is printed, except by eval-all
+            if !o.together { flush(mut p)? }
+            fail Bad { msg: msg }
+        }
+        _ => ?
+    }
+    flush(mut p)?
+    if o.exit_status && !p.matched { fail Bad { msg: "no matches found" } }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try { run()?; 0 } catch {
+        Bad { msg } => { std.sys.Stdio.eprintln("Error: $msg"); 1 }
+        Unsupported { what } => { std.sys.Stdio.eprintln("Error: byq does not support $what yet"); UNSUPPORTED }
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Error: could not write output"); 1 }
+    }
 }

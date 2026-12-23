@@ -1,0 +1,39 @@
+namespace byq
+
+priv fn args(line: str) -> Opts needs { std.sys.Fs } fails { Bad, Unsupported } {
+    parse_args(line.split(" "))?
+}
+
+priv fn refuses(line: str) -> str needs { std.sys.Fs } {
+    try { let _: Opts = args(line)?; "ok" } catch {
+        Bad { .. } => "bad"
+        Unsupported { .. } => "unsupported"
+    }
+}
+
+test "flags in every form" {
+    provide { std.sys.Fs.Empty } {
+        let o: Opts = args("ea -cI4 -N --exit-status=false -r=0 .a /no/such /file")?
+        assert o.together && o.look.compact && o.look.indent == 4 && o.no_doc && !o.exit_status && !o.unwrap
+        assert o.expr == ".a"
+        assert o.files.len() == 2
+        assert args("-I=0 . x")?.look.indent == 2
+        assert args("--indent 12 . x")?.look.indent == 9
+        assert args("-- . -x")?.files[0] == "-x"
+    }
+}
+
+test "what yq refuses and what byq can't do yet" {
+    provide { std.sys.Fs.Empty } {
+        assert refuses("--nope . x") == "bad"
+        assert refuses("-n . x") == "bad"
+        assert refuses(". x -I") == "bad"
+        assert refuses("-o nope . x") == "bad"
+        assert refuses("-e=maybe . x") == "bad"
+        assert refuses("-o json . x") == "unsupported"
+        assert refuses(". x.JSON") == "unsupported"
+        assert refuses("-i . x") == "unsupported"
+        assert refuses("-C . x") == "unsupported"
+        assert refuses("-C=false . x") == "ok"
+    }
+}
