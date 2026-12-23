@@ -1,0 +1,140 @@
+/// Operators with regular expressions.
+namespace byq
+
+priv struct Compiled {
+    priv pattern: Vec<u8>
+    priv re: GoRegex
+}
+
+priv const KEEP_COMPILED: u64 = 8
+
+/// Takes a compiled pattern out of `Eval.compiled`, give it back with `give`.
+priv fn Eval.compile(mut e: Eval, pattern: [u8]) -> Compiled fails { Bad, Unsupported } {
+    for i in 0..e.compiled.len() {
+        if e.compiled[i].pattern.view_of().eq(pattern) {
+            return e.compiled.remove(i) catch { std.NotFound { .. } => break }
+        }
+    }
+    Compiled { pattern: pattern.to_vec(), re: GoRegex.compile(pattern)? }
+}
+
+priv fn Eval.give(mut e: Eval, move c: Compiled) {
+    if e.compiled.len() >= KEEP_COMPILED { e.compiled.clear() }
+    e.compiled.push(move c)
+}
+
+/// The text of the first result, empty without one.
+priv fn first_text(mut e: Eval, c: Ctx, x: u32) -> Vec<u8> needs { World } fails { Bad, Unsupported } {
+    let r: Ctx = run(mut e, c, x)?
+    if r.len == 0 { [] } else { e.value(e.at(r, 0)).to_vec() }
+}
+
+priv fn run_match(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let pattern: u32 = x.rhs
+    let global: bool = false
+    let new: Vec<u8> = []
+    let more: Exp = e.exps[x.rhs]
+    if x.op == Op.Substitute || more.op == Op.Block {
+        pattern = more.lhs
+        if x.op != Op.Substitute { global = is_global(first_text(mut e, c, more.rhs)?)? }
+    }
+    let re: Compiled = e.compile(first_text(mut e, c.reading(), pattern)?)?
+    if x.op == Op.Substitute { new = first_text(mut e, c, more.rhs)? }
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.at(c, i)
+        if e.guess(id)? != yaml.TAG_STR {
+            fail Bad { msg: "cannot match with ${e.tag_name(id)}, can only match strings. Hint: Most often you'll want to use '|=' over '=' for this operation" }
+        }
+        match x.op {
+            .Test => { let yes: bool = re.re.is_match(e.value(id)); out.push(e.bool_at(id, yes)) }
+            .Substitute => {
+                let b: std.bytes.Bytes = std.bytes.Bytes.new()
+                re.re.replace_all(e.value(id), new, mut b)
+                out.push(e.str_at(id, b.view_of()))
+            }
+            _ => {
+                let text: Vec<u8> = e.value(id).to_vec()
+                let spans: Vec<i64> = re.re.find_all(text, global)
+                let n: u64 = 2 * re.re.names.len()
+                for m in 0..spans.len() / n {
+                    let one: [i64] = spans[m * n..(m + 1) * n]
+                    out.push(if x.op == Op.Match { e.match_map(id, text, one, re.re.names) }
+                        else { e.capture_map(id, text, one, re.re.names) })
+                }
+            }
+        }
+    }
+    e.give(move re)
+    e.list(c, out)
+}
+
+priv fn is_global(flags: Vec<u8>) -> bool fails { Bad } {
+    let global: bool = false
+    for i in 0..flags.len() {
+        if flags[i] == 'g' { global = true } else {
+            fail Bad { msg: "unrecognised match params '${std.text.from_utf8_lossy(flags)}'. To ignore case, use an expression like match(\"(?i)cat\")" }
+        }
+    }
+    global
+}
+
+priv fn Eval.text_node(mut e: Eval, b: [u8]) -> u32 {
+    let text: yaml.Text = e.t.keep(b)
+    e.t.add(yaml.Node { tag: yaml.TAG_STR, text })
+}
+
+/// The text of group `g`, null when it took no part.
+priv fn Eval.group_node(mut e: Eval, text: [u8], spans: [i64], g: u64) -> u32 {
+    if spans[2 * g] < 0 { return e.t.add(yaml.Node { tag: yaml.TAG_NULL, text: e.null }) }
+    e.text_node(text[spans[2 * g].to_u64()..spans[2 * g + 1].to_u64()])
+}
+
+priv fn Eval.put_number(mut e: Eval, mut w: Tail, name: [u8], n: i64) {
+    let key: u32 = e.text_node(name)
+    let text: yaml.Text = e.int_text(n)
+    let value: u32 = e.t.add(yaml.Node { tag: yaml.TAG_INT, text })
+    e.link_pair(mut w, key, value)
+}
+
+/// Fills a map with what `match` says about a group.
+priv fn Eval.put_group(mut e: Eval, map: u32, text: [u8], spans: [i64], g: u64) -> Tail {
+    let w: Tail = e.tail(map)
+    let key: u32 = e.text_node("string")
+    let value: u32 = e.group_node(text, spans, g)
+    e.link_pair(mut w, key, value)
+    e.put_number(mut w, "offset", spans[2 * g])
+    e.put_number(mut w, "length", spans[2 * g + 1] - spans[2 * g])
+    w
+}
+
+priv fn Eval.match_map(mut e: Eval, id: u32, text: [u8], spans: [i64], names: Vec<str>) -> u32 {
+    let list: u32 = e.t.add(yaml.Node { kind: .Seq })
+    let l: Tail = e.tail(list)
+    for g in 1..names.len() {
+        let map: u32 = e.t.add(yaml.Node { kind: .Map })
+        let w: Tail = e.put_group(map, text, spans, g)
+        if names[g] != "" {
+            let key: u32 = e.text_node("name")
+            let value: u32 = e.text_node(names[g])
+            e.link_pair(mut w, key, value)
+        }
+        e.link_item(mut l, map)
+    }
+    let r: u32 = e.replacement(id, .Map, yaml.TAG_MAP, yaml.Text {})
+    let w: Tail = e.put_group(r, text, spans, 0)
+    let key: u32 = e.text_node("captures")
+    e.link_pair(mut w, key, list)
+    r
+}
+
+priv fn Eval.capture_map(mut e: Eval, id: u32, text: [u8], spans: [i64], names: Vec<str>) -> u32 {
+    let r: u32 = e.replacement(id, .Map, yaml.TAG_MAP, yaml.Text {})
+    let w: Tail = e.tail(r)
+    for g in 1..names.len() {
+        let key: u32 = e.text_node(names[g])
+        let value: u32 = e.group_node(text, spans, g)
+        e.link_pair(mut w, key, value)
+    }
+    r
+}

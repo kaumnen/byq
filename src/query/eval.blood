@@ -48,6 +48,10 @@ pub struct Eval {
     priv slots_used: u64 = 0
     /// a map or list became an alias: yq would still find what was in it
     priv hollow: bool = false
+    /// what the expression does last
+    priv last: u32 = 0
+    /// for `match.blood`
+    priv compiled: Vec<Compiled> = []
     /// where lines start, filled when someone asks
     priv lines: Vec<u32> = []
 }
@@ -67,12 +71,14 @@ pub fn Eval.new() -> Eval {
 pub fn Eval.parse(mut e: Eval, src: [u8]) -> u32 fails { Bad, Unsupported } {
     let id: u32 = parse_expression(src, mut e.t, mut e.exps)?
     e.keep = e.t.size()
+    e.last = id
+    while e.exps[e.last].op == Op.Pipe { e.last = e.exps[e.last].rhs }
     id
 }
 
-/// Forgets the document.
-pub fn Eval.clear(mut e: Eval) {
-    e.t.cut(e.keep)
+/// Gets ready for the next document, `keep` leaves the nodes: aliases may use anchors from earlier documents.
+pub fn Eval.clear(mut e: Eval, keep: bool) {
+    if !keep { e.t.cut(e.keep) }
     e.pool.clear()
     e.vars.truncate(1)
     e.slots.clear()
@@ -155,7 +161,12 @@ pub fn run(mut e: Eval, c: Ctx, id: u32) -> Ctx needs { World } fails { Bad, Uns
         .Compare | .Min | .Max | .Subtract | .SubtractAssign | .Divide | .Modulo | .ToNumber
         | .FormatTime | .WithTimeFormat | .Now | .TimeZone | .FromUnix | .ToUnix => run_math(mut e, c, x)?
         .Style | .Tag | .Kind | .Comment | .Anchor | .Alias | .Explode | .Line | .Column | .DocIndex | .FileName | .FileIndex
-        | .AssignStyle | .AssignTag | .AssignComment | .AssignAnchor | .AssignAlias => run_attr(mut e, c, x)?
+        | .AssignStyle | .AssignTag | .AssignComment | .AssignAnchor => run_attr(mut e, c, x)?
+        .AssignAlias => {
+            let r: Ctx = run_attr(mut e, c, x)?
+            if e.hollow && id != e.last { fail Unsupported { what: "more after an alias takes the place of a map or list" } }
+            r
+        }
         .Key | .IsKey | .Parent | .Parents | .GetPath | .SetPath | .DelPaths | .Delete | .Keys | .Has | .Length
         | .With | .Eval | .Error | .SplitDoc => run_place(mut e, c, x)?
         .Contains | .Map | .Filter | .MapValues | .Pick | .Omit | .ToEntries | .FromEntries | .WithEntries | .Pivot
@@ -184,11 +195,10 @@ priv fn op_pipe(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad,
 priv fn op_union(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
     let l: Ctx = run(mut e, c, x.lhs)?
     let r: Ctx = run(mut e, c, x.rhs)?
-    // both changed the input and gave it back
-    if l.at == r.at && l.len == r.len { return l }
     let from: u64 = e.pool.len()
     for i in 0..l.len { let id: u32 = e.pool[l.at + i]; e.pool.push(id) }
-    for i in 0..r.len { let id: u32 = e.pool[r.at + i]; e.pool.push(id) }
+    // when both changed the input and gave it back, it counts once
+    if l.at != r.at || l.len != r.len { for i in 0..r.len { let id: u32 = e.pool[r.at + i]; e.pool.push(id) } }
     e.since(l, from)
 }
 

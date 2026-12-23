@@ -25,7 +25,6 @@ pub fn Printer.node(mut p: Printer, mut e: Eval, id: u32, o: Opts) fails { Bad, 
     if tag != yaml.TAG_NULL && !(tag == yaml.TAG_BOOL && e.value(id).eq("false")) { p.matched = true }
     let from: u64 = p.out.len()
     if o.output == Format.Json {
-        if e.has_alias(id) { e.explode(id)? }
         if e.kind(id) is .Scalar && o.unwrap {
             p.out.push_bytes(e.value(id))
             p.out.push_byte('\n')

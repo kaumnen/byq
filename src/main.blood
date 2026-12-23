@@ -39,6 +39,10 @@ priv struct Work {
 priv fn results(mut w: Work, roots: Vec<u32>, o: Opts) needs { World } fails { Bad, Unsupported } {
     let c: Ctx = w.e.list(Ctx {}, roots)
     let r: Ctx = run(mut w.e, c, w.exp)?
+    if o.output == Format.Json {
+        // json has no aliases
+        for i in 0..r.len { let id: u32 = w.e.pool[r.at + i]; if w.e.has_alias(id) { w.e.explode(id)? } }
+    }
     for i in 0..r.len { let id: u32 = w.e.pool[r.at + i]; w.p.node(mut w.e, id, o)? }
 }
 
@@ -67,7 +71,7 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
         together: o.together
     }
     loop {
-        if !o.together { w.e.clear() }
+        if !o.together { w.e.clear(parser.has_anchors()) }
         let root: Option<u32> = if is_json { reader.next(w.e.src.view_of(), mut w.e.t)? }
             else { parser.next(w.e.src.view_of(), mut w.e.t)? }
         // only comments: yq prints them with an empty node
@@ -99,7 +103,7 @@ priv fn all(mut w: Work, o: Opts) needs { World, std.sys.Stdio } fails { Bad, Un
         }
     }
     if w.docs == 0 {
-        w.e.clear()
+        w.e.clear(false)
         let id: u32 = w.e.t.add(yaml.Node { tag: yaml.TAG_NULL })
         if o.together && !o.null_input { w.e.set_origin(id, yaml.Origin {}) }
         results(mut w, [id], o)?

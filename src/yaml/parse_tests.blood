@@ -30,7 +30,6 @@ priv fn parsed(text: str) -> str fails { std.Malformed } {
     let p: Parser = Parser.new(0, 1)
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
-        t.clear()
         let r: Option<u32> = try { p.next(src, mut t)? } catch {
             byq.Bad { msg } => { out.push_str("!$msg"); break }
             byq.Unsupported { what } => { out.push_str("?$what"); break }
@@ -74,17 +73,16 @@ test "documents" {
     assert parsed("%TAG !e! tag:e,1:\n---\n!e!x a\n")? == "tag:e,1:x <a>;"
 }
 
-test "an alias finds the last anchor of its document" {
+test "an alias finds the last anchor, also of an earlier document" {
     assert parsed("- &a 1\n- &a 2\n- *a\n--- \n*a\n")? == "[&a <1> &a <2> *<a>];*<a>;"
     let src: str = "- &a 1\n- &a 2\n- *a\n---\n*a\n"
     let t: Tree = Tree.new()
     let p: Parser = Parser.new(0, 1)
     assert p.next(src, mut t)? == .Some(1)
     assert t.nodes[4].child == 3
-    t.clear()
-    assert p.next(src, mut t)? == .Some(1)
-    assert t.nodes[1].kind == Kind.Alias
-    assert t.nodes[1].child == 0
+    assert p.has_anchors()
+    assert p.next(src, mut t)? == .Some(5)
+    assert t.nodes[5].child == 3
 }
 
 test "tags in short form" {

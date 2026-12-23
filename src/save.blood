@@ -60,7 +60,7 @@ priv fn rename(temp: str, path: str, data: [u8], is_link: bool) needs { std.sys.
     }
 }
 
-priv fn drop_temp(temp: str) needs { std.sys.Fs } { try { std.sys.Fs.remove(temp)? } catch { std.sys.IoError { .. } => {} } }
+priv fn drop_temp(temp: str) needs { std.sys.Fs } { std.sys.Fs.remove(temp) ?? () }
 
 /// with the slash at its end
 priv fn folder(path: str) -> str {

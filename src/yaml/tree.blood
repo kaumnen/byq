@@ -130,8 +130,6 @@ pub fn Tree.cut(mut t: Tree, to: Size) {
     t.side.truncate(to.side)
 }
 
-pub fn Tree.clear(mut t: Tree) { t.cut(Size {}) }
-
 @inline
 pub fn Tree.bytes(t: Tree, src: [u8], x: Text) -> [u8] from { t, src } {
     let len: u64 = x.len.to_u64()

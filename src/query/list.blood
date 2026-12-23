@@ -300,7 +300,7 @@ priv fn Eval.has_index(e: Eval, list: Vec<u32>, index: i64) -> bool fails { Unsu
 // `unique`, `unique_by` and `group_by`
 
 /// What a result is grouped by.
-priv fn Eval.group_name(e: Eval, id: u32, whole: bool) -> str fails { Bad, Unsupported } {
+priv fn Eval.group_name(e: Eval, id: u32, whole: bool) -> str fails { Bad } {
     if id == 0 { return "null" }
     if !whole || e.kind(id) is .Scalar { return std.text.from_utf8_lossy(e.value(id)) }
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -364,7 +364,7 @@ priv fn Eval.flatten(mut e: Eval, id: u32, depth: i64) {
 }
 
 /// Rows to columns. 0 in `cols` is a hole.
-priv fn Eval.pivot(mut e: Eval, id: u32) -> u32 fails { Bad, Unsupported } {
+priv fn Eval.pivot(mut e: Eval, id: u32) -> u32 fails { Bad } {
     if e.tag(id) != yaml.TAG_SEQ { fail Bad { msg: "cannot pivot node of type ${e.tag_name(id)}" } }
     let rows: Vec<u32> = e.children(id)
     let tag: u16 = if rows.len() == 0 { 0 } else { e.tag(rows[0]) }

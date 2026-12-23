@@ -45,12 +45,6 @@ priv struct Directive {
     priv prefix: Text
 }
 
-@derive(Copy)
-priv struct AnchorAt {
-    priv node: u32
-    priv doc: u32
-}
-
 pub struct Parser {
     priv pos: u64
     priv line: u32
@@ -105,8 +99,7 @@ pub struct Parser {
     priv frames: Vec<Frame> = []
     priv root: u32 = 0
     priv directives: Vec<Directive> = []
-    priv anchors: Map<str, AnchorAt>
-    priv doc: u32 = 0
+    priv anchors: Map<str, u32>
 }
 
 @cold

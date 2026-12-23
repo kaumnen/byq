@@ -45,6 +45,9 @@ pub fn Parser.new(from: u64, line: u64) -> Parser {
     }
 }
 
+/// Were there any so far? Aliases in later documents can use them.
+pub fn Parser.has_anchors(p: Parser) -> bool { p.anchors.len() > 0 }
+
 /// For input that yq doesn't check for leading comments first.
 pub fn Parser.whole(from: u64) -> Parser {
     let p: Parser = Parser.new(from, 1)
@@ -57,7 +60,6 @@ pub fn Parser.whole(from: u64) -> Parser {
 pub fn Parser.next(mut p: Parser, src: [u8], mut t: Tree) -> Option<u32> fails { byq.Bad, byq.Unsupported } {
     if !p.begun { p.begin(src)? }
     p.tidy(src)
-    p.doc += 1
     p.root = 0
     let head: Text = Text {}
     loop {
@@ -160,7 +162,7 @@ pub fn Parser.add(mut p: Parser, src: [u8], mut t: Tree, n: Node, anchor: Text, 
     if anchor.len > 0 {
         let from: u64 = anchor.at.to_u64()
         let name: str = std.text.from_utf8_lossy(src[from..from + anchor.len.to_u64()])
-        p.anchors.insert(name, AnchorAt { node: id, doc: p.doc })
+        p.anchors.insert(name, id)
     }
     t.set_extra(id, x)
     p.hook(mut t, id)
@@ -417,11 +419,10 @@ priv fn Parser.alias(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad } {
     let tok: Token = p.tokens[p.head]
     let from: u64 = tok.text.at.to_u64()
     let name: [u8] = src[from..from + tok.text.len.to_u64()]
-    let .Some(a) = p.anchors.lookup_bytes(name) else {
+    let .Some(target) = p.anchors.lookup_bytes(name) else {
         let s: str = std.text.from_utf8_lossy(name)
         fail bad_at(tok.start, "unknown anchor '$s' referenced")
     }
-    let target: u32 = if a.doc == p.doc { a.node } else { 0 }
     p.pop_state()
     let id: u32 = p.add(src, mut t, Node { kind: .Alias, text: tok.text, child: target, pos: tok.start.pos }, Text {}, true)
     p.done(mut t, id)

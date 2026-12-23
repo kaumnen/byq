@@ -17,7 +17,7 @@ priv fn answer(expr: str, doc: str) -> str needs { World, std.sys.Stdio } {
     } catch {
         Bad { .. } => "bad"
         Unsupported { .. } => "unsupported"
-        _ => "io"
+        std.sys.IoError { .. } => "io"
     }
 }
 
@@ -60,5 +60,22 @@ test "a change of a copy leaves the document alone" {
 test "sorting mixes numbers and text like go" {
     provide { Sealed } {
         assert answer("sort", "[10, \"9\", 2, true, null, a]\n") == "[null, true, 2, 10, \"9\", a]\n"
+    }
+}
+
+test "a list joined with itself counts once" {
+    provide { Sealed } {
+        assert answer("[(.a = 1), (.b = 2)] | length", "{}\n") == "1\n"
+        assert answer("[., (., .)] | length", "a\n") == "2\n"
+    }
+}
+
+test "match, capture and sub" {
+    provide { Sealed } {
+        assert answer("[match(\"(?P<n>o)(x)?\"; \"g\")] | length", "foo\n") == "2\n"
+        assert answer("capture(\"(?P<n>o)(?P<x>x)?\")", "foo\n") == "n: o\nx: null\n"
+        assert answer("sub(\"o\"; \"0\")", "foo\n") == "f00\n"
+        assert answer("test(\"o\"; \"i\")", "foo\n") == "bad"
+        assert answer("test(\"1\")", "1\n") == "bad"
     }
 }

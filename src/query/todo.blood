@@ -23,11 +23,6 @@ priv fn calc_add(mut e: Eval, c: Ctx, l: u32, r: u32) -> u32 fails { Bad, Unsupp
 /// `Env`, `EnvSubst`, `Load`, `LoadString`, `System`
 priv fn run_io(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo()? }
 
-// match.blood
-
-/// `Test`, `Match`, `Capture`, `Substitute`
-priv fn run_match(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo()? }
-
 // codec.blood
 
 /// `Encode`, `Decode`
