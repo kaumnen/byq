@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -35,6 +36,10 @@ jobs:
         run: |
           python3 tests/files.py ./uq
           sudo python3 tests/files.py ./uq
+      - name: let terraform, jq, xmllint, lua, java and others read what it writes
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq libxml2-utils lua5.4
+          python3 tests/valid.py ./uq --all "$GITHUB_RUN_NUMBER"
       - name: run the examples in the docs
         run: python3 tests/docs.py ./uq
       - name: compare on mutated yaml
