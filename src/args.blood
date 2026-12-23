@@ -38,6 +38,7 @@ pub struct Opts {
     /// `-C`, wins over `-M`
     pub colors: bool = false
     pub no_colors: bool = false
+    pub ini: ini.Options = ini.Options {}
     pub expr: str = ""
     pub files: Vec<str> = []
 }
@@ -96,11 +97,17 @@ priv fn parse_indent(v: str) -> u32 fails { Bad, Unsupported } {
     std.num.parse_u32(v) catch { _ => fail Bad { msg: "invalid indent \"$v\"" } }
 }
 
+priv fn parse_delimiters(v: str) -> str fails { Unsupported } {
+    for i in 0..v.len() { if v.byte(i) >= 0x80 { fail Unsupported { what: "delimiters that are not ascii" } } }
+    if v == "" { "=:" } else { v.clone() }
+}
+
 priv fn known_format(v: str) -> Option<Format> {
     match v {
         "yaml" | "y" | "yml" => .Some(.Yaml)
         "json" | "j" => .Some(.Json)
         "toml" => .Some(.Toml)
+        "ini" | "i" => .Some(.Ini)
         "props" | "p" | "properties" => .Some(.Props)
         "csv" | "c" => .Some(.Csv)
         "tsv" | "t" => .Some(.Tsv)
@@ -114,8 +121,7 @@ priv fn known_format(v: str) -> Option<Format> {
 
 priv fn is_other_format(v: str) -> bool {
     match v {
-        "kyaml" | "ky" | "hcl" | "h" | "tf" | "shell" | "s" | "sh" | "lua" | "l"
-        | "ini" | "i" => true
+        "kyaml" | "ky" | "hcl" | "h" | "tf" | "shell" | "s" | "sh" | "lua" | "l" => true
         _ => false
     }
 }
@@ -172,6 +178,8 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "xml-raw-token" => { r.o.xml.raw = parse_bool(name, v)? }
         "xml-skip-proc-inst" => { r.o.xml.skip_proc = parse_bool(name, v)? }
         "xml-skip-directives" => { r.o.xml.skip_directives = parse_bool(name, v)? }
+        "ini-preserve-quotes" => { r.o.ini.keep_quotes = parse_bool(name, v)? }
+        "ini-key-value-delimiters" => { r.o.ini.delimiters = parse_delimiters(v)? }
         "string-interpolation" => { r.o.interpolate = parse_bool(name, v)? }
         "security-disable-env-ops" => { r.o.no_env = parse_bool(name, v)? }
         "security-disable-file-ops" => { r.o.no_files = parse_bool(name, v)? }

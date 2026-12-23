@@ -118,6 +118,7 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
             .Json => reader.next(w.e.src.view_of(), mut w.e.t)?
             .Toml => tables.next(mut w.e)?
             // the others have one document
+            .Ini if at.doc == 0 => .Some(ini.read(w.e.src.view_of(), from, o.ini, mut w.e.t)?)
             _ => if at.doc > 0 { .None } else { w.e.read(o.input, all, true)? }
         }
         // only comments: yq prints them with an empty node

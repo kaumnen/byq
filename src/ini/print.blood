@@ -1,0 +1,96 @@
+/// `Tree` to ini. Ported from yq's encoder_ini.go and version 1.67.0 of go-ini/ini.
+namespace byq.ini
+
+/// Prints one node, aliases have to be gone. Comments, lists and all below the second level are lost.
+pub fn emit(mut t: byq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) fails { byq.Bad } {
+    if t.nodes[id].kind is .Scalar {
+        out.push_bytes(t.bytes(src, t.nodes[id].text))
+        out.push_byte('\n')
+        return
+    }
+    if !(t.nodes[id].kind is .Map) { fail byq.Bad { msg: "only a map can be the root of an ini file" } }
+    let f: File = collect(mut t, src, id)?
+    let section: u32 = t.nodes[f.sections].child
+    let first: bool = true
+    while section != 0 {
+        let map: u32 = t.nodes[section].next
+        let next: u32 = t.nodes[map].next
+        if !first {
+            out.push_byte('[')
+            out.push_bytes(t.bytes(src, t.nodes[section].text))
+            out.push_str("]\n")
+        }
+        if !first || t.nodes[map].child != 0 {
+            print_keys(t, src, map, mut out)
+            if next != 0 { out.push_byte('\n') }
+        }
+        first = false
+        section = next
+    }
+}
+
+/// Sorts what is in a map into sections.
+priv fn collect(mut t: byq.yaml.Tree, src: [u8], id: u32) -> File fails { byq.Bad } {
+    let f: File = new_file(mut t)
+    let default: u32 = f.section(mut t, src, f.default)?
+    let k: u32 = t.nodes[id].child
+    while k != 0 {
+        let v: u32 = t.nodes[k].next
+        let name: byq.yaml.Text = t.nodes[k].text
+        if t.nodes[v].kind is .Scalar { f.set(mut t, src, default, name, t.nodes[v].text)? }
+        if t.nodes[v].kind is .Map {
+            let section: u32 = f.section(mut t, src, name)?
+            let inner: u32 = t.nodes[v].child
+            while inner != 0 {
+                let value: byq.yaml.Node = t.nodes[t.nodes[inner].next]
+                if value.kind is .Scalar { f.set(mut t, src, section, t.nodes[inner].text, value.text)? }
+                inner = value.next
+            }
+        }
+        k = t.nodes[v].next
+    }
+    f
+}
+
+/// `key = value`, with the `=` in one column.
+priv fn print_keys(t: byq.yaml.Tree, src: [u8], map: u32, mut out: std.bytes.Bytes) {
+    let width: u64 = 0
+    let k: u32 = t.nodes[map].child
+    while k != 0 {
+        let name: [u8] = t.bytes(src, t.nodes[k].text)
+        width = std.num.max(width, name.len + 2 * key_quote(name).len())
+        k = t.nodes[t.nodes[k].next].next
+    }
+    k = t.nodes[map].child
+    while k != 0 {
+        let v: u32 = t.nodes[k].next
+        let from: u64 = out.len()
+        let name: [u8] = t.bytes(src, t.nodes[k].text)
+        push_quoted(mut out, name, key_quote(name))
+        while out.len() < from + width { out.push_byte(' ') }
+        out.push_str(" = ")
+        let value: [u8] = t.bytes(src, t.nodes[v].text)
+        push_quoted(mut out, value, value_quote(value))
+        out.push_byte('\n')
+        k = t.nodes[v].next
+    }
+}
+
+priv fn push_quoted(mut out: std.bytes.Bytes, b: [u8], quote: str) {
+    out.push_str(quote)
+    out.push_bytes(b)
+    out.push_str(quote)
+}
+
+priv fn has(b: [u8], c: u8) -> bool { std.bytes.find_byte(b, 0, b.len, c) < b.len }
+
+priv fn key_quote(b: [u8]) -> str {
+    if has(b, '"') || has(b, '=') || has(b, ':') { return "`" }
+    if has(b, '`') { "\"\"\"" } else { "" }
+}
+
+priv fn value_quote(b: [u8]) -> str {
+    if has(b, '\n') || has(b, '`') { return "\"\"\"" }
+    if has(b, '#') || has(b, ';') { return "`" }
+    if byq.trim(b).len != b.len { "\"" } else { "" }
+}

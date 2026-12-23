@@ -1,0 +1,37 @@
+namespace byq
+
+priv fn from_ini(doc: str) -> str needs { World, Posix, std.sys.Stdio } { converted(.Ini, .Yaml, doc) }
+
+test "ini sections" {
+    provide { Sealed } {
+        assert from_ini("a = 1\n[s.t]\nb: x y ; note\n# note\n[DEFAULT]\nc =\n[s.t]\nd=2\nb=3\n") ==
+            "a: \"1\"\nc: \"\"\ns.t:\n  b: \"3\"\n  d: \"2\"\n"
+        assert from_ini("- = a\n- = b\n[s]\n- = c\n") == "'#1': a\n'#2': b\ns:\n  '#1': c\n"
+        assert from_ini("") == "{}\n"
+        for doc in ["a", "[a", "[]", "= 1", "\"a = 1", "a = `b"] { assert from_ini(doc) == "bad" }
+    }
+}
+
+test "quotes and long values in ini" {
+    provide { Sealed } {
+        assert from_ini("a = \"b c\"\nd = 'e' f\n`g=h` = \"i\" # j\n") == "a: b c\nd: '''e'' f'\ng=h: i\n"
+        assert from_ini("a = \"\"\"b # c\n  d\"\"\" e\nf = g \\\n  h \\\n  i\nj = `k;`\n") ==
+            "a: |-\n  b # c\n    d\nf: g h i\nj: k;\n"
+    }
+}
+
+test "names in ini values" {
+    provide { Sealed } {
+        assert from_ini("a = 1\nb = %(a)s-%(c)s\n[s]\na = 2\n[s.t]\nc = %(a)s %(b)s\n") ==
+            "a: \"1\"\nb: 1-%(c)s\ns:\n  a: \"2\"\ns.t:\n  c: 2 2-%(c)s\n"
+        assert from_ini("a = b%(a)s%(a)s\n") == "unsupported"
+    }
+}
+
+test "ini flags" {
+    let t: yaml.Tree = yaml.Tree.new()
+    let src: [u8] = "a:b = 'c'\n"
+    let o: ini.Options = ini.Options { delimiters: "=", keep_quotes: true }
+    let k: yaml.Node = t.nodes[t.nodes[ini.read(src, 0, o, mut t)?].child]
+    assert t.bytes(src, k.text).eq("a:b") && t.bytes(src, t.nodes[k.next].text).eq("'c'")
+}

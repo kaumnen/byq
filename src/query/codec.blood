@@ -32,6 +32,7 @@ pub fn Eval.write(mut e: Eval, id: u32, how: How, mut out: std.bytes.Bytes)
             if how.colors && !(e.kind(id) is .Scalar) { add_colors(mut out, from, how.format) }
             return
         }
+        .Ini => return ini.emit(mut e.t, e.src.view_of(), id, mut out)?
         .Csv | .Tsv | .Props => if !(e.kind(id) is .Scalar) {
             if how.format == Format.Props { return e.write_props(id, !how.unwrap, mut out)? }
             return e.write_csv(id, if how.format == Format.Csv { ',' } else { '\t' }, mut out)?

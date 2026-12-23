@@ -179,7 +179,7 @@ pub fn trim(b: [u8]) -> [u8] {
 }
 
 /// Bytes of the unicode space at `i`, 0 when there is none.
-priv fn space_len(b: [u8], i: u64) -> u64 {
+pub fn space_len(b: [u8], i: u64) -> u64 {
     let c: u8 = b[i]
     if c == ' ' || (c >= 9 && c <= 13) { return 1 }
     if c < 0xc2 || i + 1 >= b.len { return 0 }
