@@ -29,15 +29,15 @@ def seeds(files, rnd):
     return found
 
 
-def mutate(s, rnd):
+def mutate(s, rnd, tokens=TOKENS, comments=COMMENTS):
     for _ in range(rnd.choice((0, 1, 1, 1, 2, 3, 5))):
         kind, at = rnd.random(), rnd.randrange(len(s) + 1)
         starts = [0] + [i + 1 for i, c in enumerate(s) if c == "\n"]
         line = rnd.choice(starts)
         if kind < .35:
-            s = s[:line] + rnd.choice(COMMENTS) + s[line:]
+            s = s[:line] + rnd.choice(comments) + s[line:]
         elif kind < .7:
-            s = s[:at] + rnd.choice(TOKENS) + s[at:]
+            s = s[:at] + rnd.choice(tokens) + s[at:]
         elif kind < .8:
             s = s[:at] + s[at + rnd.randint(1, 4):]
         elif kind < .87:
@@ -56,13 +56,10 @@ def execute(binary, args, text):
     return r.returncode, r.stdout, r.stderr
 
 
-def main():
-    if len(sys.argv) < 2:
-        sys.exit(__doc__)
-    byq, yq = os.path.abspath(sys.argv[1]), fetch.yq()
-    seconds, seed = float((sys.argv[2:] or ["30"])[0]), int((sys.argv[3:] or ["1"])[0])
-    rnd = random.Random(seed)
-    texts, count, wrong = seeds(sys.argv[4:], rnd), collections.Counter(), []
+def compare(binary, job, seconds, seed):
+    """Runs what `job(rnd)` makes, arguments and input, with both until the time is up."""
+    byq, yq = os.path.abspath(binary), fetch.yq()
+    rnd, count, wrong = random.Random(seed), collections.Counter(), []
 
     def check(job):
         args, text = job
@@ -71,8 +68,7 @@ def main():
     end = time.time() + seconds
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         while time.time() < end and len(wrong) < 10:
-            jobs = [([*rnd.choice(FLAGS), "."], mutate(rnd.choice(texts), rnd)) for _ in range(500)]
-            for args, text, want, got in pool.map(check, jobs):
+            for args, text, want, got in pool.map(check, [job(rnd) for _ in range(500)]):
                 same = want[:2] == got[:2]
                 count["same" if same else "unsupported" if got[0] == UNSUPPORTED else "wrong"] += 1
                 if not same and got[0] != UNSUPPORTED:
@@ -83,6 +79,14 @@ def main():
         print(f"  byq  exit {got[0]} {got[1]!r} {got[2].decode('utf-8', 'replace').strip()[:200]}")
     print(f"seed {seed}: {count['same']} same, {count['unsupported']} unsupported, {count['wrong']} wrong")
     sys.exit(1 if wrong else 0)
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    seconds, seed = float((sys.argv[2:] or ["30"])[0]), int((sys.argv[3:] or ["1"])[0])
+    texts = seeds(sys.argv[4:], random.Random(seed))
+    compare(sys.argv[1], lambda rnd: ([*rnd.choice(FLAGS), "."], mutate(rnd.choice(texts), rnd)), seconds, seed)
 
 
 if __name__ == "__main__":

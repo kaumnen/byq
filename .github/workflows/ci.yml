@@ -49,3 +49,5 @@ jobs:
         run: python3 tests/fuzz.py ./byq 60 "$GITHUB_RUN_NUMBER"
       - name: compare on random expressions
         run: python3 tests/fuzz_query.py ./byq 60 "$GITHUB_RUN_NUMBER"
+      - name: compare on mutated files of other formats
+        run: python3 tests/fuzz_formats.py ./byq 60 "$GITHUB_RUN_NUMBER"
