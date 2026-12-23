@@ -4,5 +4,5 @@ Package {
     src: "src"
     entry: "byq.main"
     toolchain: "0.0.20"
-    ffi: Ffi { symbols: ["fchown"] }
+    ffi: Ffi { symbols: ["fchown", "fgetxattr"] }
 }

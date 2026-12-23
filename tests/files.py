@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare what byq and the real yq leave on disk with -i: in_place.py BINARY"""
+"""Compare what byq and the real yq leave on disk with -i and -s: files.py BINARY"""
 import os, stat, subprocess, sys, tempfile
 import fetch
 from run import UNSUPPORTED
@@ -47,9 +47,40 @@ def locked_folder():
     os.chmod("dir", 0o555)
 
 
+def docs():
+    put("in.yml", "# about\na: one\nn: {x: 1}\n---\na: two\n---\na: three.txt\n")
+
+
+def docs_and_files():
+    docs()
+    put("one.yml", "old", 0o600)
+    put("target.yml", "old")
+    os.symlink("target.yml", "two.yml")
+    put("three.txt", "old", 0o666)
+    os.link("three.txt", "hard.txt")
+
+
+def docs_and_read_only():
+    docs()
+    put("two.yml", "old", 0o444)
+
+
+def docs_and_folders():
+    docs()
+    os.mkdir("two.yml")
+    os.mkdir("real")
+    os.symlink("real", "link")
+
+
 def owned():
     put("a.yml", mode=0o664)
     os.chown("a.yml", 1234, 2345)
+
+
+def mounted():
+    """Like a file that is mounted into a container: it can't be replaced."""
+    put("a.yml")
+    subprocess.run(["mount", "--bind", "a.yml", "a.yml"], check=True)
 
 
 CASES = [
@@ -90,9 +121,45 @@ CASES = [
     (in_folder, "-i .a=2 ./dir/../dir/a.yml"),
     (in_folder, "-i .a=2 dir"),
     (locked_folder, "-i .a=2 dir/a.yml"),
+    (docs, "-s .a in.yml"),
+    (docs, "-s .a . in.yml"),
+    (docs, "ea -s .a . in.yml"),
+    (docs, "-s $index . in.yml"),
+    (docs, "-s $index .a in.yml"),
+    (docs, "-s .a -o json . in.yml"),
+    (docs, "-s .a -0 . in.yml"),
+    (docs, "-s .a -N . in.yml"),
+    (docs, "-s .n.x . in.yml"),
+    (docs, "-s .new.key . in.yml"),
+    (docs, "-s . . in.yml"),
+    (docs, "-s empty . in.yml"),
+    (docs, "-s same . in.yml"),
+    (docs, "-s .a[ . in.yml"),
+    (docs, "-s .a[0] . in.yml"),
+    (docs, "-s \"x/y/\\(.a)\" . in.yml"),
+    (docs, "-s \"./x/../y//\\(.a)\" . in.yml"),
+    (docs, "-s \"../\\(.a)\" . in.yml"),
+    (docs, "-s \"x/../../\\(.a)\" . in.yml"),
+    (docs, "-s \"x/y/\\(.a)\" --security-allow-write-any-path . in.yml"),
+    (docs, "-s \"x/.\\(.a)\" . in.yml"),
+    (docs, "-s \"x.\" . in.yml"),
+    (docs, "-s \"x/\" . in.yml"),
+    (docs, "-i -s .a . in.yml"),
+    (docs, "-s .a -e .n in.yml"),
+    (docs, "--split-exp-file in.yml . in.yml"),
+    (docs, "--split-exp-file no.yml . in.yml"),
+    (docs_and_files, "-s .a . in.yml"),
+    (docs_and_files, "-s .a --security-allow-write-any-path . in.yml"),
+    (docs_and_read_only, "-s .a . in.yml"),
+    (docs_and_folders, "-s .a . in.yml"),
+    (docs_and_folders, "-s \"link/\\(.a)\" . in.yml"),
+    (docs_and_folders, "-s \"link/\\(.a)\" --security-allow-write-any-path . in.yml"),
+    (docs_and_folders, "-s \"in.yml/\\(.a)\" . in.yml"),
 ]
 if os.geteuid() == 0:
-    CASES += [(owned, "-i .a=2 a.yml")]
+    CASES += [(owned, "-i .a=2 a.yml"), (owned, "-s \"a\" . a.yml")]
+    if sys.platform == "linux":
+        CASES += [(mounted, "-i .a=2 a.yml")]
 
 
 def look(top):
@@ -113,6 +180,8 @@ def result(binary, prepare, args):
         prepare()
         r = subprocess.run([binary, *args.split()], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
         files = look(cwd)
+        if prepare is mounted:
+            subprocess.run(["umount", "a.yml"], check=True)
         os.chdir("/")
         for folder, dirs, _ in os.walk(cwd):
             for d in dirs:

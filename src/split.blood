@@ -1,0 +1,112 @@
+/// `--split-exp`: every result goes to a file of its own.
+namespace byq
+
+/// The name of the file for a result, `index` counts them.
+priv fn split_name(mut e: Eval, id: u32, exp: u32, index: u64, format: Format) -> str
+    needs { World } fails { Bad, Unsupported } {
+    let text: yaml.Text = e.int_text(index.to_i64())
+    let number: u32 = e.t.add(yaml.Node { tag: yaml.TAG_INT, text })
+    let v: Ctx = e.list(Ctx {}, [number])
+    let name: yaml.Text = e.t.keep("index")
+    let c: Ctx = e.list(Ctx {}, [id])
+    let r: Ctx = run(mut e, e.set(c, name, v.at, v.len), exp)?
+    let b: [u8] = if r.len == 0 { "" } else { e.value(e.at(r, 0)) }
+    if !std.bytes.is_valid_utf8(b) { fail Unsupported { what: "file names that are not UTF-8" } }
+    if std.bytes.find_byte(b, 0, b.len, 0) < b.len { fail Bad { msg: "a file name with a NUL character" } }
+    let s: str = std.text.from_utf8_lossy(b)
+    if has_extension(b) { return s }
+    if format == Format.Json { "$s.json" } else { "$s.yml" }
+}
+
+priv fn has_extension(b: [u8]) -> bool {
+    let i: u64 = b.len
+    while i > 0 && re_is_alnum(b[i - 1].to_u32()) { i -= 1 }
+    i < b.len && i > 0 && b[i - 1] == '.'
+}
+
+/// Writes one result. Without `anywhere` only to files below the current folder, and never through a link.
+priv fn put_split(name: str, data: [u8], anywhere: bool) needs { World, Posix } fails { Bad, Unsupported } {
+    try {
+        if anywhere {
+            make_folders(folder(name), true)?
+            overwrite(name, data)?
+        } else { replace_split(local_path(name)?, data)? }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Bad { msg: "write $name: ${kind.message()}" }
+        _ => ?
+    }
+}
+
+priv fn rejected(name: str, why: str) -> Bad {
+    Bad { msg: "split-exp output path \"$name\" was rejected: $why; use --security-allow-write-any-path to override" }
+}
+
+/// `name` without `.` and `..`
+priv fn local_path(name: str) -> str fails { Bad, Unsupported } {
+    if name.starts_with("/") { fail Unsupported { what: "absolute paths in --split-exp" } }
+    let parts: Vec<str> = []
+    let all: Vec<str> = name.split("/")
+    for i in 0..all.len() {
+        if all[i] == "" || all[i] == "." { continue }
+        if all[i] == ".." {
+            if parts.len() == 0 { fail rejected(name, "path must stay within the current directory") }
+            parts.truncate(parts.len() - 1)
+        } else { parts.push(all[i].clone()) }
+    }
+    std.text.join(parts, "/")
+}
+
+/// Makes the folders in `path`, which ends in a slash or is empty.
+priv fn make_folders(path: str, links: bool) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
+    let b: [u8] = path
+    for i in 1..b.len {
+        if b[i] != '/' || b[i - 1] == '/' { continue }
+        let dir: str = part(b, 0, i)
+        if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 0o750)?; continue }
+        if links { continue }
+        let kind: std.sys.FileKind = std.sys.Fs.stat(dir)?.kind
+        if kind == std.sys.FileKind.Symlink { fail rejected(path, "directory \"$dir\" is a symbolic link") }
+        if kind != std.sys.FileKind.Dir { fail rejected(path, "path component \"$dir\" is not a directory") }
+    }
+}
+
+priv fn replace_split(path: str, data: [u8])
+    needs { World, Posix } fails { Bad, Unsupported, std.sys.IoError } {
+    make_folders(folder(path), false)?
+    // a file that is there keeps its mode, a link gets replaced
+    let mode: Option<u32> = .None
+    if std.sys.Fs.exists(path)? {
+        let st: std.sys.Stat = std.sys.Fs.stat(path)?
+        if st.kind == std.sys.FileKind.File {
+            mode = .Some(st.mode.to_u32() & 0o777)
+            let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.WriteOnlyNoFollow)?
+            let acl: bool = has_acl(fd)
+            std.sys.Fs.close_quiet(move fd)
+            if acl { fail Unsupported { what: "--split-exp over a file with an access control list" } }
+        } else if st.kind != std.sys.FileKind.Symlink {
+            fail rejected(path, "destination is not a regular file or symbolic link")
+        }
+    }
+    let id: u64 = random_below(1 << 62)?
+    let temp: str = "${folder(path)}.yq-split-$id"
+    let fd: std.os.Fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), std.sys.OpenHow.CreateNew, mode ?? 0o666)?
+    try {
+        if mode is .Some(m) { std.sys.set_file_mode(fd, m)? }
+        std.sys.Fs.write_all(fd, data)?
+    } catch {
+        std.sys.IoError { kind, path: at, .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            drop_temp(temp)
+            fail std.sys.io(kind, at)
+        }
+    }
+    try { std.sys.Fs.close(move fd)?; std.sys.Fs.rename(temp, path)? } catch {
+        std.sys.IoError { kind, path: at, .. } => { drop_temp(temp); fail std.sys.io(kind, at) }
+    }
+}
+
+priv fn has_acl(fd: std.os.Fd) -> bool needs { Posix } {
+    if !(std.os.target() is .Linux) { return false }
+    let none: [u8; 0] = []
+    (Posix.fgetxattr(fd.borrow().raw_fd(), c"system.posix_acl_access", mut none) ?? -1) >= 0
+}

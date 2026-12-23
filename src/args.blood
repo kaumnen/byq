@@ -17,6 +17,9 @@ pub struct Opts {
     /// spaces for json
     pub indent: u32 = 2
     pub pretty: bool = false
+    /// names the file for each result
+    pub split: str = ""
+    pub write_anywhere: bool = false
     pub merge_to_spec: bool = false
     pub expr: str = ""
     pub files: Vec<str> = []
@@ -97,6 +100,7 @@ priv struct Raw {
     priv output: str = ""
     priv unwrap: Option<bool> = .None
     priv expr_file: str = ""
+    priv split_file: str = ""
     priv words: Vec<str> = []
 }
 
@@ -112,6 +116,9 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "tojson" => if parse_bool(name, v)? { r.output = "json" }
         "prettyPrint" => { r.o.pretty = parse_bool(name, v)? }
         "expression" => { r.o.expr = v.clone() }
+        "split-exp" => { r.o.split = v.clone() }
+        "split-exp-file" => { r.split_file = v.clone() }
+        "security-allow-write-any-path" => { r.o.write_anywhere = parse_bool(name, v)? }
         "from-file" => { r.expr_file = v.clone() }
         "yaml-fix-merge-anchor-to-spec" => { r.o.merge_to_spec = parse_bool(name, v)? }
         "null-input" => { r.o.null_input = parse_bool(name, v)? }
@@ -210,9 +217,11 @@ priv fn split_words(mut r: Raw) needs { std.sys.Fs } fails { Bad, Unsupported } 
         at += 1
     }
     while at < r.words.len() { r.o.files.push(r.words[at].clone()); at += 1 }
+    if r.split_file != "" { r.o.split = read_expression(r.split_file)? }
     if r.o.in_place && (r.o.files.len() == 0 || r.o.files[0] == "-") {
         fail Bad { msg: "write in place flag only applicable when giving an expression and at least one file" }
     }
+    if r.o.in_place && r.o.split != "" { fail Bad { msg: "write in place cannot be used with split file" } }
     if r.o.null_input && r.o.files.len() > 0 { fail Bad { msg: "cannot pass files in when using null-input flag" } }
     if !r.o.null_input && r.o.files.len() == 0 { fail Unsupported { what: "printing its help" } }
 }

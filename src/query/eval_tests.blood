@@ -2,11 +2,12 @@ namespace byq
 
 /// Nothing outside of the test.
 priv bundle Sealed = {
-    std.sys.Env.Empty, std.sys.Fs.Empty, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null
+    std.sys.Env.Empty, std.sys.Fs.Empty, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null,
+    Posix
 }
 
 /// The results of `expr` on a document, or `bad` or `unsupported`.
-priv fn answer(expr: str, doc: str) -> str needs { World, std.sys.Stdio } {
+priv fn answer(expr: str, doc: str) -> str needs { World, Posix, std.sys.Stdio } {
     let w: Work = Work { e: Eval.new(), p: Printer.new() }
     let o: Opts = Opts { files: ["x.yml"] }
     try {

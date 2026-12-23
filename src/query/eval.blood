@@ -235,7 +235,7 @@ priv fn op_if(mut e: Eval, c: Ctx, cond: u32, then: u32, other: u32, has_else: b
 
 // Variables.
 
-priv fn Eval.set(mut e: Eval, c: Ctx, name: yaml.Text, at: u32, len: u32) -> Ctx {
+pub fn Eval.set(mut e: Eval, c: Ctx, name: yaml.Text, at: u32, len: u32) -> Ctx {
     e.vars.push(Var { name: name, at: at, len: len, older: c.vars })
     Ctx { vars: e.vars.len().to_u32() - 1, ..c }
 }
