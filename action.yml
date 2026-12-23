@@ -1,0 +1,27 @@
+name: byq
+description: Fast drop-in for yq. Reads, changes and converts yaml, json, xml, toml and more.
+branding:
+  icon: zap
+  color: yellow
+
+inputs:
+  cmd:
+    description: What to run, for example yq '.a.b' file.yml. Without it byq only gets installed.
+  replace-yq:
+    description: Set to true to have byq as yq in later steps too.
+    default: "false"
+
+outputs:
+  result:
+    description: What cmd printed.
+    value: ${{ steps.byq.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - id: byq
+      shell: sh
+      env:
+        BYQ_CMD: ${{ inputs.cmd }}
+        BYQ_REPLACE_YQ: ${{ inputs.replace-yq }}
+      run: sh "$GITHUB_ACTION_PATH/release/action.sh"

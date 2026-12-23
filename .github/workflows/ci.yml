@@ -41,3 +41,20 @@ jobs:
         run: python3 tests/fuzz_query.py ./byq 60 "$GITHUB_RUN_NUMBER"
       - name: compare on mutated files of other formats
         run: python3 tests/fuzz_formats.py ./byq 60 "$GITHUB_RUN_NUMBER"
+      - name: put it where the action looks for it
+        run: |
+          dir="$RUNNER_TEMP/byq-$(./byq --version | sed 's/byq \([0-9.]*\),.*/\1/')/bin"
+          mkdir -p "$dir" && cp byq "$dir/"
+          printf 'a:\n  b: [1, x y]\n' > sample.yml
+      - id: action
+        uses: ./
+        with:
+          cmd: yq -o json '.a.b' sample.yml
+          replace-yq: true
+      - name: check the action
+        env:
+          RESULT: ${{ steps.action.outputs.result }}
+        run: |
+          test "$RESULT" = "$(printf '[\n  1,\n  "x y"\n]')"
+          byq --version
+          yq --version | grep '^byq'
