@@ -11,7 +11,11 @@ pub fn Eval.write_shell(mut e: Eval, id: u32, unwrap: bool, mut out: std.bytes.B
 priv fn Eval.shell_lines(e: Eval, id: u32, unwrap: bool, mut path: std.bytes.Bytes, mut out: std.bytes.Bytes)
     fails { Unsupported } {
     let kind: yaml.Kind = e.kind(id)
-    if kind is .Alias { fail Unsupported { what: "an alias that points nowhere" } }
+    if kind is .Alias {
+        let to: u32 = e.t.nodes[id].child
+        if to == 0 { fail Unsupported { what: "an alias that points nowhere" } }
+        return e.shell_lines(to, unwrap, mut path, mut out)?
+    }
     if kind is .Scalar {
         if path.len() == 0 { out.push_str("value") } else { out.push_bytes(path.view_of()) }
         out.push_byte('=')
@@ -68,9 +72,9 @@ priv fn put_shell_name(b: [u8], mut out: std.bytes.Bytes) {
             i += 1
             continue
         }
-        let n: u64 = json.char_len(b, i, b.len)
-        if n > 0 { put_like(std.text.decode_char(std.text.from_utf8_lossy(b[i..i + n]), 0).c, mut out) }
-        i += std.num.max(n, 1)
+        let d: std.text.Decoded = go_char(b, i)
+        put_like(d.c, mut out)
+        i += d.len
     }
 }
 

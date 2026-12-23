@@ -111,7 +111,11 @@ pub fn Eval.keys_to_text(mut e: Eval, id: u32) fails { Unsupported } {
 priv fn Eval.collect_props(mut e: Eval, mut p: Props, id: u32, key: u32, quote: bool, mut path: std.bytes.Bytes)
     needs { std.sys.Env } fails { Bad, Unsupported } {
     let kind: yaml.Kind = e.kind(id)
-    if kind is .Alias { fail Unsupported { what: "an alias that points nowhere" } }
+    if kind is .Alias {
+        let to: u32 = e.t.nodes[id].child
+        if to == 0 { fail Unsupported { what: "an alias that points nowhere" } }
+        return e.collect_props(mut p, to, 0, quote, mut path)?
+    }
     if kind is .Scalar { return e.set_prop(mut p, id, key, quote, path)? }
     if p.places.index_of_slice_opt(path.view_of()) is .Some(i) {
         let at: u64 = p.places.values_view()[i].to_u64()
