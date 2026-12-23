@@ -593,6 +593,22 @@ def leaf(text):
     return [text], []
 
 
+# `.a+1`, `.a*2`, `.a-=1` and `.a>1` calculate and compare, `."a b"` is a key and `."a` an error, `first` works alone
+DIFFERENT = re.compile(r'''\.[^\s;{}:\[\],|.()=!"]*([+<>/%]|-=|\*["$(\d=+])|\."(?![^"\s]+")|\bfirst\b(?!\s*\()''')
+with open(os.path.join(os.path.dirname(HERE), "src", "query", "words.blood"), encoding="utf-8") as f:
+    WORDS = [name.rstrip("(").replace("?", "_?") for name in re.findall(r'name: "([^"@]+)"', f.read())]
+WORD = re.compile("|".join([*WORDS, "if|then|elif|else|end|c", "(?i:true|false|null)"]))
+
+
+def on_purpose(expr):
+    """whether uq reads it differently from yq on purpose"""
+    if DIFFERENT.search(expr):
+        return True
+    # `keysdel` is not `keys` and `del`
+    words = re.findall(r"(?<![\w.$@*+?-])[A-Za-z_]\w*", re.sub(STRING, '""', expr))
+    return not all(WORD.fullmatch(w) for w in words)
+
+
 def render(tree):
     texts, holes = tree
     return texts[0] + "".join(render(h) + text for h, text in zip(holes, texts[1:]))
@@ -902,7 +918,8 @@ def check(yq, uq, case, timeout=TIMEOUT):
     want = execute(yq, row, HERE, TIMEOUT)
     if want[0] not in (0, 1) and got[0] in (0, 1, want[0]):
         return "skipped", want, got
-    return verdict({"exit": want[0], "stdout": want[1]}, *got[:2]), want, got
+    kind = verdict({"exit": want[0], "stdout": want[1]}, *got[:2])
+    return "different on purpose" if kind == "wrong" and on_purpose(row["expr"]) else kind, want, got
 
 
 def shrink(yq, uq, case, want, got):
@@ -984,7 +1001,8 @@ def main():
         more = f" and {len(never) - 50} more" if len(never) > 50 else ""
         print("only seen as unsupported: " + ", ".join(f"{op} {-n}" for n, op in never[:50]) + more)
     skipped = f", {count['skipped']} skipped because yq crashed" if count["skipped"] else ""
-    print(f"seed {seed}: {count['same']} same, {count['unsupported']} unsupported, {count['wrong']} wrong{skipped}")
+    meant = f", {count['different on purpose']} different on purpose" if count["different on purpose"] else ""
+    print(f"seed {seed}: {count['same']} same, {count['unsupported']} unsupported, {count['wrong']} wrong{meant}{skipped}")
     sys.exit(1 if count["wrong"] else 0)
 
 

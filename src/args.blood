@@ -301,7 +301,7 @@ priv fn split_words(mut r: Raw) needs { std.sys.Fs } fails { Bad } {
     let first_is_file: bool = n > 0 && is_file(r.words[0])
     if !r.o.null_input && n < 2 && !first_is_file && is_piped() && (n == 0 || r.words[0] != "-") { r.words.push("-") }
     let at: u64 = 0
-    if r.expr_file == "" && first_is_file && r.words[0].ends_with(".yq") { r.expr_file = r.words[0].clone(); at = 1 }
+    if r.expr_file == "" && first_is_file && (r.words[0].ends_with(".uq") || r.words[0].ends_with(".yq")) { r.expr_file = r.words[0].clone(); at = 1 }
     if r.expr_file != "" { r.o.expr = read_expression(r.expr_file)? }
     if r.o.expr == "" && at < r.words.len() && r.words[at] != "-" && !is_file(r.words[at]) {
         r.o.expr = r.words[at].clone()

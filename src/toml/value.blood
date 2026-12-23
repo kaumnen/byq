@@ -150,7 +150,7 @@ priv fn Reader.inline_table(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> u3
         r.at = skip_lines(src, r.at)
         let c: u8 = byte_at(src, r.at)
         if c == '}' { break }
-        if c == '#' { fail r.bad(src, "yq takes no comments in inline tables") }
+        if c == '#' { fail r.bad(src, "no comments in inline tables") }
         if (c == ',') != after { fail r.bad(src, "expected ${if after { "a comma" } else { "a key" }} in an inline table") }
         after = !after
         if c == ',' { r.at += 1; continue }

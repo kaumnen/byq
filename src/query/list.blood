@@ -5,6 +5,7 @@ priv fn run_list(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad
     match x.op {
         .Contains => return op_cross(mut e, c.reading(), x, false)?
         .Pick | .Omit => return op_pick(mut e, c, x)?
+        .Limit => return op_limit(mut e, c, x)?
         .MapValues => { map_values(mut e, c, x)?; return c }
         .Flatten => {
             for i in 0..c.len {
@@ -137,7 +138,10 @@ priv fn Eval.delete_value(mut e: Eval, map: u32, value: u32) fails { Unsupported
 
 /// The first child, or the first one `x.rhs` is true for.
 priv fn first(mut e: Eval, c: Ctx, id: u32, x: Exp) -> u32 needs { World } fails { Bad, Unsupported } {
-    if x.rhs == 0 { return e.first(id) }
+    if x.rhs == 0 {
+        let one: u32 = e.first(id)
+        return if one != 0 && e.kind(id) is .Map { e.next(one) } else { one }
+    }
     let from: u64 = e.pool.len()
     e.splat(id, 0)?
     let end: u64 = e.pool.len()
@@ -149,6 +153,26 @@ priv fn first(mut e: Eval, c: Ctx, id: u32, x: Exp) -> u32 needs { World } fails
         e.pool.truncate(end)
     }
     0
+}
+
+/// `limit(n; exp)`: the first `n` results of `exp`
+priv fn op_limit(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let block: Exp = e.exps[x.rhs]
+    if block.op != Op.Block { fail Bad { msg: "limit needs a number and an expression, like limit(3; .a[])" } }
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let mark: u64 = e.pool.len()
+        let reading: Ctx = e.one(c.reading(), id)
+        let n: Ctx = run(mut e, reading, block.lhs)?
+        let most: i64 = if n.len == 1 { yq_int(e.value(e.at(n, 0))) ?? -1 } else { -1 }
+        if most < 0 { fail Bad { msg: "limit needs a number that is not negative" } }
+        let one: Ctx = e.one(c, id)
+        let r: Ctx = run(mut e, one, block.rhs)?
+        for k in 0..std.num.min(r.len.to_i64(), most) { out.push(e.pool[r.at + k.to_u32()]) }
+        e.pool.truncate(mark)
+    }
+    e.list(c, out)
 }
 
 // Entries.

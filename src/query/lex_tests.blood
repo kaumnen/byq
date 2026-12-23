@@ -20,21 +20,24 @@ priv fn lex_text(src: str) -> str fails { Bad, Unsupported, std.Malformed } {
     std.bytes.to_str(t.bytes("", k.exp.text))?
 }
 
-test "the first rule wins and a word can end anywhere" {
-    let ops: Vec<Op> = lex_ops("keysdel sort_keysfilter")?
-    assert ops.len() == 4 && ops[0] == .Keys && ops[1] == .Delete && ops[2] == .SortKeys && ops[3] == .Filter
-    assert lex_refuses("ascii_downcase")
+test "words end where their letters end" {
+    let ops: Vec<Op> = lex_ops("keys sort_keys|del")?
+    assert ops.len() == 4 && ops[0] == .Keys && ops[1] == .SortKeys && ops[2] == .Pipe && ops[3] == .Delete
+    assert lex_refuses("keysdel") && lex_refuses("truex") && lex_refuses("iffy")
+    assert lex_ops("ascii_downcase")?[0] == .ChangeCase && lex_ops("as")?[0] == .Bind
     assert lex_ops("downcase")?[0] == .ChangeCase
     assert lex_ops("env(A)")?[0] == .Env
     assert lex_refuses("env()")
 }
 
 test "a path stops at some characters only" {
-    assert lex_text(".a-b*\"c\t")? == "a-b*\"c\t"
+    assert lex_text(".a-b*c\"\t")? == "a-b*c\"\t"
     assert lex_text(".\"a.b\"?")? == "a.b"
-    // even in quotes a space ends it
-    assert lex_text(".\"a .b")? == "\"a" && lex_refuses(".\"a b\"")
-    assert lex_ops(".a+.b")?.len() == 2
+    assert lex_text(".\"a b\"")? == "a b" && lex_text(".\"\"")? == "" && lex_refuses(".\"a")
+    assert lex_text(".a*b")? == "a*b" && lex_text(".a-1")? == "a-1" && lex_text(".+@id")? == "+@id" && lex_text(".<<")? == "<<"
+    assert lex_ops(".a+.b")?.len() == 3 && lex_ops(".a*2")?.len() == 3 && lex_ops(".*2")?.len() == 3
+    assert lex_ops(".a>1")?.len() == 3 && lex_ops(".a<1")?.len() == 3 && lex_ops(".a//1")?.len() == 3
+    assert lex_ops(".a-=1")?.len() == 3 && lex_ops(".a*=2")?.len() == 3
     assert lex_ops(". .. ...")?.len() == 3
 }
 

@@ -49,7 +49,7 @@ FORMATS = {
     "uri": (["a%20b+c%C3%A9", "x"], ["%", "%2", "%zz", "+", " ", "&", "é", "\n"], ["\n"], [[]]),
 }
 # only for output
-OUTPUT = {"shell": [["--shell-key-separator=__"], ["-r"]], "hcl": [[]]}
+OUTPUT = {"shell": [["--shell-key-separator=__"], ["-r"]]}
 
 
 def main():

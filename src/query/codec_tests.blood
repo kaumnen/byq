@@ -165,11 +165,14 @@ test "lua with 50 items and a key" {
 test "hcl output" {
     provide { Sealed } {
         let o: Opts = Opts { output: .Hcl, unwrap: false }
-        assert converted_with(o, "name: f(a, -1)\nport: 0x1F\ntext: \"a $${b}\"\nlist: [é, {b: 1, a: ~}]\n")
-            == "name = f(a, -1)\nport = 0\ntext = \"a $${b}\"\nlist = [\"é\", {\n  a = null\n  b = 1\n}]\n"
+        assert converted_with(o, "name: f(a, \"-1\")\nport: 0x1F\ntext: \"a $${b}\"\nlist: [é, {b: 1, a: ~}]\n")
+            == "name = \"f(a, \\\"-1\\\")\"\nport = 0\ntext = \"a $${b}\"\nlist = [\"é\", {\n  a = null\n  b = 1\n}]\n"
         assert converted_with(o, "resource:\n  aws:\n    main:\n      # up\n      size: 1.50\n      tags: {}\n      disk: {a: 1}\n")
             == "resource \"aws\" \"main\" {\n  # up\n  size = 1.5\n  tags = {}\n  disk = {\n    a = 1\n  }\n}\n"
-        assert converted_with(o, "a: x!\n") == "bad" && converted_with(o, "[]\n") == "bad"
+        assert converted_with(o, "a: '$${b}'\nc: [\"$${d}\"]\n") == "a = \"$$$${b}\"\nc = [\"$${d}\"]\n"
+        // a block can't have such keys
+        assert converted_with(o, "a: {b c: 1}\n") == "a = {\n  \"b c\" = 1\n}\n" && converted_with(o, "a b: 1\n") == "bad"
+        assert converted_with(o, "x:\n  b c: 1\n") == "x = {\n  \"b c\" = 1\n}\n" && converted_with(o, "[]\n") == "bad"
     }
 }
 

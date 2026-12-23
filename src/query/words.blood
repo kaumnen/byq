@@ -10,8 +10,8 @@ priv struct LexWord {
     priv format: Format = .Yaml
 }
 
-/// In the order yq tries them. `ascii_upcase` and `ascii_downcase` are not here because `as` always comes first.
-priv const LEX_WORDS: [LexWord; 147] = [
+/// Longer names come before shorter ones that they start with, when the shorter one takes an argument.
+priv const LEX_WORDS: [LexWord; 150] = [
     LexWord { name: "line?comment", op: .Comment, flags: LINE_COMMENT },
     LexWord { name: "lineComment", op: .Comment, flags: LINE_COMMENT },
     LexWord { name: "head?comment", op: .Comment, flags: HEAD_COMMENT },
@@ -108,6 +108,7 @@ priv const LEX_WORDS: [LexWord; 147] = [
     LexWord { name: "sort?by", op: .SortBy },
     LexWord { name: "sort", op: .Sort },
     LexWord { name: "first", op: .First },
+    LexWord { name: "limit", op: .Limit },
     LexWord { name: "reverse", op: .Reverse },
     LexWord { name: "any_c", op: .AnyIf },
     LexWord { name: "any", op: .Any },
@@ -149,6 +150,8 @@ priv const LEX_WORDS: [LexWord; 147] = [
     LexWord { name: "document?index", op: .DocIndex },
     LexWord { name: "di", op: .DocIndex },
     LexWord { name: "upcase", op: .ChangeCase, flags: UPPER },
+    LexWord { name: "ascii_upcase", op: .ChangeCase, flags: UPPER },
+    LexWord { name: "ascii_downcase", op: .ChangeCase },
     LexWord { name: "downcase", op: .ChangeCase },
     LexWord { name: "trim", op: .Trim },
     LexWord { name: "to?string", op: .ToString },
@@ -176,13 +179,18 @@ priv fn lex_match(s: [u8], from: u64, name: [u8]) -> u64 {
     at
 }
 
+/// `keysdel` is not `keys` and `del`
+@inline
+priv fn lex_is_letter(c: u8) -> bool { lex_in_name(c) && c != '-' }
+
 priv fn lex_word(s: [u8], mut at: u64, mut t: yaml.Tree) -> LexToken fails { Bad } {
     for w in LEX_WORDS {
         let name: [u8] = w.name
         if name[0] != s[at] { continue }
         let end: u64 = lex_match(s, at, name)
-        if end == 0 { continue }
+        if end == 0 || lex_is_letter(s[end - 1]) && end < s.len && lex_is_letter(s[end]) { continue }
         let x: Exp = Exp { op: w.op, flags: w.flags, num: w.num, format: w.format }
+        if w.op == .First && !lex_has(s, lex_skip_blanks(s, end), '(') { x.flags |= ALONE }
         if (s[end - 1] == '(' || w.op == .AssignComment) && !lex_argument(s, mut end, mut x, mut t)? { continue }
         at = end
         return LexToken { exp: x }
@@ -240,29 +248,23 @@ priv fn lex_option(a: u8, b: u8) -> u32 {
     if a == 'f' && b == 'f' { FAIL_FAST } else { 0 }
 }
 
-/// What yq tries after all other words.
+/// Words that are not operators.
 priv fn lex_keyword(s: [u8], mut at: u64, mut t: yaml.Tree) -> LexToken fails { Bad } {
     let from: u64 = at
-    let rest: [u8] = s[from..]
-    at += 4
-    if rest.starts_with("then") { return LexToken { step: .Then, exp: Exp { op: .IfThen } } }
-    if rest.starts_with("elif") { return LexToken { step: .Elif, exp: Exp { op: .IfElse } } }
-    if rest.starts_with("else") { return LexToken { step: .Else, exp: Exp { op: .IfElse } } }
-    if lex_any_case(rest, "true") { return lex_value(rest[..4], yaml.TAG_BOOL, mut t) }
-    if lex_any_case(rest, "null") { return lex_value(rest[..4], yaml.TAG_NULL, mut t) }
-    if lex_any_case(rest, "false") {
-        at = from + 5
-        return lex_value(rest[..5], yaml.TAG_BOOL, mut t)
-    }
-    at = from + 3
-    if rest.starts_with("end") { return LexToken { kind: .Close, step: .End } }
-    at = from + 2
-    if rest.starts_with("if") { return LexToken { kind: .Open, step: .If } }
+    while at < s.len && lex_is_letter(s[at]) { at += 1 }
+    let word: [u8] = s[from..at]
+    if word.eq("if") { return LexToken { kind: .Open, step: .If } }
+    if word.eq("then") { return LexToken { step: .Then, exp: Exp { op: .IfThen } } }
+    if word.eq("elif") { return LexToken { step: .Elif, exp: Exp { op: .IfElse } } }
+    if word.eq("else") { return LexToken { step: .Else, exp: Exp { op: .IfElse } } }
+    if word.eq("end") { return LexToken { kind: .Close, step: .End } }
+    if lex_any_case(word, "true") || lex_any_case(word, "false") { return lex_value(word, yaml.TAG_BOOL, mut t) }
+    if lex_any_case(word, "null") { return lex_value(word, yaml.TAG_NULL, mut t) }
     fail lex_bad(s, from)
 }
 
 priv fn lex_any_case(s: [u8], word: [u8]) -> bool {
-    if s.len < word.len { return false }
+    if s.len != word.len { return false }
     for i in 0..word.len { if s[i] | 0x20 != word[i] { return false } }
     true
 }

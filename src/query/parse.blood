@@ -34,7 +34,7 @@ priv fn exp_arity(op: Op) -> u8 {
         | .Alternative | .Equals | .NotEquals | .Compare => 2
         .Collect | .Map | .Filter | .Error | .Pick | .Omit | .Eval | .MapValues | .FormatTime | .WithTimeFormat
         | .TimeZone | .Contains | .AnyIf | .AllIf | .WithEntries | .With | .SetPath | .DelPaths | .Explode | .SortBy
-        | .First | .SortKeys | .Join | .Substitute | .Match | .Capture | .Test | .StartsWith | .EndsWith | .Split
+        | .First | .Limit | .SortKeys | .Join | .Substitute | .Match | .Capture | .Test | .StartsWith | .EndsWith | .Split
         | .Load | .LoadString | .System | .Select | .Has | .UniqueBy | .GroupBy | .Delete => 1
         _ => 0
     }
@@ -192,10 +192,9 @@ priv fn exp_add(mut b: ExpBuilder, op: Exp, mut t: yaml.Tree, mut exps: Vec<Exp>
         x.rhs = parse_expression(exp_sugar(x.num), mut t, mut exps)?
         x.num = 0
     }
-    let wants: u64 = exp_arity(x.op).to_u64()
+    let wants: u64 = if x.flags & ALONE != 0 { 0 } else { exp_arity(x.op).to_u64() }
     let has: u64 = b.done.len()
-    // `first` alone is fine
-    if has < wants && x.op != .First { fail Bad { msg: "bad expression, expected $wants args but there is $has" } }
+    if has < wants { fail Bad { msg: "bad expression, expected $wants args but there is $has" } }
     if wants > 0 && has > 0 {
         x.rhs = b.done[has - 1]
         if wants == 2 { x.lhs = b.done[has - 2] }

@@ -205,7 +205,7 @@ priv fn step(mut e: Eval, c: Ctx, x: Exp, id: u32) -> Ctx needs { World } fails 
         .Key | .IsKey | .Parent | .Parents | .GetPath | .SetPath | .DelPaths | .Delete | .Keys | .Has | .Length
         | .With | .Eval | .Error | .SplitDoc => run_place(mut e, c, x)?
         .Contains | .Map | .Filter | .MapValues | .Pick | .Omit | .ToEntries | .FromEntries | .WithEntries | .Pivot
-        | .Unique | .UniqueBy | .GroupBy | .Flatten | .Sort | .SortBy | .SortKeys | .First | .Reverse
+        | .Unique | .UniqueBy | .GroupBy | .Flatten | .Sort | .SortBy | .SortKeys | .First | .Limit | .Reverse
         | .Shuffle => run_list(mut e, c, x)?
         .Interpolate | .Join | .StartsWith | .EndsWith | .Split | .ChangeCase | .Trim | .ToString => run_text(mut e, c, x)?
         .Substitute | .Match | .Capture | .Test => run_match(mut e, c, x)?

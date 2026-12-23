@@ -78,7 +78,7 @@ test "short words for longer expressions" {
 
 test "arguments and brackets have to fit" {
     assert exp_refuses("1 +") && exp_refuses("select") && exp_refuses(". .")
-    assert !exp_refuses("first") && exp_refuses(".a | first")
+    assert !exp_refuses("first") && !exp_refuses(".a | first") && exp_refuses("limit")
     assert exp_refuses("(.a") && exp_refuses(".a)") && exp_refuses("[.a)") && exp_refuses("{a: 1]")
 }
 

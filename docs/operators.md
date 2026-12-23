@@ -98,7 +98,7 @@ false
 | `min`, `max` | of a list |
 | `to_number` | a string to a number |
 
-Put spaces around `*`: `.*2` means all keys that end with `2`.
+Spaces are only needed around `*` and `-` between two names: `.a*b` is a pattern and `.a-b` a key.
 
 ```sh
 uq '.port + 1' app.yaml
@@ -125,7 +125,8 @@ uq '.tags - ["web"]' app.yaml
 | `length` | the number of items or keys, or the length of a string |
 | `map(a)` | runs `a` on each item |
 | `filter(a)` | keeps the items `a` is true for |
-| `first(a)` | the first item `a` is true for |
+| `first`, `first(a)` | the first item, or the first one `a` is true for |
+| `limit(3; a)` | only the first 3 results of `a` |
 | `sort`, `sort_by(a)` | |
 | `reverse`, `shuffle` | |
 | `unique`, `unique_by(a)` | without repeated items |
@@ -166,6 +167,15 @@ uq '.users | first(.team == "ops")' app.yaml
 
 ```yaml
 {name: ana, age: 31, team: ops}
+```
+
+```sh
+uq '[limit(2; .users[].name)]' app.yaml
+```
+
+```yaml
+- ana
+- ben
 ```
 
 ```sh
@@ -232,7 +242,7 @@ port: 5433
 | | |
 |---|---|
 | `"\(a) text"` | puts the result of `a` in a string |
-| `upcase`, `downcase` | |
+| `upcase`, `downcase` | also as `ascii_upcase` and `ascii_downcase` |
 | `trim` | without spaces at the start and the end |
 | `split(",")` | to a list |
 | `sub("a", "b")` | replaces what matches the pattern `a` |

@@ -280,16 +280,27 @@ db_ports_1=5433
 
 ## Hcl
 
-uq can write hcl, but not read it yet. Strings without quotes in yaml have none in hcl either, so give them some first:
+uq can write hcl, but not read it yet. Maps become blocks. What is in `${ }` stays code, except in single quotes.
+
+```yaml server.yaml
+resource:
+  aws_instance:
+    web:
+      ami: ${var.ami}
+      count: 2
+      tags: {name: web}
+```
 
 ```sh
-uq -o hcl '(.. | select(tag == "!!str")) style = "double"' app.yaml
+uq -o hcl server.yaml
 ```
 
 ```hcl
-name = "shop"
-db {
-  host = "localhost"
-  ports = [5432, 5433]
+resource "aws_instance" "web" {
+  ami = "${var.ami}"
+  count = 2
+  tags = {
+    name = "web"
+  }
 }
 ```

@@ -1,7 +1,4 @@
-/// Tokens of an expression, by the rules of yq's `lexer_participle.go`.
-///
-/// The first rule that matches wins, not the longest, and a word can end anywhere:
-/// `ascii_downcase` is `as` and then an error, `keysdel` is `keys` and `del`.
+/// Tokens of an expression.
 namespace uq
 
 @derive(Copy, Eq)
@@ -120,7 +117,7 @@ priv fn lex_next(s: [u8], mut at: u64, mut t: yaml.Tree) -> LexToken fails { Bad
             at = lex_skip_blanks(s, at)
             lex_op(.CreateMap)
         }
-        '.' => lex_dot(s, mut at, mut t)
+        '.' => lex_dot(s, mut at, mut t)?
         '|' => if lex_has(s, at, '=') { lex_assign(s, mut at, true) } else { lex_op(.Pipe) }
         '=' => {
             at = from
@@ -196,13 +193,28 @@ priv fn lex_multiply(s: [u8], mut at: u64) -> LexToken {
 
 priv fn lex_ends_path(c: u8) -> bool {
     match c {
-        ' ' | ';' | '}' | '{' | ':' | '[' | ']' | ',' | '|' | '.' | '(' | ')' | '=' | '\n' | '!' => true
+        ' ' | ';' | '}' | '{' | ':' | '[' | ']' | ',' | '|' | '.' | '(' | ')' | '=' | '\n' | '!' | '>' | '/' | '%' => true
+        _ => false
+    }
+}
+
+/// Whether the key ends at `at`. `.a+1`, `.a*2` and `.a-=1` calculate, `.a*b` is a pattern, `.a-1` and `.+@id` are keys.
+priv fn lex_ends_key(s: [u8], from: u64, at: u64) -> bool {
+    let c: u8 = s[at]
+    if lex_ends_path(c) || c == '+' && at > from { return true }
+    // `.<<` is the key that merges
+    if c == '<' { return at > from + 1 || !std.bytes.starts_with(s[from..], "<<") }
+    if at + 1 == s.len { return false }
+    let next: u8 = s[at + 1]
+    match c {
+        '-' => next == '='
+        '*' | '+' => match next { '=' | '+' | '"' | '$' | '(' => true, _ => lex_is_digit(next) }
         _ => false
     }
 }
 
 /// `at` is behind the first dot.
-priv fn lex_dot(s: [u8], mut at: u64, mut t: yaml.Tree) -> LexToken {
+priv fn lex_dot(s: [u8], mut at: u64, mut t: yaml.Tree) -> LexToken fails { Bad } {
     let from: u64 = at
     if lex_has(s, at, '[') {
         at += 1
@@ -215,14 +227,13 @@ priv fn lex_dot(s: [u8], mut at: u64, mut t: yaml.Tree) -> LexToken {
     }
     if lex_has(s, at, '"') {
         let end: u64 = at + 1
-        while end < s.len && s[end] != ' ' && s[end] != '"' { end += 1 }
-        if end > at + 1 && lex_has(s, end, '"') {
-            let optional: bool = lex_has(s, end + 1, '?')
-            at = if optional { end + 2 } else { end + 1 }
-            return lex_path(s[from + 1..end], optional, mut t)
-        }
+        while end < s.len && s[end] != '"' { end += 1 }
+        if end == s.len { fail lex_bad(s, from) }
+        let optional: bool = lex_has(s, end + 1, '?')
+        at = if optional { end + 2 } else { end + 1 }
+        return lex_path(s[from + 1..end], optional, mut t)
     }
-    while at < s.len && !lex_ends_path(s[at]) { at += 1 }
+    while at < s.len && !lex_ends_key(s, from, at) { at += 1 }
     if at == from { return lex_op(.Dot) }
     let optional: bool = s[at - 1] == '?'
     lex_path(s[from..if optional { at - 1 } else { at }], optional, mut t)

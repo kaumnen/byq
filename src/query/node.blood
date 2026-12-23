@@ -355,7 +355,7 @@ pub fn Eval.set_look(mut e: Eval, id: u32, style: u8) {
 /// To call before a node changes.
 @inline
 pub fn Eval.touch(e: Eval, id: u32) fails { Unsupported } {
-    if id.to_u64() < e.shared.len() && e.shared[id] { fail Unsupported { what: "changing something that yq has in two places" } }
+    if id.to_u64() < e.shared.len() && e.shared[id] { fail Unsupported { what: "changing a value that another place shares" } }
 }
 
 /// yq's `UpdateFrom`: `id` gets content, value, tag and what else `from` has. `flags` as for `=`.

@@ -43,7 +43,7 @@ pub enum Op {
 
     Select, Has, Length, Keys, Contains, Map, Filter, MapValues, Pick, Omit, With, Eval, Error, Delete
     ToEntries, FromEntries, WithEntries, SplitDoc, Pivot
-    Unique, UniqueBy, GroupBy, Flatten, Sort, SortBy, SortKeys, First, Reverse, Shuffle
+    Unique, UniqueBy, GroupBy, Flatten, Sort, SortBy, SortKeys, First, Limit, Reverse, Shuffle
 
     Style, Tag, Kind, Comment, Anchor, Alias, Explode, Line, Column
     Key, IsKey, Parent, Parents, GetPath, SetPath, DelPaths, DocIndex, FileName, FileIndex
@@ -107,6 +107,8 @@ pub const NO_UNSET: u32 = 1 << 19
 pub const NO_EMPTY: u32 = 1 << 20
 /// `envsubst(ff)`
 pub const FAIL_FAST: u32 = 1 << 21
+/// `first` without an argument
+pub const ALONE: u32 = 1 << 22
 
 /// One operator with its arguments. 0 is no expression, and the expression `.` when it is all there is.
 @derive(Copy)

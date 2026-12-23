@@ -102,7 +102,7 @@ priv fn replace_split(path: str, data: [u8])
         }
     }
     let id: u64 = random_below(1 << 62)?
-    let temp: str = "${folder(path)}.yq-split-$id"
+    let temp: str = "${folder(path)}.uq-split-$id"
     let fd: std.os.Fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), std.sys.OpenHow.CreateNew, mode ?? 0o666)?
     try {
         if mode is .Some(m) { std.sys.set_file_mode(fd, m)? }

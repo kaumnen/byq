@@ -21,7 +21,7 @@ priv fn replace(path: str, data: [u8]) needs { World, Posix, std.os.Libc } fails
         fail Bad { msg: "cannot write in place to read-only file \"$path\"" }
     }
     let id: u64 = random_below(1 << 62)?
-    let temp: str = "${folder(path)}.yq-inplace-$id"
+    let temp: str = "${folder(path)}.uq-inplace-$id"
     let fd: std.os.Fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), std.sys.OpenHow.CreateNew, 0o600)?
     try { fill(fd, data, like)? } catch {
         std.sys.IoError { kind, path: at, .. } => {
