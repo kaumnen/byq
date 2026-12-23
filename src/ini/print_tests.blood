@@ -3,7 +3,7 @@ namespace uq
 test "prints ini" {
     provide { Sealed } {
         assert converted(.Yaml, .Ini, "s: {a: 1, long: ~, b: {c: 1}, d: [1]}\ne: x\nDEFAULT: {f: 2}\ng: {}\n") ==
-            "e = x\nf = 2\n\n[s]\na    = 1\nlong = ~\n\n[g]\n"
+            "e = x\nf = 2\n\n[s]\na    = 1\nlong = \n\n[g]\n"
         assert converted(.Yaml, .Ini, "'a=b': 'c;d'\n'e`f': \"g\\nh\"\ni: ' j'\nk:\n") ==
             "`a=b`     = `c;d`\n\"\"\"e`f\"\"\" = \"\"\"g\nh\"\"\"\ni         = \" j\"\nk         = \n"
         assert converted(.Yaml, .Ini, "x") == "x\n"

@@ -169,7 +169,15 @@ priv fn Eval.hcl_value(e: Eval, id: u32, mut all: Vec<HclToken>) fails { Bad, Un
             match e.tag(id) {
                 yaml.TAG_NULL => out.push_str("null")
                 yaml.TAG_BOOL => out.push_str(if b.eq("true") { "true" } else { "false" })
-                yaml.TAG_INT => { kind = .Number; out.push_i64(scan_go_int(b)?) }
+                yaml.TAG_INT => {
+                    kind = .Number
+                    let digits: [u8] = if b.len > 0 && b[0] == '-' { b[1..] } else { b }
+                    if digits.len > 0 && digits[0] != '0' && lex_skip_digits(digits, 0) == digits.len { out.push_bytes(b) }
+                    else {
+                        let .Some(r) = go_parse_int(b) else { fail Bad { msg: "expected an integer for hcl" } }
+                        out.push_i64(r.value)
+                    }
+                }
                 yaml.TAG_FLOAT => { kind = .Number; go_push_fixed(mut out, scan_go_float(b)?) }
                 _ => {
                     // single quotes keep `${`
@@ -206,14 +214,6 @@ priv fn Eval.hcl_object(e: Eval, id: u32, mut all: Vec<HclToken>) fails { Bad, U
         all.push(hcl_break())
     }
     all.push(HclToken { kind: .EndBrace, text: std.slice.to_vec("}") })
-}
-
-/// Go's `Sscanf` with `%d`: only what is at the start, so `0x1F` is 0.
-priv fn scan_go_int(b: [u8]) -> i64 fails { Bad, Unsupported } {
-    if b.len > 0 && b[0] <= ' ' { fail Unsupported { what: "spaces before numbers in hcl" } }
-    let i: u64 = if is_sign_at(b, 0) { 1 } else { 0 }
-    while i < b.len && b[i] >= '0' && b[i] <= '9' { i += 1 }
-    std.num.parse_i64(std.text.from_utf8_lossy(b[0..i])) catch { _ => fail Bad { msg: "expected an integer for hcl" } }
 }
 
 /// The same with `%f`.

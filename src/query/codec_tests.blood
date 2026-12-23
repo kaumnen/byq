@@ -25,7 +25,7 @@ test "encodes" {
         let doc: str = "a: {b: \"x y\", c: [1, ~]}\n"
         assert answer(".a | to_json(0)", doc) == "{\"b\":\"x y\",\"c\":[1,null]}\n"
         assert answer(".a.b | @base64, (.a.b | @uri), (.a.b | @sh)", doc) == "eCB5\nx+y\nx' y'\n"
-        assert answer(".a.c | @csv", doc) == "1,~\n"
+        assert answer(".a.c | @csv", doc) == "1,\n"
         assert answer(".a.c | @base64", doc) == "bad"
     }
 }
@@ -166,7 +166,7 @@ test "hcl output" {
     provide { Sealed } {
         let o: Opts = Opts { output: .Hcl, unwrap: false }
         assert converted_with(o, "name: f(a, \"-1\")\nport: 0x1F\ntext: \"a $${b}\"\nlist: [é, {b: 1, a: ~}]\n")
-            == "name = \"f(a, \\\"-1\\\")\"\nport = 0\ntext = \"a $${b}\"\nlist = [\"é\", {\n  a = null\n  b = 1\n}]\n"
+            == "name = \"f(a, \\\"-1\\\")\"\nport = 31\ntext = \"a $${b}\"\nlist = [\"é\", {\n  a = null\n  b = 1\n}]\n"
         assert converted_with(o, "resource:\n  aws:\n    main:\n      # up\n      size: 1.50\n      tags: {}\n      disk: {a: 1}\n")
             == "resource \"aws\" \"main\" {\n  # up\n  size = 1.5\n  tags = {}\n  disk = {\n    a = 1\n  }\n}\n"
         assert converted_with(o, "a: '$${b}'\nc: [\"$${d}\"]\n") == "a = \"$$$${b}\"\nc = [\"$${d}\"]\n"

@@ -258,21 +258,25 @@ priv fn Reader.number(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> uq.yaml.
         if i == exp { fail unexpected(src, i) }
     }
     r.at = i
+    // an integer keeps all its digits when 64 bits have room for it
+    if c != '.' && c != 'e' && c != 'E' && i - digits <= 19 && uq.go_parse_int(src[from..i]) is .Some(_) {
+        return uq.yaml.Node { text: range(from, i), tag: uq.yaml.TAG_INT }
+    }
     let .Some(x) = uq.go_parse_float(src[from..i]) else { fail uq.Bad { msg: "number in JSON is too big" } }
     float_node(mut t, x)
 }
 
-/// Go prints a decimal as it is written when a float has room for all its digits, the last one is not 0,
-/// and it is not so big or small that it gets an exponent.
+/// A decimal stays as it is written when a float has room for all its digits, the last one is not 0,
+/// and it is not so small that it gets an exponent.
 @inline
 priv fn is_short(src: [u8], from: u64, point: u64, end: u64) -> bool {
-    if end - from > 16 || point - from > 6 || src[end - 1] == '0' { return false }
+    if end - from > 16 || src[end - 1] == '0' { return false }
     if src[from] != '0' { return true }
-    for i in point + 1..std.num.min(point + 5, end) { if src[i] != '0' { return true } }
+    for i in point + 1..std.num.min(point + 7, end) { if src[i] != '0' { return true } }
     false
 }
 
-/// yq has only floats here, one that is a whole number becomes an integer.
+/// One that is a whole number becomes an integer, the others get no exponent unless they are tiny or huge.
 priv fn float_node(mut t: uq.yaml.Tree, x: f64) -> uq.yaml.Node {
     let start: u64 = t.side.len()
     let tag: u16 = uq.yaml.TAG_INT
@@ -283,7 +287,7 @@ priv fn float_node(mut t: uq.yaml.Tree, x: f64) -> uq.yaml.Node {
         t.side.push_str("9223372036854775807")
     } else {
         tag = uq.yaml.TAG_FLOAT
-        uq.go_push_float(mut t.side, x)
+        if x.abs() >= 0.000001 && x.abs() < limit { uq.go_push_fixed(mut t.side, x) } else { uq.go_push_float(mut t.side, x) }
     }
     uq.yaml.Node { text: side_from(t, start), tag: tag }
 }

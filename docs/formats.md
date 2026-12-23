@@ -17,6 +17,8 @@ uq picks the format by the name of the first file and prints the same one. `-p` 
 | [shell](#shell) | `shell`, `s` | | | ✓ |
 | [hcl](#hcl) | `hcl` | `.hcl`, `.tf` | not yet | ✓ |
 
+Null is an empty value in csv, xml, ini, properties and shell. Toml leaves the key out.
+
 Most examples use this file:
 
 ```yaml app.yaml
@@ -110,7 +112,7 @@ uq -o yaml shop.xml
 
 ```yaml
 shop:
-  +@open: yes
+  +@open: "yes"
   item:
     - +content: apple
       +@id: "1"

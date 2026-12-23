@@ -145,7 +145,7 @@ priv fn Eval.set_prop(mut e: Eval, mut p: Props, id: u32, key: u32, quote: bool,
     if path.len() == 0 { return }
     let work: i64 = MAX_REF_WORK
     if i < old { e.check_refs(p, p.list[i], mut work)? }
-    let value: yaml.Text = e.t.nodes[id].text
+    let value: yaml.Text = if e.tag(id) == yaml.TAG_NULL { yaml.Text {} } else { e.t.nodes[id].text }
     if quote && std.bytes.find_byte(e.text(value), 0, value.len.to_u64(), ' ') < value.len.to_u64() {
         let b: std.bytes.Bytes = std.bytes.Bytes.new()
         put_go_quoted(e.text(value), mut b)?

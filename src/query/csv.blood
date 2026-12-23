@@ -42,6 +42,9 @@ priv fn Eval.csv_cells(e: Eval, map: u32, names: Vec<u32>) -> Vec<u32> fails { U
     out
 }
 
+/// The text of a scalar for formats without a null.
+pub fn Eval.shown(e: Eval, id: u32) -> [u8] { if e.tag(id) == yaml.TAG_NULL { "" } else { e.value(id) } }
+
 priv fn Eval.csv_row(e: Eval, cells: Vec<u32>, comma: u8, mut out: std.bytes.Bytes) fails { Bad } {
     if !is_comma(comma) { fail Bad { msg: "csv: invalid field or comment delimiter" } }
     for i in 0..cells.len() {
@@ -51,7 +54,9 @@ priv fn Eval.csv_row(e: Eval, cells: Vec<u32>, comma: u8, mut out: std.bytes.Byt
     }
     for i in 0..cells.len() {
         if i > 0 { out.push_byte(comma) }
-        put_csv_field(e.value(cells[i]), comma, mut out)
+        let b: [u8] = e.shown(cells[i])
+        // a line with nothing on it is no row
+        if b.len == 0 && cells.len() == 1 { out.push_str("\"\"") } else { put_csv_field(b, comma, mut out) }
     }
     out.push_byte('\n')
 }

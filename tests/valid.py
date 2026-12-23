@@ -110,7 +110,7 @@ def leaves(v, path=()):
 
 def text(v):
     """how formats that only have text show it"""
-    return "" if v in ({}, []) else v if isinstance(v, (str, float)) else json.dumps(v)
+    return "" if v in ({}, [], None) else v if isinstance(v, (str, float)) else json.dumps(v)
 
 
 def numbers(got, want):
@@ -128,12 +128,11 @@ def read_json(out, tmp, data):
 
 
 def read_yaml(out, tmp, data):
-    # PyYAML still has yes, no, on and off from yaml 1.1
-    load = """import json, re, sys, yaml
+    # PyYAML has yes, no, on and off from yaml 1.1, so text like that needs quotes
+    load = """import json, sys, yaml
 L = yaml.SafeLoader
 for c, all in L.yaml_implicit_resolvers.items():
-    L.yaml_implicit_resolvers[c] = [r for r in all if not r[0].endswith((":bool", ":timestamp"))]
-L.add_implicit_resolver("tag:yaml.org,2002:bool", re.compile("^(true|True|TRUE|false|False|FALSE)$"), list("tTfF"))
+    L.yaml_implicit_resolvers[c] = [r for r in all if not r[0].endswith(":timestamp")]
 json.dump(yaml.load(sys.stdin.buffer, L), sys.stdout)"""
     return json.loads(call([python_yaml(), "-c", load], out)), data
 
@@ -236,7 +235,7 @@ def value(rnd, depth, keys, null=True):
         return [value(rnd, depth - 1, keys, null) for _ in range(rnd.randint(0, 3))]
     if kind < 0.75:
         return rnd.choice(STRINGS) + (rnd.choice(STRINGS) if rnd.random() < 0.3 else "")
-    return rnd.choice([True, False, rnd.randint(-9, 99), rnd.randint(-2**53, 2**53), round(rnd.uniform(-9, 9), rnd.randint(1, 9)),
+    return rnd.choice([True, False, rnd.randint(-9, 99), rnd.randint(-2**63, 2**63 - 1), round(rnd.uniform(-9, 9), rnd.randint(1, 9)),
                        rnd.uniform(-1, 1) * 10 ** rnd.randint(-9, 12), None if null else 0])
 
 
@@ -251,7 +250,7 @@ def table(rnd):
 
 def sections(rnd):
     plain = [s for s in STRINGS if re.fullmatch(r"[\w./-]+( \w+)*", s, re.A)]
-    return {f"s{i}": {k: rnd.choice([rnd.choice(plain), rnd.randint(0, 99), True]) for k in rnd.sample(NAMES, 3)} for i in range(50)}
+    return {f"s{i}": {k: rnd.choice([rnd.choice(plain), rnd.randint(0, 99), True, None]) for k in rnd.sample(NAMES, 3)} for i in range(50)}
 
 
 # name: format for uq, what reads it, what it needs, data, expression

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compare a binary with the recorded yq results: run.py BINARY [ID_FILTER]"""
-import collections, json, os, shlex, subprocess, sys, tempfile
+import collections, json, os, re, shlex, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -36,10 +36,23 @@ def execute(binary, case, examples, timeout=20):
         return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
 
 
+def alike(want, got, nulls=False):
+    """Whether two outputs differ only where uq means to: words like `no` get quotes,
+    numbers from json no exponent and all their digits, null has no text in csv and others"""
+    def common(s):
+        s = re.sub(r"""(["'])(yes|no|on|off)\1""", r"\2", s, flags=re.I)
+        s = re.sub(r"\d\.?\d*e[+-]\d+|\d{16,}|\d{7,}\.\d+|0\.0000\d+", lambda m: repr(float(m[0])), s)
+        return re.sub(r"""'~'|~|\b(null|Null|NULL)\b|^""$""", "", s, flags=re.M) if nulls else s
+    return common(want) == common(got)
+
+
 def verdict(case, code, stdout):
     if code == UNSUPPORTED:
         return "unsupported"
-    return "same" if (code, stdout) == (case["exit"], case["stdout"]) else "wrong"
+    if (code, stdout) == (case["exit"], case["stdout"]):
+        return "same"
+    nulls = re.search("csv|tsv|xml|props|ini|sh", f"{case.get('flags')} {case.get('expr')}")
+    return "different on purpose" if code == case["exit"] and alike(case["stdout"], stdout, nulls) else "wrong"
 
 
 def main():
@@ -64,7 +77,7 @@ def main():
         elif kind == "unsupported" and wanted:
             print(f"{case['id']}: unsupported: {stderr.strip()[:200]}")
     print(f"{count['same']} of {len(cases)} same as yq ({100 * count['same'] / len(cases):.1f}%)")
-    print(f"{count['unsupported']} unsupported, {count['wrong']} wrong")
+    print(f"{count['unsupported']} unsupported, {count['wrong']} wrong, {count['different on purpose']} different on purpose")
     sys.exit(1 if count["wrong"] else 0)
 
 

@@ -918,7 +918,7 @@ def check(yq, uq, case, timeout=TIMEOUT):
     want = execute(yq, row, HERE, TIMEOUT)
     if want[0] not in (0, 1) and got[0] in (0, 1, want[0]):
         return "skipped", want, got
-    kind = verdict({"exit": want[0], "stdout": want[1]}, *got[:2])
+    kind = verdict({**row, "exit": want[0], "stdout": want[1]}, *got[:2])
     return "different on purpose" if kind == "wrong" and on_purpose(row["expr"]) else kind, want, got
 
 

@@ -16,9 +16,9 @@ priv fn xml_of(yaml: str, indent: u32) -> str {
 
 test "maps and lists in xml" {
     let yaml: str = "a:\n  +@x: 1\n  +content: t\n  b: [1, {c: 2}, ~]\nd: {}\n"
-    assert xml_of(yaml, 0) == "<a x=\"1\">t<b>1</b><b><c>2</c></b><b>~</b></a><d></d>\n"
+    assert xml_of(yaml, 0) == "<a x=\"1\">t<b>1</b><b><c>2</c></b><b></b></a><d></d>\n"
     assert xml_of(yaml, 2)
-        == "<a x=\"1\">t\n  <b>1</b>\n  <b>\n    <c>2</c>\n  </b>\n  <b>~</b>\n</a>\n<d></d>\n"
+        == "<a x=\"1\">t\n  <b>1</b>\n  <b>\n    <c>2</c>\n  </b>\n  <b></b>\n</a>\n<d></d>\n"
     assert xml_of("a<b", 2) == "a&lt;b"
 }
 

@@ -19,7 +19,7 @@ priv fn Eval.shell_lines(e: Eval, id: u32, unwrap: bool, mut path: std.bytes.Byt
     if kind is .Scalar {
         if path.len() == 0 { out.push_str("value") } else { out.push_bytes(path.view_of()) }
         out.push_byte('=')
-        let b: [u8] = e.value(id)
+        let b: [u8] = e.shown(id)
         let bare: bool = if unwrap { e.opts.shell_raw || is_shell_word(b, ".-/:@+,%") } else { is_shell_word(b, "") }
         if bare { out.push_bytes(b) } else { put_shell_quoted(b, mut out) }
         out.push_byte('\n')

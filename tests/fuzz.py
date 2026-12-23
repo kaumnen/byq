@@ -5,7 +5,7 @@ Without files it mutates the documents from cases.jsonl, with files it mutates p
 import collections, json, os, random, subprocess, sys, tempfile, textwrap, time
 from concurrent.futures import ThreadPoolExecutor
 import fetch
-from run import HERE, UNSUPPORTED
+from run import HERE, UNSUPPORTED, alike
 
 COMMENTS = ["# one\n", "# two\n\n", "\n# three\n", "  # four\n", " # five", "#six\n", "    # seven\n", "- # eight\n", "\n\n", "# a\n# b\n"]
 TOKENS = ['"', "'", "[", "]", "{", "}", ": ", ":", "- ", "-", "\n", "\n\n", "  ", " ", "&a ", "*a", "*a : ", "|\n", ">\n", "|2-\n",
@@ -69,15 +69,20 @@ def compare(binary, job, seconds, seed):
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         while time.time() < end and len(wrong) < 10:
             for args, text, want, got in pool.map(check, [job(rnd) for _ in range(500)]):
-                same = want[:2] == got[:2]
-                count["same" if same else "unsupported" if got[0] == UNSUPPORTED else "wrong"] += 1
-                if not same and got[0] != UNSUPPORTED:
+                kind = "same" if want[:2] == got[:2] else "unsupported" if got[0] == UNSUPPORTED else "wrong"
+                if kind == "wrong" and want[0] == got[0]:
+                    nulls = {"csv", "tsv", "xml", "props", "ini", "shell"} & {*args}
+                    texts = [x[1].decode("utf-8", "replace") for x in (want, got)]
+                    kind = "different on purpose" if alike(*texts, nulls) else kind
+                count[kind] += 1
+                if kind == "wrong":
                     wrong.append((args, text, want, got))
     for args, text, want, got in wrong[:10]:
         print(f"{' '.join(args)} on {text!r}")
         print(f"  yq   exit {want[0]} {want[1]!r}")
         print(f"  uq  exit {got[0]} {got[1]!r} {got[2].decode('utf-8', 'replace').strip()[:200]}")
-    print(f"seed {seed}: {count['same']} same, {count['unsupported']} unsupported, {count['wrong']} wrong")
+    print(f"seed {seed}: {count['same']} same, {count['unsupported']} unsupported, {count['wrong']} wrong, "
+          f"{count['different on purpose']} different on purpose")
     sys.exit(1 if wrong else 0)
 
 

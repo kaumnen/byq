@@ -125,7 +125,7 @@ priv fn Writer.element(mut w: Writer, t: uq.yaml.Tree, src: [u8], id: u32, name:
         else if b.eq(p.directive) { put_directive(text, mut out)? }
         else if b.eq(p.content) {
             notes(t, src, value, .Both, mut out)?
-            escape(text, false, mut out)
+            escape(shown(t, src, t.nodes[value]), false, mut out)
             notes(t, src, value, .Foot, mut out)?
         } else if !std.bytes.starts_with(b, p.attribute) { w.enter(t, src, value, key, p, mut stack, mut out)? }
     }
@@ -142,7 +142,7 @@ priv fn Writer.enter(mut w: Writer, t: uq.yaml.Tree, src: [u8], id: u32, name: u
             w.open(b, mut out)?
             out.push_byte('>')
             notes(t, src, id, .Head, mut out)?
-            escape(t.bytes(src, n.text), false, mut out)
+            escape(shown(t, src, n), false, mut out)
             notes(t, src, id, .Line, mut out)?
             w.close(b, mut out)
             notes(t, src, id, .Foot, mut out)?
@@ -161,6 +161,14 @@ priv fn Writer.enter(mut w: Writer, t: uq.yaml.Tree, src: [u8], id: u32, name: u
         }
         .Alias => fail uq.Unsupported { what: "an alias in XML" }
     }
+}
+
+/// The text of a scalar, null has none.
+@inline
+priv fn shown(t: uq.yaml.Tree, src: [u8], n: uq.yaml.Node) -> [u8] {
+    let b: [u8] = t.bytes(src, n.text)
+    let null: bool = n.tag == uq.yaml.TAG_NULL || n.tag == uq.yaml.TAG_AUTO && uq.yaml.resolve(b) == uq.yaml.TAG_NULL
+    if null { "" } else { b }
 }
 
 /// yq's `isAttribute`
@@ -194,7 +202,7 @@ priv fn attributes(t: uq.yaml.Tree, src: [u8], map: u32, p: Prefs, mut out: std.
             out.push_byte(' ')
             out.push_bytes(key[p.attribute.len..key.len])
             out.push_str("=\"")
-            escape(t.bytes(src, t.nodes[value].text), true, mut out)
+            escape(shown(t, src, t.nodes[value]), true, mut out)
             out.push_byte('"')
         }
         k = t.nodes[value].next

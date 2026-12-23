@@ -37,19 +37,26 @@ priv fn collect(mut t: uq.yaml.Tree, src: [u8], id: u32) -> File fails { uq.Bad 
     while k != 0 {
         let v: u32 = t.nodes[k].next
         let name: uq.yaml.Text = t.nodes[k].text
-        if t.nodes[v].kind is .Scalar { f.set(mut t, src, default, name, t.nodes[v].text)? }
+        if t.nodes[v].kind is .Scalar { f.set(mut t, src, default, name, shown(t, src, t.nodes[v]))? }
         if t.nodes[v].kind is .Map {
             let section: u32 = f.section(mut t, src, name)?
             let inner: u32 = t.nodes[v].child
             while inner != 0 {
                 let value: uq.yaml.Node = t.nodes[t.nodes[inner].next]
-                if value.kind is .Scalar { f.set(mut t, src, section, t.nodes[inner].text, value.text)? }
+                if value.kind is .Scalar { f.set(mut t, src, section, t.nodes[inner].text, shown(t, src, value))? }
                 inner = value.next
             }
         }
         k = t.nodes[v].next
     }
     f
+}
+
+/// Null has no text.
+priv fn shown(t: uq.yaml.Tree, src: [u8], n: uq.yaml.Node) -> uq.yaml.Text {
+    let null: bool = n.tag == uq.yaml.TAG_NULL
+        || n.tag == uq.yaml.TAG_AUTO && uq.yaml.resolve(t.bytes(src, n.text)) == uq.yaml.TAG_NULL
+    if null { uq.yaml.Text {} } else { n.text }
 }
 
 /// `key = value`, with the `=` in one column.
