@@ -154,7 +154,9 @@ priv fn Eval.same_name(e: Eval, a: u32, b: u32) -> bool {
     if (e.t.nodes[a].key == yaml.IS_KEY) != (e.t.nodes[b].key == yaml.IS_KEY) { return false }
     let x: yaml.Text = e.name(a)
     let y: yaml.Text = e.name(b)
-    x.len == y.len && e.text(x).eq(e.text(y))
+    if x.len != y.len || !e.text(x).eq(e.text(y)) { return false }
+    // aliases can lead to another document
+    e.t.nodes[a].parent == e.t.nodes[b].parent || e.home(a).doc == e.home(b).doc
 }
 
 priv fn Eval.put(mut e: Eval, from: u64, id: u32) {
