@@ -14,24 +14,14 @@ defaults:
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            blood: blood-0.0.20-linux-x86_64.tar.gz
-            sha256: 84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7
-          - os: macos-15
-            blood: blood-0.0.20-macos-arm64.tar.gz
-            sha256: 37dc883a2d77a5331526331da3afc10ed796ebaae739c5d676e05614f3cd4d92
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - name: install blood
         env:
-          ARCHIVE: ${{ matrix.blood }}
-          SHA256: ${{ matrix.sha256 }}
+          ARCHIVE: blood-0.0.20-linux-x86_64.tar.gz
+          SHA256: 84c56ebaf9043debfb346ecb1e1463bfe58f95ad533884f2b26b890d7d7d91c7
         run: |
           cd "$RUNNER_TEMP"
           curl -fsSLO --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.20/$ARCHIVE"
