@@ -52,6 +52,13 @@ pub struct Opts {
     pub shell_between: str = "_"
     /// `--security-force-never-escape-shell-output`
     pub shell_raw: bool = false
+    /// `--lua-prefix` and `--lua-suffix`: what is around a document
+    pub lua_prefix: str = "return "
+    pub lua_suffix: str = ";\n"
+    /// `--lua-unquoted`: `a = 1`, not `["a"] = 1`
+    pub lua_unquoted: bool = false
+    /// `--lua-globals`
+    pub lua_globals: bool = false
     pub expr: str = ""
     pub files: Vec<str> = []
 }
@@ -138,13 +145,14 @@ priv fn known_format(v: str) -> Option<Format> {
         "uri" => .Some(.Uri)
         "shell" | "s" | "sh" => .Some(.Shell)
         "kyaml" | "ky" => .Some(.Kyaml)
+        "lua" | "l" => .Some(.Lua)
         _ => .None
     }
 }
 
 priv fn is_other_format(v: str) -> bool {
     match v {
-        "hcl" | "h" | "tf" | "lua" | "l" => true
+        "hcl" | "h" | "tf" => true
         _ => false
     }
 }
@@ -211,6 +219,10 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "properties-array-brackets" => { r.o.props_brackets = parse_bool(name, v)? }
         "shell-key-separator" => { r.o.shell_between = v.clone() }
         "security-force-never-escape-shell-output" => { r.o.shell_raw = parse_bool(name, v)? }
+        "lua-prefix" => { r.o.lua_prefix = v.clone() }
+        "lua-suffix" => { r.o.lua_suffix = v.clone() }
+        "lua-unquoted" => { r.o.lua_unquoted = parse_bool(name, v)? }
+        "lua-globals" => { r.o.lua_globals = parse_bool(name, v)? }
         "security-disable-env-ops" => { r.o.no_env = parse_bool(name, v)? }
         "security-disable-file-ops" => { r.o.no_files = parse_bool(name, v)? }
         "security-enable-system-operator" => { r.o.system = parse_bool(name, v)? }

@@ -62,6 +62,7 @@ pub enum Format {
     Sh
     /// a variable for every value
     Shell
+    Lua
 }
 
 // `Exp.flags`, yq calls them preferences. Not all operators have all of them.

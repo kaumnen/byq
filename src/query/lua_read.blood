@@ -1,0 +1,511 @@
+/// Lua files that are only data. Ported from yq and github.com/yuin/gopher-lua, which runs them as a program.
+namespace byq
+
+@derive(Copy, Eq)
+priv enum LuaKind { Nil, No, Yes, Number, Text, Table }
+
+@derive(Copy)
+priv struct LuaValue {
+    priv kind: LuaKind = .Nil
+    priv number: f64 = 0.0
+    priv text: yaml.Text = yaml.Text {}
+    priv table: u32 = 0
+    /// gopher-lua needs no register for it
+    priv free: bool = false
+}
+
+@derive(Copy)
+priv struct LuaPair {
+    priv key: LuaValue
+    priv value: LuaValue
+}
+
+/// Values may be nil in both, they count as not there.
+priv struct LuaTable {
+    /// for the keys 1, 2, 3, ..
+    priv list: Vec<LuaValue> = []
+    priv pairs: Vec<LuaPair> = []
+}
+
+@derive(Copy, Eq)
+priv enum LuaToken { End, Name, Word, Number, Text, Sign }
+
+/// after the last byte
+priv const LUA_END: u32 = 256
+priv const LUA_REGISTERS: u32 = 200
+/// more items than that in one table end up in odd places in gopher-lua
+priv const LUA_ITEMS: u64 = 511 * 50
+priv const LUA_CONSTANTS: u64 = 1 << 18
+priv const LUA_GAP: u64 = 1 << 20
+priv const LUA_DEPTH: u32 = 500
+
+/// `registers` and `constants` are here for tables with 50, 100, .. items and then keys. gopher-lua stores the
+/// last 50 items again after each such key, and by then other values may be in their registers.
+priv struct LuaReader {
+    priv src: Vec<u8>
+    priv at: u64 = 0
+    priv token: LuaToken = .End
+    priv word: std.bytes.Bytes = std.bytes.Bytes.new()
+    priv tables: Vec<LuaTable> = []
+    /// table and key to the place in its pairs
+    priv places: Map<Vec<u8>, u32> = Map.new()
+    priv registers: Vec<LuaValue> = []
+    /// the first 256
+    priv constants: Vec<LuaValue> = []
+    priv constant_count: u64 = 0
+    /// brackets and signs around the value that is read now
+    priv depth: u32 = 0
+}
+
+// Tokens.
+
+/// The next character, every line break is `\n`.
+priv fn LuaReader.next(mut r: LuaReader) -> u32 {
+    if r.at >= r.src.len() { return LUA_END }
+    let c: u8 = r.src[r.at]
+    r.at += 1
+    if c != '\n' && c != '\r' { return c.to_u32() }
+    if r.at < r.src.len() && r.src[r.at] != c && (r.src[r.at] == '\n' || r.src[r.at] == '\r') { r.at += 1 }
+    let nl: u32 = '\n'
+    nl
+}
+
+priv fn LuaReader.peek(r: LuaReader) -> u8 { if r.at < r.src.len() { r.src[r.at] } else { 0 } }
+
+priv fn LuaReader.bad(r: LuaReader, msg: str) -> Bad {
+    let line: u64 = 1
+    for i in 0..r.at { if r.src[i] == '\n' { line += 1 } }
+    Bad { msg: "lua: $msg in line $line" }
+}
+
+priv fn is_lua_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn LuaReader.scan(mut r: LuaReader) fails { Bad } {
+    r.word.clear()
+    let c: u32 = r.next()
+    loop {
+        while c == ' ' || c == '\t' || c == '\n' { c = r.next() }
+        if c != '-' || r.peek() != '-' { break }
+        r.next()
+        r.skip_comment()?
+        c = r.next()
+    }
+    if c == LUA_END { r.token = .End; return }
+    let b: u8 = c.to_u8()
+    if is_lua_digit(b) || (b == '.' && is_lua_digit(r.peek())) { return r.scan_number(b)? }
+    if is_letter_or_digit(b) || b == '_' {
+        r.word.push_byte(b)
+        while is_letter_or_digit(r.peek()) || r.peek() == '_' { r.word.push_byte(r.next().to_u8()) }
+        r.token = if is_lua_word(r.word.view_of()) { .Word } else { .Name }
+        return
+    }
+    if b == '"' || b == '\'' { return r.scan_string(c)? }
+    if b == '[' && (r.peek() == '[' || r.peek() == '=') { r.token = .Text; return r.scan_long()? }
+    r.token = .Sign
+    r.word.push_byte(b)
+    let more: bool = match b {
+        '=' | '<' | '>' | '~' => r.peek() == '='
+        '.' | ':' => r.peek() == b
+        _ => false
+    }
+    if more { r.word.push_byte(r.next().to_u8()) }
+    if b == '.' && more && r.peek() == '.' { r.word.push_byte(r.next().to_u8()) }
+    if (b == '~' && !more) || std.bytes.find_byte("=<>~.:[+-*/%^#(){}];,", 0, 21, b) == 21 { fail r.bad("invalid token") }
+}
+
+priv fn LuaReader.skip_comment(mut r: LuaReader) fails { Bad } {
+    let c: u32 = r.next()
+    if c == '[' && (r.peek() == '[' || r.peek() == '=') {
+        r.scan_long()?
+        r.word.clear()
+        return
+    }
+    while c != '\n' && c != LUA_END { c = r.next() }
+}
+
+/// Takes odd things such as `1e,`, that is not a number then.
+priv fn LuaReader.scan_number(mut r: LuaReader, first: u8) fails { Bad } {
+    r.token = .Number
+    let c: u8 = first
+    if c == '0' && r.peek() | 0x20 == 'x' {
+        r.word.push_byte(c)
+        r.word.push_byte(r.next().to_u8())
+        if hex_value(r.peek()) == 16 { fail r.bad("illegal hexadecimal number") }
+        while hex_value(r.peek()) < 16 { r.word.push_byte(r.next().to_u8()) }
+        return
+    }
+    if c == '0' && is_lua_digit(r.peek()) { c = r.next().to_u8() }
+    r.scan_digits(c.to_u32())
+    if r.peek() == '.' { r.scan_digits(r.next()) }
+    if r.peek() | 0x20 != 'e' { return }
+    r.word.push_byte(r.next().to_u8())
+    if r.peek() == '-' || r.peek() == '+' { r.word.push_byte(r.next().to_u8()) }
+    r.scan_digits(r.next())
+}
+
+priv fn LuaReader.scan_digits(mut r: LuaReader, first: u32) {
+    r.word.push_byte(if first == LUA_END { 0xff } else { first.to_u8() })
+    while is_lua_digit(r.peek()) { r.word.push_byte(r.next().to_u8()) }
+}
+
+priv fn LuaReader.scan_string(mut r: LuaReader, quote: u32) fails { Bad } {
+    r.token = .Text
+    loop {
+        let c: u32 = r.next()
+        if c == quote { return }
+        if c == '\\' {
+            c = r.next()
+            if c < LUA_END { r.push_escape(c.to_u8()) }
+        } else if c == '\n' { c = LUA_END } else if c < LUA_END { r.word.push_byte(c.to_u8()) }
+        if c == LUA_END { fail r.bad("unterminated string") }
+    }
+}
+
+priv fn LuaReader.push_escape(mut r: LuaReader, c: u8) {
+    if is_lua_digit(c) {
+        let n: u32 = (c - '0').to_u32()
+        for _ in 0..2 { if is_lua_digit(r.peek()) { n = n * 10 + r.next() - 48 } }
+        r.word.push_byte((n & 0xff).to_u8())
+        return
+    }
+    r.word.push_byte(match c {
+        'a' => '\x07', 'b' => '\x08', 'f' => '\x0c', 'n' => '\n', 'r' => '\r', 't' => '\t', 'v' => '\x0b'
+        _ => c
+    })
+}
+
+/// `[[text]]` or `[==[text]==]`, from the second sign on.
+priv fn LuaReader.scan_long(mut r: LuaReader) fails { Bad } {
+    let c: u32 = r.next()
+    let level: u64 = r.skip_equals(mut c)
+    if c != '[' { fail r.bad("invalid multiline string") }
+    c = r.next()
+    if c == '\n' { c = r.next() }
+    loop {
+        if c == LUA_END { fail r.bad("unterminated multiline string") }
+        if c != ']' {
+            r.word.push_byte(c.to_u8())
+            c = r.next()
+            continue
+        }
+        c = r.next()
+        let n: u64 = r.skip_equals(mut c)
+        if n == level && c == ']' { return }
+        r.word.push_byte(']')
+        for _ in 0..n { r.word.push_byte('=') }
+    }
+}
+
+priv fn LuaReader.skip_equals(mut r: LuaReader, mut c: u32) -> u64 {
+    let n: u64 = 0
+    while c == '=' { n += 1; c = r.next() }
+    n
+}
+
+// Statements.
+
+pub fn Eval.read_lua(mut e: Eval, move src: Vec<u8>) -> u32 fails { Bad, Unsupported } {
+    let r: LuaReader = LuaReader { src: move src }
+    r.registers = std.Vec.filled(LUA_REGISTERS.to_u64(), LuaValue {})
+    let result: LuaValue = r.new_table()
+    let globals: u32 = result.table
+    r.scan()?
+    while r.token != LuaToken.End && !r.is("return") {
+        if r.is(";") { r.scan()? } else { r.assign(mut e, globals)? }
+    }
+    if r.is("return") {
+        r.scan()?
+        if r.token != LuaToken.End && !r.is(";") { result = r.values(mut e)?[0] }
+        if r.is(";") { r.scan()? }
+        if r.token != LuaToken.End { fail r.unexpected("")? }
+    }
+    e.lua_tree(r, result)?
+}
+
+/// A word or a sign. `name`, `1` and `"` are for all names, numbers and strings.
+priv fn LuaReader.sign(r: LuaReader) -> [u8] {
+    match r.token { .End => b"", .Name => b"name", .Number => b"1", .Text => b"\"", _ => r.word.view_of() }
+}
+
+priv fn LuaReader.is(r: LuaReader, sign: str) -> bool { r.sign().eq(sign) }
+
+/// `lua` are the signs that could be here in a program, that is `Unsupported`.
+priv fn LuaReader.unexpected(r: LuaReader, lua: str) -> Bad fails { Unsupported } {
+    if is_one_of(lua, r.sign()) { fail Unsupported { what: "lua with more than data" } }
+    r.bad(if r.token == LuaToken.End { "unexpected end" } else { "unexpected ${std.text.from_utf8_lossy(r.sign())}" })
+}
+
+priv fn LuaReader.expect(mut r: LuaReader, sign: str) fails { Bad, Unsupported } {
+    if !r.is(sign) { fail r.unexpected("")? }
+    r.scan()?
+}
+
+/// `a, b = 1, 2`
+priv fn LuaReader.assign(mut r: LuaReader, mut e: Eval, globals: u32) fails { Bad, Unsupported } {
+    let names: Vec<LuaValue> = []
+    loop {
+        if r.token != LuaToken.Name { fail r.unexpected("function for while repeat if do local goto ( ::")? }
+        names.push(r.name(mut e)?)
+        if !r.is(",") { break }
+        r.scan()?
+    }
+    if !r.is("=") { fail r.unexpected("( { [ . : \"")? }
+    r.scan()?
+    let values: Vec<LuaValue> = r.values(mut e)?
+    let i: u64 = names.len()
+    while i > 0 {
+        i -= 1
+        r.set(globals, names[i], if i < values.len() { values[i] } else { LuaValue {} }, e)?
+    }
+}
+
+priv fn LuaReader.name(mut r: LuaReader, mut e: Eval) -> LuaValue fails { Bad, Unsupported } {
+    let name: LuaValue = LuaValue { kind: .Text, text: e.t.keep(r.word.view_of()) }
+    r.check_constant(mut name, e)?
+    r.scan()?
+    name
+}
+
+// Values.
+
+priv fn LuaReader.values(mut r: LuaReader, mut e: Eval) -> Vec<LuaValue> fails { Bad, Unsupported } {
+    let all: Vec<LuaValue> = []
+    loop {
+        let at: u32 = all.len().to_u32()
+        let v: LuaValue = r.value(at, mut e)?
+        r.store(at, v)?
+        all.push(v)
+        if !r.is(",") { return all }
+        r.scan()?
+    }
+}
+
+/// `at` is the first register that is not used.
+priv fn LuaReader.value(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fails { Bad, Unsupported } {
+    let v: LuaValue = r.sum(at, mut e)?
+    if v.kind == LuaKind.Number || v.kind == LuaKind.Text { r.check_constant(mut v, e)? }
+    v
+}
+
+/// Numbers can have `+ - * /`, so that `(1/0)` works.
+priv fn LuaReader.sum(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fails { Bad, Unsupported } {
+    let v: LuaValue = r.product(at, mut e)?
+    while r.is("+") || r.is("-") {
+        let minus: bool = r.is("-")
+        r.scan()?
+        let a: f64 = lua_number(v)?
+        let b: f64 = lua_number(r.product(at, mut e)?)?
+        v.number = if minus { a - b } else { a + b }
+    }
+    if is_one_of("and or .. < > <= >= == ~= % ^", r.sign()) { fail Unsupported { what: "lua with more than data" } }
+    v
+}
+
+priv fn LuaReader.product(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fails { Bad, Unsupported } {
+    let v: LuaValue = r.single(at, mut e)?
+    while r.is("*") || r.is("/") {
+        let times: bool = r.is("*")
+        r.scan()?
+        let a: f64 = lua_number(v)?
+        let b: f64 = lua_number(r.single(at, mut e)?)?
+        v.number = if times { a * b } else { a / b }
+    }
+    v
+}
+
+priv fn lua_number(v: LuaValue) -> f64 fails { Unsupported } {
+    if v.kind != LuaKind.Number { fail Unsupported { what: "lua with more than data" } }
+    v.number
+}
+
+priv fn LuaReader.single(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fails { Bad, Unsupported } {
+    if r.is("{") { return r.table(at, mut e)? }
+    if r.is("-") || r.is("(") {
+        let minus: bool = r.is("-")
+        if r.depth == LUA_DEPTH { fail Unsupported { what: "lua with this many brackets" } }
+        r.depth += 1
+        r.scan()?
+        let v: LuaValue = if minus { r.single(at, mut e)? } else { r.sum(at, mut e)? }
+        r.depth -= 1
+        if minus { v.number = -lua_number(v)?; return v }
+        r.expect(")")?
+        if is_one_of("( { [ . : \"", r.sign()) { fail Unsupported { what: "lua with more than data" } }
+        return v
+    }
+    let v: LuaValue = LuaValue {}
+    if r.token == LuaToken.Text { v = LuaValue { kind: .Text, text: e.t.keep(r.word.view_of()) } }
+    else if r.token == LuaToken.Number { v = LuaValue { kind: .Number, number: read_lua_number(r.word.view_of()) } }
+    else if r.is("true") { v.kind = .Yes }
+    else if r.is("false") { v.kind = .No }
+    else if !r.is("nil") { fail r.unexpected("name function not # ...")? }
+    r.scan()?
+    v
+}
+
+/// NaN when it is not a number. A zero in front makes it octal.
+priv fn read_lua_number(b: [u8]) -> f64 {
+    let octal: bool = b.len > 1 && b[0] == '0' && is_lua_digit(b[1])
+    let n: i64 = 0
+    for i in 0..b.len {
+        if !octal || b[i] < '0' || b[i] > '7' || n >= 1 << 60 { octal = false; break }
+        n = n * 8 + (b[i] - '0').to_i64()
+    }
+    if octal { return n.to_f64() }
+    if b.len > 2 && b[1] | 0x20 == 'x' { return (yq_int(b) ?? { return 0.0 / 0.0 }).to_f64() }
+    go_parse_float(b) ?? (0.0 / 0.0)
+}
+
+/// Sets `free` if `v` is one of the first 256 constants.
+priv fn LuaReader.check_constant(mut r: LuaReader, mut v: LuaValue, e: Eval) fails { Unsupported } {
+    for i in 0..r.constants.len() {
+        let c: LuaValue = r.constants[i]
+        if c.kind != v.kind { continue }
+        v.free = if v.kind == LuaKind.Text { e.text(c.text).eq(e.text(v.text)) } else { c.number == v.number }
+        if v.free { return }
+    }
+    r.constant_count += 1
+    if r.constant_count > LUA_CONSTANTS { fail Unsupported { what: "lua with this many values" } }
+    if r.constants.len() < 256 { v.free = true; r.constants.push(v) }
+}
+
+priv fn LuaReader.store(mut r: LuaReader, at: u32, v: LuaValue) fails { Bad } {
+    if at >= LUA_REGISTERS { fail r.bad("register overflow") }
+    r.registers[at] = v
+}
+
+// Tables.
+
+priv fn LuaReader.new_table(mut r: LuaReader) -> LuaValue {
+    r.tables.push(LuaTable {})
+    LuaValue { kind: .Table, table: r.tables.len().to_u32() - 1 }
+}
+
+priv fn LuaReader.table(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fails { Bad, Unsupported } {
+    let new: LuaValue = r.new_table()
+    r.store(at, new)?
+    r.scan()?
+    // items wait in registers until there are 50 of them
+    let first: u32 = at + 1
+    let free: u32 = first
+    let count: u64 = 0
+    while !r.is("}") {
+        if r.is("[") || r.token == LuaToken.Name {
+            let key: LuaValue = r.key(free, mut e)?
+            let next: u32 = free
+            if !key.free { r.store(next, key)?; next += 1 }
+            let v: LuaValue = r.value(next, mut e)?
+            if !v.free { r.store(next, v)? }
+            r.set(new.table, key, v, e)?
+        } else {
+            let v: LuaValue = r.value(free, mut e)?
+            r.store(free, v)?
+            free += 1
+            count += 1
+            if count > LUA_ITEMS { fail Unsupported { what: "lua with this many items" } }
+        }
+        if !is_one_of(", ; }", r.sign()) { fail r.unexpected("")? }
+        // gopher-lua takes more than one
+        while r.is(",") || r.is(";") { r.scan()? }
+        if count == 0 || (count % 50 != 0 && !r.is("}")) { continue }
+        let done: u64 = (count - 1) / 50 * 50
+        for i in done..count { r.set_item(new.table, i, r.registers[first.to_u64() + i - done])? }
+        free = first
+    }
+    r.scan()?
+    new
+}
+
+/// `a =` or `["a"] =`
+priv fn LuaReader.key(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fails { Bad, Unsupported } {
+    if r.token == LuaToken.Name {
+        let name: LuaValue = r.name(mut e)?
+        if !r.is("=") { fail Unsupported { what: "lua with more than data" } }
+        r.scan()?
+        return name
+    }
+    r.scan()?
+    let key: LuaValue = r.value(at, mut e)?
+    r.expect("]")?
+    r.expect("=")?
+    key
+}
+
+/// `i` counts from 0.
+priv fn LuaReader.set_item(mut r: LuaReader, table: u32, i: u64, v: LuaValue) fails { Unsupported } {
+    let len: u64 = r.tables[table].list.len()
+    if i > len + LUA_GAP { fail Unsupported { what: "lua with numbers this far apart" } }
+    for _ in len..i + 1 { r.tables[table].list.push(LuaValue {}) }
+    r.tables[table].list[i] = v
+}
+
+priv fn LuaReader.set(mut r: LuaReader, table: u32, key: LuaValue, v: LuaValue, e: Eval) fails { Bad, Unsupported } {
+    if key.kind == LuaKind.Nil { fail r.bad("table index is nil") }
+    let n: f64 = if key.kind == LuaKind.Number { key.number } else { 0.0 }
+    if n != n { fail r.bad("table index is NaN") }
+    if n >= 1.0 && n < 67108864.0 && n.to_i64().to_f64() == n { return r.set_item(table, n.to_u64() - 1, v)? }
+    let name: std.bytes.Bytes = std.bytes.Bytes.new()
+    name.push_u32_le(table)
+    match key.kind {
+        .Text => { name.push_byte('s'); name.push_bytes(e.text(key.text)) }
+        // -0 is 0
+        .Number => { name.push_byte('n'); name.push_u64_le((n + 0.0).to_bits()) }
+        .Table => { name.push_byte('t'); name.push_u32_le(key.table) }
+        _ => name.push_byte(if key.kind == LuaKind.Yes { '1' } else { '0' })
+    }
+    if r.places.index_of_slice_opt(name.view_of()) is .Some(i) {
+        r.tables[table].pairs[r.places.values_view()[i]].value = v
+    } else if v.kind != LuaKind.Nil {
+        r.places.insert(name.view_of().to_vec(), r.tables[table].pairs.len().to_u32())
+        r.tables[table].pairs.push(LuaPair { key: key, value: v })
+    }
+}
+
+priv fn LuaReader.has_only_items(r: LuaReader, table: u32) -> bool {
+    let list: [LuaValue] = r.tables[table].list
+    let pairs: [LuaPair] = r.tables[table].pairs
+    for i in 0..pairs.len { if pairs[i].value.kind != LuaKind.Nil { return false } }
+    for i in 1..list.len { if list[i - 1].kind == LuaKind.Nil && list[i].kind != LuaKind.Nil { return false } }
+    true
+}
+
+/// The node for `v`. A table with the keys 1, 2, 3, .. and nothing else is a list.
+priv fn Eval.lua_tree(mut e: Eval, r: LuaReader, v: LuaValue) -> u32 fails { Unsupported } {
+    match v.kind {
+        .Nil => return e.t.add(yaml.Node { tag: yaml.TAG_NULL })
+        .No => return e.t.add(yaml.Node { tag: yaml.TAG_BOOL, text: e.t.keep("false") })
+        .Yes => return e.t.add(yaml.Node { tag: yaml.TAG_BOOL, text: e.t.keep("true") })
+        .Text => return e.t.add(yaml.Node { tag: yaml.TAG_STR, text: v.text })
+        .Number => return e.lua_number_node(v.number)?
+        .Table => {}
+    }
+    let list: [LuaValue] = r.tables[v.table].list
+    let pairs: [LuaPair] = r.tables[v.table].pairs
+    let is_list: bool = r.has_only_items(v.table)
+    let id: u32 = e.t.add(if is_list { yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ } }
+        else { yaml.Node { kind: .Map, tag: yaml.TAG_MAP } })
+    let w: Tail = Tail { parent: id }
+    for i in 0..list.len {
+        if list[i].kind == LuaKind.Nil { continue }
+        let item: u32 = e.lua_tree(r, list[i])?
+        if is_list { e.link_item(mut w, item) } else { e.link_pair(mut w, e.lua_number_node(i.to_f64() + 1.0)?, item) }
+    }
+    for i in 0..pairs.len {
+        if pairs[i].value.kind == LuaKind.Nil { continue }
+        let key: u32 = e.lua_tree(r, pairs[i].key)?
+        let value: u32 = e.lua_tree(r, pairs[i].value)?
+        e.link_pair(mut w, key, value)
+    }
+    id
+}
+
+priv fn Eval.lua_number_node(mut e: Eval, n: f64) -> u32 fails { Unsupported } {
+    // Go makes different integers of 2^63 on different machines
+    if n == 9223372036854775808.0 { fail Unsupported { what: "the number 2^63 in lua" } }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let is_int: bool = n >= -9223372036854775808.0 && n < 9223372036854775808.0 && n.to_i64().to_f64() == n
+    if is_int { out.push_i64(n.to_i64()) }
+    else if n != n { out.push_str(".nan") }
+    else if n - n != 0.0 { out.push_str(if n > 0.0 { ".inf" } else { "-.inf" }) }
+    else { go_push_float(mut out, n) }
+    e.t.add(yaml.Node { tag: if is_int { yaml.TAG_INT } else { yaml.TAG_FLOAT }, text: e.t.keep(out.view_of()) })
+}

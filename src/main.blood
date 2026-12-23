@@ -82,6 +82,8 @@ priv fn front_end(b: [u8]) -> u64 {
 /// Runs the expression for every document of one file, `eval-all` only reads them.
 priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
     needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported, std.sys.IoError } {
+    // yq reads one lua file and nothing after it
+    if o.input == Format.Lua && index > 0 { return }
     if o.front != "" && index == 0 {
         if std.bytes.starts_with(data.view_of(), b"\xef\xbb\xbf") { data = data.view_range(3, data.len()).to_vec() }
         let end: u64 = front_end(data.view_of())

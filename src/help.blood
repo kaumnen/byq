@@ -4,7 +4,7 @@ namespace byq
 /// Scripts look for yq's name and version in this line.
 pub const VERSION: str = "byq 0.0.0, works like yq (https://github.com/mikefarah/yq/) version v4.55.1\n"
 
-pub const HELP: str = "byq reads, changes and converts yaml, kyaml, json, xml, toml, ini, properties, csv and tsv. It takes the expressions and flags of yq v4:
+pub const HELP: str = "byq reads, changes and converts yaml, json, xml, toml, ini, lua, properties, csv and tsv. It takes the expressions and flags of yq v4:
 https://mikefarah.gitbook.io/yq/
 
 Usage:
@@ -21,8 +21,8 @@ Examples:
 Flags:
   -i, --inplace                       write the result back to the first file
   -n, --null-input                    don't read any input
-  -p, --input-format FORMAT           yaml, json, xml, toml, ini, props, csv, tsv, base64, base64url or uri,
-                                      by default what the name of the first file says
+  -p, --input-format FORMAT           yaml, kyaml, json, xml, toml, ini, lua, props, csv, tsv, base64, base64url
+                                      or uri, by default what the name of the first file says
   -o, --output-format FORMAT          the same ones or shell, by default like the input
   -C, --colors                        always print with colors, by default only a terminal gets them
   -M, --no-colors                     never print with colors
@@ -63,6 +63,10 @@ Flags:
       --shell-key-separator TEXT      what is between the keys in names of shell variables (_)
       --security-force-never-escape-shell-output
                                       with -r: no quotes in shell output, not even where it is unsafe without them
+      --lua-prefix TEXT               what to write before a document in lua (\"return \")
+      --lua-suffix TEXT               and after it (\";\\n\")
+      --lua-unquoted                  a = 1, not [\"a\"] = 1
+      --lua-globals                   a global variable for each key
   -h, --help
   -V, --version
 

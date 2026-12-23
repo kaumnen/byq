@@ -127,3 +127,37 @@ test "kyaml" {
         assert converted_with(o, "a: {b: 2}\n") == "{\na: {\nb: 2,\n},\n}\n"
     }
 }
+
+test "lua output" {
+    provide { Sealed } {
+        let o: Opts = Opts { output: .Lua, unwrap: false }
+        assert converted_with(o, "a: [1, 0o17, .inf] # x\nend: |\n  b\nc: 'd\"'\n")
+            == "return {\n\t[\"a\"] = {\n\t\t1,\n\t\t15,\n\t\t(1/0),\n\t}; -- x\n\t[\"end\"] = [[\nb\n]];\n\t[\"c\"] = 'd\\\"';\n};\n"
+        o.lua_unquoted = true
+        o.lua_prefix = "x =\\n"
+        o.lua_suffix = ""
+        assert converted_with(o, "{a: ~, end: {}}\n") == "x =\n{\n\ta = nil;\n\t[\"end\"] = {};\n}"
+        o.lua_globals = true
+        assert converted_with(o, "a: True\nb c: \"\\e\"\n") == "a = true;\n_ENV[\"b c\"] = \"\\027\";\n"
+    }
+}
+
+test "lua input" {
+    provide { Sealed } {
+        let o: Opts = Opts { input: .Lua }
+        assert converted_with(o, "-- x\nreturn { a = {1, 0x1F, 017, 1.5e3, (1/0)}; [\"b\"] = '\\65\\n', [2] = [==[\n]]]==], c = nil, {} }\n")
+            == "1: []\n2: ']]'\na:\n  - 1\n  - 31\n  - 17\n  - 1500\n  - .inf\nb: |\n  A\n"
+        assert converted_with(o, "a = 1; b, c = true\na = {nil, 2}") == "a:\n  2: 2\nb: true\n"
+        assert converted_with(o, "") == "[]\n"
+    }
+}
+
+/// gopher-lua stores the last 50 items again after a key, and `x` is in the register of the first one by then.
+test "lua with 50 items and a key" {
+    provide { Sealed } {
+        let o: Opts = Opts { input: .Lua }
+        let items: str = "1"
+        for _ in 1..50 { items = "$items, 1" }
+        assert converted_with(o, "return {$items, x = true}").starts_with("1: true\n2: 1\n")
+    }
+}
