@@ -63,13 +63,13 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 
 ## Compared
 
-| | memory | size | keeps comments | edits in place | formats besides yaml and json |
+| | memory | size | keeps<br>comments | edits<br>in place | formats besides yaml and json |
 |---|---:|---:|:-:|:-:|---|
-| **uq** | **52 MB** | **1.8 MB** | ✓ | ✓ | toml, xml, csv, tsv, ini, lua, properties, writes hcl |
-| [jaq](https://github.com/01mf02/jaq) 3.2.0 | 148 MB | 3.9 MB | | ✓ | toml, xml, csv, tsv, cbor |
-| [gojq](https://github.com/itchyny/gojq) 0.12.21 | 897 MB | 5.8 MB | | | |
-| [dasel](https://github.com/TomWright/dasel) 3.12.1 | 1.1 GB | 12 MB | | | toml, xml, csv, ini, hcl |
-| [yq](https://github.com/mikefarah/yq) 4.55.1 | 1.0 GB | 15 MB | ✓ | ✓ | toml, xml, csv, tsv, ini, lua, properties, hcl |
+| **uq** | **52&nbsp;MB** | **1.8&nbsp;MB** | ✓ | ✓ | toml, xml, csv, tsv, ini, lua, properties, writes hcl |
+| [jaq](https://github.com/01mf02/jaq)&nbsp;3.2.0 | 148&nbsp;MB | 3.9&nbsp;MB | | ✓ | toml, xml, csv, tsv, cbor |
+| [gojq](https://github.com/itchyny/gojq)&nbsp;0.12.21 | 897&nbsp;MB | 5.8&nbsp;MB | | | none |
+| [dasel](https://github.com/TomWright/dasel)&nbsp;3.12.1 | 1.1&nbsp;GB | 12&nbsp;MB | | | toml, xml, csv, ini, hcl |
+| [yq](https://github.com/mikefarah/yq)&nbsp;4.55.1 | 1.0&nbsp;GB | 15&nbsp;MB | ✓ | ✓ | toml, xml, csv, tsv, ini, lua, properties, hcl |
 
 The file here and in the chart is [GitHub's OpenAPI description](https://github.com/github/rest-api-description), 11 MB of yaml. Memory is what changing one value in it takes. `python3 tests/bench.py ./uq` measures it all on your machine.
 
