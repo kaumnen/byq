@@ -1,0 +1,71 @@
+/// Replaces a file for `-i`: all of the new text goes to a file next to it, which then takes its name.
+namespace byq
+
+pub extern service Owner {
+    fn fchown(fd: i32, uid: u32, gid: u32) -> i32 fails { std.os.Errno } = "fchown";
+}
+
+pub fn save(path: str, data: [u8]) needs { World, Owner, std.os.Libc } fails { Bad } {
+    try { replace(path, data)? } catch {
+        std.sys.IoError { kind, .. } => fail Bad { msg: "write $path: ${kind.message()}" }
+        std.os.Errno { code } => fail Bad { msg: "write $path: ${std.os.Errno { code }.message()}" }
+        _ => ?
+    }
+}
+
+priv fn replace(path: str, data: [u8]) needs { World, Owner, std.os.Libc } fails { Bad, std.sys.IoError, std.os.Errno } {
+    let is_link: bool = std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Symlink
+    let like: std.sys.CStat = stat(path)?
+    if !is_link && std.sys.stat_mode(like) & 0o222 == 0 {
+        fail Bad { msg: "cannot write in place to read-only file \"$path\"" }
+    }
+    let id: u64 = random_below(1 << 62)?
+    let temp: str = "${folder(path)}.yq-inplace-$id"
+    let fd: std.os.Fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temp), std.sys.OpenHow.CreateNew, 0o600)?
+    try { fill(fd, data, like)? } catch {
+        std.sys.IoError { kind, path: at, .. } => {
+            std.sys.Fs.close_quiet(move fd)
+            drop_temp(temp)
+            fail std.sys.io(kind, at)
+        }
+    }
+    try { std.sys.Fs.close(move fd)?; rename(temp, path, data, is_link)? } catch {
+        std.sys.IoError { kind, path: at, .. } => { drop_temp(temp); fail std.sys.io(kind, at) }
+    }
+}
+
+priv fn stat(path: str) -> std.sys.CStat needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    fd.fstat()?
+}
+
+priv fn fill(fd: std.os.Fd, data: [u8], like: std.sys.CStat) needs { std.sys.Fs, Owner } fails { std.sys.IoError } {
+    std.sys.set_file_mode(fd, std.sys.stat_mode(like).to_u32() & 0o7777)?
+    if std.os.target() is .Linux {
+        // only root may give files away, yq doesn't mind either
+        let _: i32 = Owner.fchown(fd.borrow().raw_fd(), std.sys.stat_uid(like), std.sys.stat_gid(like)) ?? 0
+    }
+    std.sys.Fs.write_all(fd, data)?
+}
+
+/// A file that is mounted into a container can't be replaced, only written to.
+priv fn rename(temp: str, path: str, data: [u8], is_link: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { std.sys.Fs.rename(temp, path)? } catch {
+        std.sys.IoError { kind, path: at, .. } => {
+            if is_link { fail std.sys.io(kind, at) }
+            std.sys.Fs.write(path, data.to_vec())?
+            drop_temp(temp)
+        }
+    }
+}
+
+priv fn drop_temp(temp: str) needs { std.sys.Fs } { try { std.sys.Fs.remove(temp)? } catch { std.sys.IoError { .. } => {} } }
+
+/// with the slash at its end
+priv fn folder(path: str) -> str {
+    let b: [u8] = path
+    let i: u64 = b.len
+    while i > 0 && b[i - 1] != '/' { i -= 1 }
+    part(b, 0, i)
+}

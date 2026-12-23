@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Compare what byq and the real yq leave on disk with -i: in_place.py BINARY"""
+import os, stat, subprocess, sys, tempfile
+import fetch
+from run import UNSUPPORTED
+
+DOC = "# about\na: 1 # one\nb: [x, y]\n"
+
+
+def put(name, text=DOC, mode=0o644):
+    with open(name, "w") as f:
+        f.write(text)
+    os.chmod(name, mode)
+
+
+def one(mode=0o644, text=DOC):
+    return lambda: put("a.yml", text, mode)
+
+
+def linked():
+    put("real.yml")
+    os.symlink("real.yml", "a.yml")
+
+
+def read_only_behind_link():
+    put("real.yml", mode=0o444)
+    os.symlink("real.yml", "a.yml")
+
+
+def hard_linked():
+    put("a.yml")
+    os.link("a.yml", "other.yml")
+
+
+def two():
+    put("a.yml")
+    put("b.yml", "c: 3\n", 0o600)
+
+
+def in_folder():
+    os.mkdir("dir")
+    put("dir/a.yml")
+
+
+def locked_folder():
+    in_folder()
+    os.chmod("dir", 0o555)
+
+
+def owned():
+    put("a.yml", mode=0o664)
+    os.chown("a.yml", 1234, 2345)
+
+
+CASES = [
+    (one(), "-i .a=2 a.yml"),
+    (one(), "ea -i .a=2 a.yml"),
+    (one(), "--inplace .a=2 a.yml"),
+    (one(), "-i=false .a=2 a.yml"),
+    (one(), "-ij .a=2 a.yml"),
+    (one(), "-i . a.yml"),
+    (one(), "-i del(.) a.yml"),
+    (one(), "-i empty a.yml"),
+    (one(text=""), "-i .a=2 a.yml"),
+    (one(text="a: 1\n---\na: 2\n"), "-i .[]=3 a.yml"),
+    (one(text="a: 1\n---\na: [\n"), "-i .a=2 a.yml"),
+    (one(0o600), "-i .a=2 a.yml"),
+    (one(0o777), "-i .a=2 a.yml"),
+    (one(0o666), "-i .a=2 a.yml"),
+    (one(0o4755), "-i .a=2 a.yml"),
+    (one(0o444), "-i .a=2 a.yml"),
+    (one(0o464), "-i .a=2 a.yml"),
+    (one(), "-i .a.b.c a.yml"),
+    (one(), "-i .b.c a.yml"),
+    (one(), "-i .a[ a.yml"),
+    (one(), "-i -e .c a.yml"),
+    (one(), "-i -e .a a.yml"),
+    (one(), "-i .a=2 no.yml"),
+    (one(), "-i .a=2"),
+    (one(), "-i .a=2 -"),
+    (one(), "-n -i .a=2"),
+    (one(), "-n -i .a=2 a.yml"),
+    (linked, "-i .a=2 a.yml"),
+    (read_only_behind_link, "-i .a=2 a.yml"),
+    (hard_linked, "-i .a=2 a.yml"),
+    (two, "-i .a=2 a.yml b.yml"),
+    (two, "ea -i select(fi==0)*select(fi==1) a.yml b.yml"),
+    (two, "-i .a=2 a.yml no.yml"),
+    (in_folder, "-i .a=2 dir/a.yml"),
+    (in_folder, "-i .a=2 ./dir/../dir/a.yml"),
+    (in_folder, "-i .a=2 dir"),
+    (locked_folder, "-i .a=2 dir/a.yml"),
+]
+if os.geteuid() == 0:
+    CASES += [(owned, "-i .a=2 a.yml")]
+
+
+def look(top):
+    found = []
+    for folder, dirs, files in os.walk(top):
+        for name in dirs + files:
+            path = os.path.join(folder, name)
+            s = os.lstat(path)
+            text = os.readlink(path) if stat.S_ISLNK(s.st_mode) else open(path).read() if name in files else ""
+            links = s.st_nlink if name in files else 0
+            found.append((os.path.relpath(path, top), stat.filemode(s.st_mode), s.st_uid, s.st_gid, links, text))
+    return sorted(found)
+
+
+def result(binary, prepare, args):
+    with tempfile.TemporaryDirectory() as cwd:
+        os.chdir(cwd)
+        prepare()
+        r = subprocess.run([binary, *args.split()], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+        files = look(cwd)
+        os.chdir("/")
+        for folder, dirs, _ in os.walk(cwd):
+            for d in dirs:
+                os.chmod(os.path.join(folder, d), 0o755)
+        return r.returncode, r.stdout, files
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    ours, yq = os.path.abspath(sys.argv[1]), os.path.abspath(fetch.yq())
+    count = {"same": 0, "unsupported": 0, "wrong": 0}
+    for prepare, args in CASES:
+        want, got = result(yq, prepare, args), result(ours, prepare, args)
+        what = "same" if want == got else "unsupported" if got[0] == UNSUPPORTED else "wrong"
+        count[what] += 1
+        if what == "wrong":
+            print(f"{args}\n  yq   {want}\n  byq  {got}")
+    print(", ".join(f"{n} {what}" for what, n in count.items()))
+    sys.exit(count["wrong"] > 0)
+
+
+if __name__ == "__main__":
+    main()

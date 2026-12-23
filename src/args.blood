@@ -8,6 +8,8 @@ pub struct Opts {
     pub no_doc: bool = false
     pub nul: bool = false
     pub exit_status: bool = false
+    /// write to the first file, not to stdout
+    pub in_place: bool = false
     pub unwrap: bool = true
     pub output: Format = .Yaml
     pub input: Format = .Yaml
@@ -115,6 +117,7 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "null-input" => { r.o.null_input = parse_bool(name, v)? }
         "no-doc" => { r.o.no_doc = parse_bool(name, v)? }
         "nul-output" => { r.o.nul = parse_bool(name, v)? }
+        "inplace" => { r.o.in_place = parse_bool(name, v)? }
         "exit-status" => { r.o.exit_status = parse_bool(name, v)? }
         "unwrapScalar" => { r.unwrap = .Some(parse_bool(name, v)?) }
         "yaml-compact-seq-indent" => { r.o.look.compact = parse_bool(name, v)? }
@@ -159,7 +162,7 @@ priv fn set_long(mut r: Raw, args: Vec<str>, arg: str, mut next: u64) fails { Ba
 }
 
 priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
-    try { std.sys.Fs.stat(path)?.kind != std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind != std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
 }
 
 /// yq reads a pipe or a file on stdin without being told to, but not a terminal or `/dev/null`.
@@ -207,6 +210,9 @@ priv fn split_words(mut r: Raw) needs { std.sys.Fs } fails { Bad, Unsupported } 
         at += 1
     }
     while at < r.words.len() { r.o.files.push(r.words[at].clone()); at += 1 }
+    if r.o.in_place && (r.o.files.len() == 0 || r.o.files[0] == "-") {
+        fail Bad { msg: "write in place flag only applicable when giving an expression and at least one file" }
+    }
     if r.o.null_input && r.o.files.len() > 0 { fail Bad { msg: "cannot pass files in when using null-input flag" } }
     if !r.o.null_input && r.o.files.len() == 0 { fail Unsupported { what: "printing its help" } }
 }

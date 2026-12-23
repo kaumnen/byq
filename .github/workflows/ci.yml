@@ -41,6 +41,10 @@ jobs:
           cat result.txt
           tail -2 result.txt >> "$GITHUB_STEP_SUMMARY"
           exit ${failed:-0}
+      - name: compare what -i does to files
+        run: |
+          python3 tests/in_place.py ./byq
+          sudo python3 tests/in_place.py ./byq
       - name: compare on mutated yaml
         run: python3 tests/fuzz.py ./byq 60 "$GITHUB_RUN_NUMBER"
       - name: compare on random expressions

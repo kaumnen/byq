@@ -81,7 +81,7 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
         w.docs += 1
         if o.together { w.roots.push(id) } else {
             results(mut w, [id], o)?
-            if w.p.out.len() >= ENOUGH { flush(mut w.p)? }
+            if w.p.out.len() >= ENOUGH && !o.in_place { flush(mut w.p)? }
         }
         if empty { break }
     }
@@ -109,7 +109,7 @@ priv fn all(mut w: Work, o: Opts) needs { World, std.sys.Stdio } fails { Bad, Un
     }
 }
 
-priv fn start() needs { World, std.sys.Stdio } fails { Bad, Unsupported, std.sys.IoError } {
+priv fn start() needs { World, std.sys.Stdio, Owner, std.os.Libc } fails { Bad, Unsupported, std.sys.IoError } {
     let o: Opts = parse_args(std.os.args())?
     let w: Work = Work { e: Eval.new(), p: Printer.new() }
     w.e.merge_to_spec = o.merge_to_spec
@@ -117,15 +117,16 @@ priv fn start() needs { World, std.sys.Stdio } fails { Bad, Unsupported, std.sys
     w.exp = w.e.parse(expr)?
     try { all(mut w, o)? } catch {
         // what came before the error is printed
-        Bad { msg } => { flush(mut w.p)?; fail Bad { msg: msg } }
+        Bad { msg } => { if !o.in_place { flush(mut w.p)? }; fail Bad { msg: msg } }
         _ => ?
     }
-    flush(mut w.p)?
+    if !o.in_place { flush(mut w.p)? }
     if o.exit_status && !w.p.matched { fail Bad { msg: "no matches found" } }
+    if o.in_place { save(o.files[0], w.p.out.view_of())? }
 }
 
-pub fn main() -> u8 needs { World, std.sys.Stdio } {
-    try { start()?; 0 } catch {
+pub fn main() -> u8 needs { World, std.sys.Stdio, std.os.Libc } {
+    try { provide { Owner } { start()? }; 0 } catch {
         Bad { msg } => { std.sys.Stdio.eprintln("Error: $msg"); 1 }
         Unsupported { what } => { std.sys.Stdio.eprintln("Error: byq does not support $what yet"); UNSUPPORTED }
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Error: could not write output"); 1 }
