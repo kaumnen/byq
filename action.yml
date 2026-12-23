@@ -1,4 +1,4 @@
-name: uq
+name: Setup uq
 description: Extremely fast processor for YAML, JSON, XML, TOML and more
 branding:
   icon: zap
