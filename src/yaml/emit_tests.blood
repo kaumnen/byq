@@ -61,6 +61,8 @@ test "bytes that are not text become base64" {
     let id: u32 = t.add(Node {})
     t.nodes[id].text = t.keep([0xff, 0x00])
     assert print_tree(t, id, Look {})? == "!!binary /wA=\n"
+    t.nodes[id].text = t.keep([0xff, 0x0a])
+    assert print_tree(t, id, Look {})? == "!!binary /wo=\n"
 }
 
 test "comments, indentation and nesting" {

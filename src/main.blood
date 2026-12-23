@@ -44,15 +44,19 @@ priv struct Work {
 priv fn results(mut w: Work, roots: Vec<u32>, o: Opts) needs { World, Posix } fails { Bad, Unsupported } {
     let c: Ctx = w.e.list(Ctx {}, roots)
     let r: Ctx = run(mut w.e, c, w.exp)?
-    if o.output == Format.Json {
-        // json has no aliases
+    if o.output != Format.Yaml {
+        // the others have no aliases
         for i in 0..r.len { let id: u32 = w.e.pool[r.at + i]; if w.e.has_alias(id) { w.e.explode(id)? } }
     }
     for i in 0..r.len {
         let id: u32 = w.e.pool[r.at + i]
         if o.split == "" { w.p.node(mut w.e, id, o)?; continue }
         let name: str = split_name(mut w.e, id, w.split, w.written, o.output)?
-        w.p.node(mut w.e, id, o)?
+        try { w.p.node(mut w.e, id, o)? } catch {
+            // yq has made the file by then
+            Bad { msg } => { put_split(name, "", o.write_anywhere)?; fail Bad { msg: msg } }
+            _ => ?
+        }
         put_split(name, w.p.out.view_of(), o.write_anywhere)?
         w.p.out.clear()
         w.written += 1
@@ -89,29 +93,34 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
     let end: u64 = w.e.src.len()
     if end >= 1 << 31 { fail Unsupported { what: "input over 2 GB" } }
     let b: [u8] = w.e.src.view_range(from, end)
-    let is_json: bool = o.input == Format.Json
-    if !is_json && (std.bytes.starts_with(b, b"\xff\xfe") || std.bytes.starts_with(b, b"\xfe\xff")) {
+    let all: yaml.Text = yaml.Text { at: from.to_u32(), len: (end - from).to_u32() }
+    let is_yaml: bool = o.input == Format.Yaml
+    if is_yaml && (std.bytes.starts_with(b, b"\xff\xfe") || std.bytes.starts_with(b, b"\xfe\xff")) {
         fail Unsupported { what: "UTF-16 input" }
     }
     // eval-all only does this for the first file
     let later: bool = o.together && index > 0
-    let lead: Lead = if later || is_json || !o.header { Lead { text: std.bytes.Bytes.new() } } else { read_lead(b) }
+    let bare: bool = later || !is_yaml || !o.header
+    let lead: Lead = if bare { Lead { text: std.bytes.Bytes.new() } } else { read_lead(b) }
     let parser: yaml.Parser = if later || !o.header { yaml.Parser.whole(from) } else { yaml.Parser.new(lead.from, lead.line) }
     let reader: json.Reader = json.Reader.new(from)
     let at: yaml.Origin = yaml.Origin {
         file: index.to_u32()
         from: (from + lead.from).to_u32()
-        // nodes from json have no line in yq
-        line: if is_json { 0 } else { lead.line.to_u32() }
+        line: lead.line.to_u32()
         together: o.together
     }
     loop {
         if !o.together { w.e.clear(parser.has_anchors()) }
-        let root: Option<u32> = if is_json { reader.next(w.e.src.view_of(), mut w.e.t)? }
-            else { parser.next(w.e.src.view_of(), mut w.e.t)? }
+        let root: Option<u32> = match o.input {
+            .Yaml => parser.next(w.e.src.view_of(), mut w.e.t)?
+            .Json => reader.next(w.e.src.view_of(), mut w.e.t)?
+            // the others have one document
+            _ => if at.doc > 0 { .None } else { w.e.read(o.input, all, true)? }
+        }
         // only comments: yq prints them with an empty node
         let empty: bool = root is .None
-        if empty && at.doc == 0 && !o.header && !is_json { lead.text.push_bytes(w.e.src.view_range(from, end)) }
+        if empty && at.doc == 0 && !o.header && is_yaml { lead.text.push_bytes(w.e.src.view_range(from, end)) }
         if empty && (at.doc > 0 || lead.text.len() == 0) { break }
         let id: u32 = root ?? w.e.t.add(yaml.Node { tag: yaml.TAG_NULL })
         at.lead = if lead.text.len() > 0 { w.e.t.keep(lead.text.view_of()) } else { yaml.Text {} }

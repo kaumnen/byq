@@ -4,7 +4,7 @@ namespace byq
 /// Scripts look for yq's name and version in this line.
 pub const VERSION: str = "byq 0.0.0, works like yq (https://github.com/mikefarah/yq/) version v4.55.1\n"
 
-pub const HELP: str = "byq reads, changes and converts yaml and json. It takes the expressions and flags of yq v4:
+pub const HELP: str = "byq reads, changes and converts yaml, json, properties, csv and tsv. It takes the expressions and flags of yq v4:
 https://mikefarah.gitbook.io/yq/
 
 Usage:
@@ -21,8 +21,9 @@ Examples:
 Flags:
   -i, --inplace                       write the result back to the first file
   -n, --null-input                    don't read any input
-  -p, --input-format FORMAT           yaml or json, by default what the name of the first file says
-  -o, --output-format FORMAT          yaml or json, by default like the input
+  -p, --input-format FORMAT           yaml, json, props, csv, tsv, base64, base64url or uri,
+                                      by default what the name of the first file says
+  -o, --output-format FORMAT          the same ones, by default like the input
   -I, --indent N                      spaces for each level (2)
   -P, --prettyPrint                   print in the usual block style
   -r, --unwrapScalar[=false]          print single values without quotes and comments

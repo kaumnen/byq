@@ -13,14 +13,11 @@ priv fn run_text(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad
 }
 
 /// yq's `encodeToYamlString`: what would be printed, without line breaks at the end
-pub fn Eval.as_yaml(mut e: Eval, id: u32) -> std.bytes.Bytes fails { Bad, Unsupported } {
-    let p: Printer = Printer { out: std.bytes.Bytes.new() }
-    let o: Opts = Opts { look: e.opts.look, no_doc: e.opts.no_doc, unwrap: e.opts.unwrap }
-    p.node(mut e, id, o)?
-    let n: u64 = p.out.len()
-    while n > 0 && p.out.byte(n - 1) == '\n' { n -= 1 }
-    p.out.truncate(n)
-    p.out
+pub fn Eval.as_yaml(mut e: Eval, id: u32) -> std.bytes.Bytes fails { Bad } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    e.write_yaml(id, e.opts.how(), mut out)?
+    while out.len() > 0 && out.byte(out.len() - 1) == '\n' { out.truncate(out.len() - 1) }
+    out
 }
 
 /// `"a \(.b) c"`

@@ -20,7 +20,7 @@ priv fn op_env(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, 
         return e.one(c, id)
     }
     if value.len() == 0 { fail Bad { msg: "value for env variable '$name' not provided in env()" } }
-    let id: u32 = e.read_yaml(value.view_of())?
+    let .Some(id) = e.read_yaml(value.view_of(), false)? else { fail Bad { msg: "EOF" } }
     e.one(c, id)
 }
 
@@ -73,9 +73,17 @@ priv fn read_path(path: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { Bad } {
 }
 
 /// The document in `data`, or a list when there are more. yq's `loadWithDecoder`
-priv fn Eval.load(mut e: Eval, data: [u8], format: Format, path: yaml.Text) -> u32 fails { Bad, Unsupported } {
+priv fn Eval.load(mut e: Eval, data: [u8], format: Format, path: yaml.Text) -> u32
+    needs { std.sys.Env } fails { Bad, Unsupported } {
+    if format != Format.Yaml {
+        let text: yaml.Text = e.t.keep(data)
+        // only the first document is ever there
+        let .Some(id) = e.read(format, text, true)? else { return e.t.add(yaml.Node { tag: yaml.TAG_NULL }) }
+        e.set_origin(id, yaml.Origin { name: path, together: true })
+        return id
+    }
     let t: yaml.Tree = yaml.Tree.new()
-    let docs: Vec<u32> = read_documents(data, format, mut t)?
+    let docs: Vec<u32> = read_documents(data, mut t)?
     // nothing in there but comments
     let bare: bool = docs.len() == 0 && data.len > 0
     if docs.len() == 0 { docs.push(t.add(yaml.Node { tag: yaml.TAG_NULL })) }
@@ -93,9 +101,8 @@ priv fn Eval.load(mut e: Eval, data: [u8], format: Format, path: yaml.Text) -> u
     list
 }
 
-/// The roots of all documents. Other formats go here.
-priv fn read_documents(data: [u8], format: Format, mut t: yaml.Tree) -> Vec<u32> fails { Bad, Unsupported } {
-    if format != Format.Yaml { fail Unsupported { what: "loading this format" } }
+/// The roots of all documents.
+priv fn read_documents(data: [u8], mut t: yaml.Tree) -> Vec<u32> fails { Bad, Unsupported } {
     check_utf16(data)?
     let p: yaml.Parser = yaml.Parser.whole(0)
     let out: Vec<u32> = []

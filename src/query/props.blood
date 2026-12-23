@@ -1,0 +1,356 @@
+/// Properties files. Ported from yq and github.com/magiconair/properties.
+namespace byq
+
+@derive(Copy)
+priv struct Prop {
+    priv key: yaml.Text
+    priv value: yaml.Text = yaml.Text {}
+    /// comments before it, without `#`
+    priv note: yaml.Text = yaml.Text {}
+    priv has_note: bool = false
+}
+
+/// Keys and values in the order they came.
+priv struct Props {
+    priv list: Vec<Prop> = []
+    priv places: Map<Vec<u8>, u32> = Map.new()
+}
+
+/// The place of `key` in the list, it gets added when it is new.
+priv fn Props.at(mut p: Props, key: [u8], mut t: yaml.Tree) -> u64 {
+    if p.places.index_of_slice_opt(key) is .Some(i) { return p.places.values_view()[i].to_u64() }
+    let i: u64 = p.list.len()
+    p.places.insert(key.to_vec(), i.to_u32())
+    p.list.push(Prop { key: t.keep(key) })
+    i
+}
+
+// Values that refer to others: `${key}`. yq fails when they can't be resolved, and then prints them as they are.
+
+priv const MAX_REFS: u64 = 64
+priv const MAX_REF_WORK: i64 = 64 << 20
+priv const REF_COST: i64 = 64
+
+/// `s` with all references replaced, `keys` are those on the way here.
+priv fn Eval.expand(e: Eval, p: Props, move s: Vec<u8>, mut keys: Vec<Vec<u8>>, mut work: i64) -> Vec<u8>
+    needs { std.sys.Env } fails { Bad } {
+    if keys.len() > MAX_REFS { fail Bad { msg: "expansion too deep" } }
+    let text: Vec<u8> = move s
+    loop {
+        let start: u64 = std.bytes.find(text, 0, text.len(), "$${")
+        if start == text.len() { return text }
+        let end: u64 = std.bytes.find_byte(text, start + 2, text.len(), '}')
+        if end == text.len() { fail Bad { msg: "malformed expression" } }
+        let key: Vec<u8> = text.view_range(start + 2, end).to_vec()
+        for i in 0..keys.len() { if keys[i] == key { fail Bad { msg: "circular reference" } } }
+        let value: Vec<u8> = if p.places.index_of_slice_opt(key) is .Some(i) {
+            e.text(p.list[p.places.values_view()[i].to_u64()].value).to_vec()
+        } else { std.slice.to_vec(std.sys.Env.var(std.text.from_utf8_lossy(key)) ?? "") }
+        keys.push(move key)
+        let new: Vec<u8> = e.expand(p, move value, mut keys, mut work)?
+        keys.truncate(keys.len() - 1)
+        work -= (text.len() - (end + 1 - start) + new.len()).to_i64() + REF_COST
+        if work < 0 { fail Bad { msg: "expansion too large" } }
+        let next: Vec<u8> = text.view_range(0, start).to_vec()
+        next.append_copy(new)
+        next.push_bytes(text.view_range(end + 1, text.len()))
+        text = move next
+    }
+}
+
+/// Fails when a reference in a value goes wrong.
+priv fn Eval.check_refs(e: Eval, p: Props, x: Prop, mut work: i64) needs { std.sys.Env } fails { Bad } {
+    if !contains(e.text(x.value), "$${") { return }
+    let keys: Vec<Vec<u8>> = [e.text(x.key).to_vec()]
+    let _: Vec<u8> = e.expand(p, e.text(x.value).to_vec(), mut keys, mut work)?
+}
+
+// Writing.
+
+/// `quote` puts quotes around values with spaces.
+pub fn Eval.write_props(mut e: Eval, id: u32, quote: bool, mut out: std.bytes.Bytes)
+    needs { std.sys.Env } fails { Bad, Unsupported } {
+    e.keys_to_text(id)?
+    let p: Props = Props {}
+    let path: std.bytes.Bytes = std.bytes.Bytes.new()
+    e.collect_props(mut p, id, 0, quote, mut path)?
+    let from: u64 = out.len()
+    for i in 0..p.list.len() {
+        let x: Prop = p.list[i]
+        if x.key.len == 0 { continue }
+        if x.note.len > 0 {
+            if out.len() > from { out.push_byte('\n') }
+            out.push_byte('#')
+            let b: [u8] = e.text(x.note)
+            for k in 0..b.len {
+                out.push_byte(b[k])
+                if b[k] == '\n' { out.push_str("# ") }
+            }
+            out.push_byte('\n')
+        }
+        put_prop(e.text(x.key), " :=#!", mut out)
+        out.push_str(" = ")
+        put_prop(e.text(x.value), "", mut out)
+        out.push_byte('\n')
+    }
+}
+
+/// yq's `mapKeysToStrings`, this stays in the document.
+priv fn Eval.keys_to_text(mut e: Eval, id: u32) fails { Unsupported } {
+    let is_key: bool = e.kind(id) is .Map
+    let k: u32 = e.first(id)
+    while k != 0 {
+        if is_key && e.tag(k) != yaml.TAG_STR { e.touch(k)?; e.t.nodes[k].tag = yaml.TAG_STR }
+        e.keys_to_text(k)?
+        k = e.next(k)
+        if e.kind(id) is .Map { is_key = !is_key }
+    }
+}
+
+/// Adds the scalars in `id`, `key` is 0 or the key it has.
+priv fn Eval.collect_props(mut e: Eval, mut p: Props, id: u32, key: u32, quote: bool, mut path: std.bytes.Bytes)
+    needs { std.sys.Env } fails { Bad, Unsupported } {
+    let kind: yaml.Kind = e.kind(id)
+    if kind is .Alias { fail Unsupported { what: "an alias that points nowhere" } }
+    if kind is .Scalar { return e.set_prop(mut p, id, key, quote, path)? }
+    if p.places.index_of_slice_opt(path.view_of()) is .Some(i) {
+        let at: u64 = p.places.values_view()[i].to_u64()
+        p.list[at].note = e.prop_note(id, key)
+    }
+    let len: u64 = path.len()
+    let k: u32 = e.first(id)
+    let n: i64 = 0
+    while k != 0 {
+        let child: u32 = if kind is .Map { e.next(k) } else { k }
+        if len > 0 { path.push_byte('.') }
+        if kind is .Map { path.push_bytes(e.value(k)) } else { path.push_i64(n) }
+        e.collect_props(mut p, child, if kind is .Map { k } else { 0 }, quote, mut path)?
+        path.truncate(len)
+        n += 1
+        k = e.next(child)
+    }
+}
+
+priv fn Eval.set_prop(mut e: Eval, mut p: Props, id: u32, key: u32, quote: bool, path: std.bytes.Bytes)
+    needs { std.sys.Env } fails { Bad, Unsupported } {
+    let old: u64 = p.list.len()
+    let i: u64 = p.at(path.view_of(), mut e.t)
+    p.list[i].note = e.prop_note(id, key)
+    if path.len() == 0 { return }
+    let work: i64 = MAX_REF_WORK
+    if i < old { e.check_refs(p, p.list[i], mut work)? }
+    let value: yaml.Text = e.t.nodes[id].text
+    if quote && std.bytes.find_byte(e.text(value), 0, value.len.to_u64(), ' ') < value.len.to_u64() {
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        put_go_quoted(e.text(value), mut b)?
+        value = e.t.keep(b.view_of())
+    }
+    p.list[i].value = value
+    work = MAX_REF_WORK
+    e.check_refs(p, p.list[i], mut work)?
+}
+
+/// Comments of a key and its value, without the first `#` of each.
+priv fn Eval.prop_note(mut e: Eval, id: u32, key: u32) -> yaml.Text {
+    if e.t.nodes[id].extra == 0 && e.t.nodes[key].extra == 0 { return yaml.Text {} }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let mine: yaml.Extra = e.t.extra(id)
+    let theirs: yaml.Extra = e.t.extra(key)
+    let parts: [yaml.Text; 4] = [theirs.head, theirs.line, mine.head, mine.line]
+    for i in 0..4u64 {
+        let x: [u8] = e.text(parts[i])
+        let pound: u64 = std.bytes.find_byte(x, 0, x.len, '#')
+        b.push_bytes(x[0..pound])
+        b.push_bytes(x[std.num.min(pound + 1, x.len)..x.len])
+    }
+    if b.len() == 0 { yaml.Text {} } else { e.t.keep(b.view_of()) }
+}
+
+priv fn put_prop(b: [u8], special: [u8], mut out: std.bytes.Bytes) {
+    let i: u64 = 0
+    while i < b.len {
+        match b[i] {
+            12 => out.push_str("\\f")
+            '\n' => out.push_str("\\n")
+            '\r' => out.push_str("\\r")
+            '\t' => out.push_str("\\t")
+            '\\' => out.push_str("\\\\")
+            _ => {
+                let c: u8 = b[i]
+                let escape: bool = std.bytes.find_byte(special, 0, special.len, c) < special.len
+                if escape || (i == 0 && c == ' ') { out.push_byte('\\') }
+                i += push_char(mut out, b, i)
+                continue
+            }
+        }
+        i += 1
+    }
+}
+
+/// Go's `%q`
+priv fn put_go_quoted(b: [u8], mut out: std.bytes.Bytes) fails { Unsupported } {
+    out.push_byte('"')
+    for i in 0..b.len {
+        match b[i] {
+            7 => out.push_str("\\a")
+            8 => out.push_str("\\b")
+            12 => out.push_str("\\f")
+            '\n' => out.push_str("\\n")
+            '\r' => out.push_str("\\r")
+            '\t' => out.push_str("\\t")
+            11 => out.push_str("\\v")
+            '\\' => out.push_str("\\\\")
+            '"' => out.push_str("\\\"")
+            _ => {
+                if b[i] >= 0x80 { fail Unsupported { what: "quoted properties that are not ascii" } }
+                if b[i] < 0x20 || b[i] == 0x7f { out.push_str("\\x"); out.push_hex(b[i].to_u64(), 2, .Lower) }
+                else { out.push_byte(b[i]) }
+            }
+        }
+    }
+    out.push_byte('"')
+}
+
+// Reading.
+
+priv fn is_prop_space(c: u8) -> bool { c == ' ' || c == '\t' || c == 12 }
+
+priv fn is_break(c: u8) -> bool { c == '\n' || c == '\r' }
+
+/// Reads the lines from `i` to the end of `b`.
+priv fn read_prop_lines(b: [u8], mut p: Props, mut t: yaml.Tree) fails { Bad } {
+    let i: u64 = if std.bytes.starts_with(b, b"\xef\xbb\xbf") { 3 } else { 0 }
+    let notes: std.bytes.Bytes = std.bytes.Bytes.new()
+    let has_note: bool = false
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    while i < b.len {
+        if is_prop_space(b[i]) || is_break(b[i]) { i += 1; continue }
+        if b[i] == '#' || b[i] == '!' {
+            i += 1
+            while i < b.len && is_prop_space(b[i]) { i += 1 }
+            let end: u64 = std.bytes.find_byte2(b, i, b.len, '\n', '\r')
+            // a comment in the last line needs a line break to count, but nothing comes after it anyway
+            if has_note { notes.push_byte('\n') }
+            has_note = true
+            while i < end { i += push_char(mut notes, b, i) }
+            continue
+        }
+        buf.clear()
+        while i < b.len && !is_prop_space(b[i]) && !is_break(b[i]) && b[i] != ':' && b[i] != '=' {
+            i = push_prop_char(b, i, mut buf)?
+        }
+        if buf.len() == 0 { fail Bad { msg: "a property without a key" } }
+        let at: u64 = p.at(buf.view_of(), mut t)
+        buf.clear()
+        while i < b.len && is_prop_space(b[i]) { i += 1 }
+        if i < b.len && (b[i] == ':' || b[i] == '=') { i += 1 }
+        while i < b.len && is_prop_space(b[i]) { i += 1 }
+        while i < b.len && !is_break(b[i]) {
+            if b[i] == '\\' && i + 1 < b.len && is_break(b[i + 1]) {
+                i += 2
+                while i < b.len && is_prop_space(b[i]) { i += 1 }
+            } else { i = push_prop_char(b, i, mut buf)? }
+        }
+        p.list[at].value = t.keep(buf.view_of())
+        if has_note { p.list[at].note = t.keep(notes.view_of()); p.list[at].has_note = true }
+        notes.clear()
+        has_note = false
+    }
+}
+
+/// Adds the character at `i`, which may be an escape, and gives where the next one is.
+priv fn push_prop_char(b: [u8], i: u64, mut out: std.bytes.Bytes) -> u64 fails { Bad } {
+    if b[i] != '\\' { return i + push_char(mut out, b, i) }
+    if i + 1 == b.len { fail Bad { msg: "premature EOF" } }
+    match b[i + 1] {
+        'f' => out.push_byte(12)
+        'n' => out.push_byte('\n')
+        'r' => out.push_byte('\r')
+        't' => out.push_byte('\t')
+        'u' => {
+            let v: u32 = 0
+            for k in i + 2..i + 6 {
+                if k >= b.len { fail Bad { msg: "invalid unicode literal" } }
+                let .Some(d) = std.enc.hex_nibble(b[k]) else { fail Bad { msg: "invalid unicode literal" } }
+                v = v << 4 | d.to_u32()
+            }
+            out.push_scalar(v)
+            return i + 6
+        }
+        _ => return i + 1 + push_char(mut out, b, i + 1)
+    }
+    i + 2
+}
+
+/// A map, none when there is no input.
+pub fn Eval.read_props(mut e: Eval, b: [u8]) -> Option<u32> needs { std.sys.Env } fails { Bad, Unsupported } {
+    if b.len == 0 { return .None }
+    let p: Props = Props {}
+    read_prop_lines(b, mut p, mut e.t)?
+    let work: i64 = MAX_REF_WORK
+    for i in 0..p.list.len() { e.check_refs(p, p.list[i], mut work)? }
+    let root: u32 = e.t.add(yaml.Node { kind: .Map, tag: yaml.TAG_MAP })
+    let mark: u64 = e.pool.len()
+    for i in 0..p.list.len() {
+        e.assign_prop(root, p.list[i])?
+        e.pool.truncate(mark)
+    }
+    .Some(root)
+}
+
+priv fn Eval.assign_prop(mut e: Eval, root: u32, x: Prop) fails { Bad, Unsupported } {
+    let steps: Vec<Step> = e.prop_steps(x.key)
+    if x.has_note {
+        let last: Step = steps[steps.len() - 1]
+        let name: yaml.Text = if last.is_int { e.int_text(last.num) } else { last.text }
+        let key: u32 = e.t.add(yaml.Node { tag: yaml.TAG_STR, text: name })
+        if x.note.len > 0 {
+            let b: std.bytes.Bytes = std.bytes.Bytes.new()
+            b.push_str("# ")
+            b.push_bytes(e.text(x.note))
+            let head: yaml.Text = e.t.keep(b.view_of())
+            e.t.set_extra(key, yaml.Extra { head: head })
+        }
+        // yq drops the property when its comment has no place
+        try { e.assign_at(root, steps, key, WITH_KEYS | NO_VALUES)? } catch {
+            Bad { .. } => return
+            _ => ?
+        }
+    }
+    let tag: u16 = if e.text(x.value).eq("<<") { yaml.TAG_MERGE } else { yaml.TAG_STR }
+    let value: u32 = e.t.add(yaml.Node { tag: tag, text: x.value })
+    e.assign_at(root, steps, value, 0)?
+}
+
+/// Parts between dots, numbers are indexes.
+priv fn Eval.prop_steps(e: Eval, key: yaml.Text) -> Vec<Step> {
+    let out: Vec<Step> = []
+    let b: [u8] = e.text(key)
+    let at: u64 = 0
+    while at <= b.len {
+        let end: u64 = std.bytes.find_byte(b, at, b.len, '.')
+        let text: yaml.Text = yaml.Text { at: key.at + at.to_u32(), len: (end - at).to_u32() }
+        out.push(if prop_index(b[at..end]) is .Some(n) { Step { text: text, is_int: true, num: n } }
+            else { Step { text: text } })
+        at = end + 1
+    }
+    out
+}
+
+/// Go's `strconv.ParseInt(s, 10, 32)`
+priv fn prop_index(b: [u8]) -> Option<i64> {
+    let n: i64 = plain_int(b) catch { Bad { .. } => return .None }
+    if n < -(1i64 << 31) || n >= 1i64 << 31 { .None } else { .Some(n) }
+}
+
+/// Puts a copy of `value` at `steps`, `flags` are for the last one.
+priv fn Eval.assign_at(mut e: Eval, root: u32, steps: Vec<Step>, value: u32, flags: u32) fails { Bad, Unsupported } {
+    let to: Ctx = e.one(Ctx {}, root)
+    for i in 0..steps.len() {
+        let from: u64 = e.pool.len()
+        let how: u32 = if i + 1 == steps.len() { flags } else { 0 }
+        for k in 0..to.len { let id: u32 = e.pool[to.at + k]; e.traverse(to, id, steps[i], how)? }
+        to = e.since(to, from)
+    }
+    for k in 0..to.len { let id: u32 = e.pool[to.at + k]; e.update(id, value, 0)? }
+}

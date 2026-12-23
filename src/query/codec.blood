@@ -1,0 +1,206 @@
+/// `to_yaml`, `@csvd` and the like, and which format has which reader and writer.
+namespace byq
+
+/// How nodes are written.
+@derive(Copy)
+pub struct How {
+    pub format: Format = .Yaml
+    /// strings as they are, without quotes and comments
+    pub unwrap: bool = true
+    pub no_doc: bool = false
+    pub look: yaml.Look = yaml.Look {}
+    /// spaces for json
+    pub indent: u32 = 2
+}
+
+/// Writes one node with its comments, only yaml can have aliases in it. When it fails a part of it may be in `out`.
+pub fn Eval.write(mut e: Eval, id: u32, how: How, mut out: std.bytes.Bytes)
+    needs { std.sys.Env } fails { Bad, Unsupported } {
+    if how.format == Format.Yaml { return e.write_yaml(id, how, mut out)? }
+    if how.format == Format.Props { put_raw_lead(mut out, e.text(e.origin(id).lead)) }
+    match how.format {
+        .Json => if !(e.kind(id) is .Scalar && how.unwrap) {
+            return json.emit(e.t, e.src.view_of(), id, how.indent, mut out)?
+        }
+        .Csv | .Tsv | .Props => if !(e.kind(id) is .Scalar) {
+            if how.format == Format.Props { return e.write_props(id, !how.unwrap, mut out)? }
+            return e.write_csv(id, if how.format == Format.Csv { ',' } else { '\t' }, mut out)?
+        }
+        .Xml => fail Unsupported { what: "xml" }
+        _ => {
+            if e.guess(id)? != yaml.TAG_STR {
+                fail Bad { msg: "cannot encode ${e.tag_name(id)}, can only operate on strings" }
+            }
+            match how.format {
+                .Uri => put_uri(e.value(id), mut out)
+                .Sh => put_shell(e.value(id), mut out)
+                _ => put_base64(e.value(id), how.format == Format.Base64Url, mut out)
+            }
+            return
+        }
+    }
+    out.push_bytes(e.value(id))
+    out.push_byte('\n')
+}
+
+pub fn Eval.write_yaml(e: Eval, id: u32, how: How, mut out: std.bytes.Bytes) fails { Bad } {
+    let lead: [u8] = e.text(e.origin(id).lead)
+    put_lead(mut out, lead, how.no_doc)
+    if e.kind(id) is .Scalar && how.unwrap {
+        let text: [u8] = e.value(id)
+        out.push_bytes(text)
+        if lead.len == 0 || text.len > 0 { out.push_str(if contains(lead, "\r\n") { "\r\n" } else { "\n" }) }
+        return
+    }
+    yaml.emit(e.t, e.src.view_of(), id, how.look, mut out)?
+    put_lead(mut out, e.text(e.t.extra(id).foot), how.no_doc)
+}
+
+/// Reads the first document in `x`, none when there is nothing. `first` is false for more input of `eval-all`.
+pub fn Eval.read(mut e: Eval, format: Format, x: yaml.Text, first: bool) -> Option<u32>
+    needs { std.sys.Env } fails { Bad, Unsupported } {
+    let b: Vec<u8> = e.text(x).to_vec()
+    match format {
+        .Yaml => return e.read_yaml(b, !first)?
+        .Props => return e.read_props(b)?
+        .Csv => return e.read_csv(x, b, ',')?
+        .Tsv => return e.read_csv(x, b, '\t')?
+        .Xml => fail Unsupported { what: "xml" }
+        _ => {}
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if format == Format.Uri { read_uri(b, mut out)? } else { read_base64(b, format == Format.Base64Url, mut out)? }
+    let text: yaml.Text = e.t.keep(out.view_of())
+    .Some(e.t.add(yaml.Node { tag: if e.text(text).eq("<<") { yaml.TAG_MERGE } else { yaml.TAG_STR }, text: text }))
+}
+
+// The operators.
+
+priv fn run_codec(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        out.push(if x.op == Op.Encode { e.encode(id, x)? } else { e.decode(id, x, i == 0)? })
+    }
+    e.list(c, out)
+}
+
+priv fn Eval.encode(mut e: Eval, id: u32, x: Exp) -> u32 needs { World } fails { Bad, Unsupported } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let how: How = e.opts.how()
+    how.format = x.format
+    how.indent = x.num.to_u32()
+    how.look.indent = how.indent
+    if x.format == Format.Json { how.unwrap = false }
+    // this stays in the document
+    if x.format != Format.Yaml { e.explode(id)? }
+    e.write(id, how, mut out)?
+    let no_break: bool = x.format == Format.Csv || x.format == Format.Tsv || (x.format == Format.Json && x.num == 0)
+    if no_break || e.had_no_break(id, out.view_of())? {
+        while out.len() > 0 && out.byte(out.len() - 1) == '\n' { out.truncate(out.len() - 1) }
+    }
+    e.str_at(id, out.view_of())
+}
+
+priv fn Eval.decode(mut e: Eval, id: u32, x: Exp, first: bool) -> u32 needs { World } fails { Bad, Unsupported } {
+    if e.scope.vars != Vars.None {
+        let key: yaml.Text = e.place_name(id)
+        e.decoded.push(Decoded { key: key, node: id, sure: e.scope.vars == Vars.Ours })
+    }
+    let .Some(new) = e.read(x.format, e.t.nodes[id].text, first || !e.opts.together)? else { fail Bad { msg: "EOF" } }
+    let old: yaml.Node = e.t.nodes[id]
+    e.t.nodes[new].parent = old.parent
+    e.t.nodes[new].key = if old.key == yaml.IS_KEY { 0 } else { old.key }
+    new
+}
+
+// yq remembers what it decoded in a variable: `.a |= (from_yaml | .b = 1 | to_yaml)` ends in a line break
+// only when `.a` did. Variables come and go in odd ways there, so here is what is known about them.
+
+@derive(Copy)
+pub struct Decoded {
+    priv key: yaml.Text
+    priv node: u32
+    /// false when yq may not see this one
+    priv sure: bool
+}
+
+@derive(Copy, Eq)
+pub enum Vars {
+    /// yq drops new variables
+    None
+    /// new variables are there for all who share them
+    Ours
+    Unknown
+}
+
+@derive(Copy)
+pub struct Scope {
+    pub vars: Vars = .None
+    /// the expression around this one sees its variables
+    pub shared: bool = true
+}
+
+/// What expressions inside of `x` get to see.
+pub fn Eval.inner_scope(e: Eval, c: Ctx, x: Exp) -> Scope {
+    match x.op {
+        .Sugar | .Union | .Encode | .Decode => Scope { vars: e.scope.vars }
+        .Pipe | .ShortPipe => if e.exps[x.lhs].op != Op.Bind { Scope { vars: e.scope.vars } }
+            else { Scope { vars: .Unknown, shared: false } }
+        _ => Scope { vars: if e.is_fresh(c, x) { .Ours } else { .Unknown }, shared: false }
+    }
+}
+
+/// Does all in `x` run with a copy of the variables?
+priv fn Eval.is_fresh(e: Eval, c: Ctx, x: Exp) -> bool {
+    match x.op {
+        .Select | .IfThen | .IfElse | .Collect | .Map | .MapValues | .WithEntries | .Any | .AnyIf | .All | .AllIf
+        | .SortBy | .GroupBy | .UniqueBy | .SortKeys | .AssignStyle | .AssignTag | .AssignComment
+        | .AssignAnchor | .AssignAlias => true
+        .Assign => x.update || !e.is_together(c)
+        .Add | .Subtract | .Multiply | .Divide | .Modulo | .Equals | .NotEquals | .Compare | .Or | .And | .Alternative
+        | .CreateMap | .Contains => !e.is_together(c)
+        _ => false
+    }
+}
+
+/// Forgets variables from inside of `x`, those after `mark`, as far as yq does.
+pub fn Eval.leave_scope(mut e: Eval, c: Ctx, x: Exp, mark: u64) {
+    if e.scope.vars == Vars.None || e.is_fresh(c, x) { e.decoded.truncate(mark); return }
+    if e.scope.shared { return }
+    for i in mark..e.decoded.len() { e.decoded[i].sure = false }
+}
+
+/// yq's `GetKey`
+priv fn Eval.place_name(mut e: Eval, id: u32) -> yaml.Text {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let key: u32 = e.t.nodes[id].key
+    if key == yaml.IS_KEY {
+        b.push_str("key-")
+        b.push_bytes(e.value(id))
+        b.push_byte('-')
+    }
+    b.push_u64(e.home(id).doc.to_u64())
+    b.push_str(" - ")
+    if key & yaml.AT_INDEX != 0 { b.push_u64(index_of(key).to_u64()) }
+    else if key != yaml.IS_KEY { b.push_bytes(e.value(key)) }
+    e.t.keep(b.view_of())
+}
+
+/// Was `id` decoded from text without a line break at the end, and does it end in just one now?
+priv fn Eval.had_no_break(mut e: Eval, id: u32, now: [u8]) -> bool fails { Unsupported } {
+    if e.decoded.len() == 0 || now.len < 2 || now[now.len - 1] != '\n' || now[now.len - 2] == '\n' { return false }
+    let name: yaml.Text = e.place_name(id)
+    let i: u64 = e.decoded.len()
+    let doubt: bool = false
+    while i > 0 {
+        i -= 1
+        let d: Decoded = e.decoded[i]
+        if !e.text(d.key).eq(e.text(name)) { continue }
+        let had_none: bool = !std.bytes.ends_with(e.value(d.node), "\n")
+        if had_none && (doubt || !d.sure) { fail Unsupported { what: "encoding this after something was decoded" } }
+        if d.sure { return had_none }
+        doubt = true
+    }
+    false
+}

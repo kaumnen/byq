@@ -9,13 +9,15 @@ priv fn split_name(mut e: Eval, id: u32, exp: u32, index: u64, format: Format) -
     let v: Ctx = e.list(Ctx {}, [number])
     let name: yaml.Text = e.t.keep("index")
     let c: Ctx = e.list(Ctx {}, [id])
+    e.scope = Scope { vars: .Ours }
+    e.decoded.clear()
     let r: Ctx = run(mut e, e.set(c, name, v.at, v.len), exp)?
     let b: [u8] = if r.len == 0 { "" } else { e.value(e.at(r, 0)) }
     if !std.bytes.is_valid_utf8(b) { fail Unsupported { what: "file names that are not UTF-8" } }
     if std.bytes.find_byte(b, 0, b.len, 0) < b.len { fail Bad { msg: "a file name with a NUL character" } }
     let s: str = std.text.from_utf8_lossy(b)
     if has_extension(b) { return s }
-    if format == Format.Json { "$s.json" } else { "$s.yml" }
+    match format { .Json => "$s.json", .Props => "$s.properties", _ => "$s.yml" }
 }
 
 priv fn has_extension(b: [u8]) -> bool {

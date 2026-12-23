@@ -65,6 +65,9 @@ pub struct Eval {
     priv letters: Vec<ReRange> = []
     /// where lines start, filled when someone asks
     priv lines: Vec<u32> = []
+    /// for `from_yaml` and the like
+    pub scope: Scope = Scope {}
+    pub decoded: Vec<Decoded> = []
 }
 
 pub fn Eval.new() -> Eval {
@@ -97,6 +100,8 @@ pub fn Eval.clear(mut e: Eval, keep: bool) {
     e.keyed_keys = false
     e.hollow = false
     e.depth = 0
+    e.scope = Scope {}
+    e.decoded.clear()
 }
 
 /// `c` with the nodes from `from` to the end of the pool.
@@ -141,6 +146,16 @@ pub fn run(mut e: Eval, c: Ctx, id: u32) -> Ctx needs { World } fails { Bad, Uns
     if id == 0 { return c }
     if e.hollow { fail Unsupported { what: "more after an alias takes the place of a map or list" } }
     let x: Exp = e.exps[id]
+    let scope: Scope = e.scope
+    let mark: u64 = e.decoded.len()
+    e.scope = e.inner_scope(c, x)
+    let r: Ctx = step(mut e, c, x, id)?
+    e.scope = scope
+    if e.decoded.len() > mark { e.leave_scope(c, x, mark) }
+    r
+}
+
+priv fn step(mut e: Eval, c: Ctx, x: Exp, id: u32) -> Ctx needs { World } fails { Bad, Unsupported } {
     match x.op {
         .Dot => c
         .Empty | .Block => Ctx { len: 0, ..c }
@@ -202,7 +217,11 @@ priv fn op_value(mut e: Eval, c: Ctx, x: Exp) -> Ctx {
 priv fn op_pipe(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
     if e.exps[x.lhs].op == Op.Bind { return op_bind(mut e, c, x)? }
     let l: Ctx = run(mut e, c, x.lhs)?
+    let seen: u64 = e.decoded.len()
+    // the right side gets a copy of the variables
+    e.scope = Scope { vars: .Ours, shared: false }
     let r: Ctx = run(mut e, Ctx { at: l.at, len: l.len, ..c }, x.rhs)?
+    e.decoded.truncate(seen)
     Ctx { at: r.at, len: r.len, ..c }
 }
 

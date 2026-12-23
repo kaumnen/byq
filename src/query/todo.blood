@@ -1,9 +1,0 @@
-/// Operators byq can't run yet.
-namespace byq
-
-priv fn todo() -> Ctx fails { Unsupported } { fail Unsupported { what: "this operator" } }
-
-// codec.blood
-
-/// `Encode`, `Decode`
-priv fn run_codec(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo()? }

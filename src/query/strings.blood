@@ -1,0 +1,111 @@
+/// Formats for one string: base64, uri and words for a shell. Ported from yq and Go's `encoding/base64` and `net/url`.
+namespace byq
+
+priv const BASE64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+pub fn put_base64(b: [u8], url: bool, mut out: std.bytes.Bytes) {
+    let i: u64 = 0
+    while i < b.len {
+        let n: u64 = std.num.min(b.len - i, 3)
+        let v: u32 = 0
+        for k in 0..3u64 { v = v << 8 | (if k < n { b[i + k].to_u32() } else { 0 }) }
+        for k in 0..4u32 {
+            let c: u8 = if k.to_u64() > n { '=' } else { BASE64[((v >> (18 - 6 * k)) & 63).to_u64()] }
+            out.push_byte(if !url { c } else if c == '+' { '-' } else if c == '/' { '_' } else { c })
+        }
+        i += n
+    }
+}
+
+/// The value of a base64 digit, 64 when it is none.
+priv fn base64_digit(c: u8, url: bool) -> u32 {
+    if c >= 'A' && c <= 'Z' { return (c - 'A').to_u32() }
+    if c >= 'a' && c <= 'z' { return (c - 'a').to_u32() + 26 }
+    if c >= '0' && c <= '9' { return (c - '0').to_u32() + 52 }
+    if c == (if url { '-' } else { '+' }) { return 62 }
+    if c == (if url { '_' } else { '/' }) { return 63 }
+    64
+}
+
+/// Go decodes long input in parts, the first one has this many bytes.
+priv const BASE64_PART: u64 = 680
+
+/// Padding may be missing at the end, line breaks count for that as yq adds it before it drops them.
+pub fn read_base64(input: [u8], url: bool, mut out: std.bytes.Bytes) fails { Bad, Unsupported } {
+    let b: [u8] = trim(input)
+    let digits: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..b.len { if b[i] != '\n' && b[i] != '\r' { digits.push_byte(b[i]) } }
+    for _ in 0..(4 - b.len % 4) % 4 { digits.push_byte('=') }
+    let d: [u8] = digits.view_of()
+    if d.len % 4 != 0 { fail Bad { msg: "illegal base64 data" } }
+    let i: u64 = 0
+    while i < d.len {
+        let pad: u64 = if d[i + 3] != '=' { 0 } else if d[i + 2] != '=' { 1 } else { 2 }
+        let v: u32 = 0
+        for k in 0..4u64 {
+            let x: u32 = if k + pad > 3 { 0 } else { base64_digit(d[i + k], url) }
+            if x == 64 { fail Bad { msg: "illegal base64 data" } }
+            v = v << 6 | x
+        }
+        for k in 0..(3 - pad).to_u32() { out.push_byte(((v >> (16 - 8 * k)) & 255).to_u8()) }
+        i += 4
+        if pad > 0 && i < d.len {
+            if b.len > BASE64_PART { fail Unsupported { what: "more after the end of base64 data" } }
+            fail Bad { msg: "illegal base64 data" }
+        }
+    }
+}
+
+/// Go's `url.QueryEscape`
+pub fn put_uri(b: [u8], mut out: std.bytes.Bytes) {
+    for i in 0..b.len {
+        let c: u8 = b[i]
+        if is_letter_or_digit(c) || c == '-' || c == '_' || c == '.' || c == '~' { out.push_byte(c) }
+        else if c == ' ' { out.push_byte('+') }
+        else { out.push_byte('%'); out.push_hex(c.to_u64(), 2, .Upper) }
+    }
+}
+
+/// Go's `url.QueryUnescape`
+pub fn read_uri(b: [u8], mut out: std.bytes.Bytes) fails { Bad } {
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] != '%' { out.push_byte(if b[i] == '+' { ' ' } else { b[i] }); i += 1; continue }
+        if i + 2 >= b.len { fail Bad { msg: "invalid URL escape" } }
+        let .Some(high) = std.enc.hex_nibble(b[i + 1]) else { fail Bad { msg: "invalid URL escape" } }
+        let .Some(low) = std.enc.hex_nibble(b[i + 2]) else { fail Bad { msg: "invalid URL escape" } }
+        out.push_byte(high << 4 | low)
+        i += 3
+    }
+}
+
+priv fn is_letter_or_digit(c: u8) -> bool {
+    (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z')
+}
+
+/// Puts quotes around what a shell would not take as it is.
+pub fn put_shell(b: [u8], mut out: std.bytes.Bytes) {
+    let open: bool = false
+    let i: u64 = 0
+    while i < b.len {
+        let c: u8 = b[i]
+        if c == '\'' {
+            if open { out.push_byte('\''); open = false }
+            out.push_byte('\\')
+        } else if !open && !is_letter_or_digit(c) && std.bytes.find_byte("_@%+=:,./-", 0, 10, c) == 10 {
+            out.push_byte('\'')
+            open = true
+        }
+        i += push_char(mut out, b, i)
+    }
+    if open { out.push_byte('\'') }
+}
+
+/// Adds the character at `i` and gives its length. A byte that is no UTF-8 becomes U+FFFD, as in Go.
+pub fn push_char(mut out: std.bytes.Bytes, b: [u8], i: u64) -> u64 {
+    if b[i] < 0x80 { out.push_byte(b[i]); return 1 }
+    let n: u64 = json.char_len(b, i, b.len)
+    if n == 0 { out.push_bytes(b"\xef\xbf\xbd"); return 1 }
+    out.push_bytes(b[i..i + n])
+    n
+}

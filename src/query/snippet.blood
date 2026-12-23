@@ -54,7 +54,7 @@ priv fn check_utf16(b: [u8]) fails { Unsupported } {
 pub fn read_snippet(b: [u8], header: bool, mut t: yaml.Tree) -> u32 fails { Bad, Unsupported } {
     if b.len == 0 { return t.add(yaml.Node { tag: yaml.TAG_NULL }) }
     let lead: std.bytes.Bytes = std.bytes.Bytes.new()
-    let id: u32 = read_first(b, header, mut t, mut lead)?
+    let .Some(id) = read_first(b, header, false, mut t, mut lead)? else { fail Bad { msg: "there is no yaml in it" } }
     let note: yaml.Text = t.keep(lead.view_of())
     let n: yaml.Node = t.nodes[id]
     let scalar: bool = n.kind is .Scalar
@@ -72,29 +72,31 @@ pub fn read_snippet(b: [u8], header: bool, mut t: yaml.Tree) -> u32 fails { Bad,
     id
 }
 
-/// The first document of `b` as yq reads its input: comments before it are kept apart.
-pub fn Eval.read_yaml(mut e: Eval, b: [u8]) -> u32 fails { Bad, Unsupported } {
+/// The first document of `b` as yq reads its input: comments before it are kept apart. None when there is nothing.
+/// `later` is for more input of `eval-all`, where they are not.
+pub fn Eval.read_yaml(mut e: Eval, b: [u8], later: bool) -> Option<u32> fails { Bad, Unsupported } {
     let t: yaml.Tree = yaml.Tree.new()
     let lead: std.bytes.Bytes = std.bytes.Bytes.new()
-    let id: u32 = read_first(b, e.opts.header, mut t, mut lead)?
+    let .Some(id) = read_first(b, e.opts.header, later, mut t, mut lead)? else { return .None }
     id += e.import(t, b)?
     if lead.len() > 0 { let text: yaml.Text = e.t.keep(lead.view_of()); e.set_lead(id, text) }
-    id
+    .Some(id)
 }
 
 /// With `header` the comments before the document go to `lead`. When there are only comments yq has an empty node.
-priv fn read_first(b: [u8], header: bool, mut t: yaml.Tree, mut lead: std.bytes.Bytes) -> u32 fails { Bad, Unsupported } {
+priv fn read_first(b: [u8], header: bool, later: bool, mut t: yaml.Tree, mut lead: std.bytes.Bytes) -> Option<u32>
+    fails { Bad, Unsupported } {
     check_utf16(b)?
     let p: yaml.Parser = yaml.Parser.whole(0)
-    if header {
+    if header && !later {
         let l: Lead = read_lead(b)
         p = yaml.Parser.new(l.from, l.line)
         lead.push_bytes(l.text.view_of())
     }
-    if p.next(b, mut t)? is .Some(id) { return id }
+    if p.next(b, mut t)? is .Some(id) { return .Some(id) }
     if !header { lead.push_bytes(b) }
-    if lead.len() == 0 { fail Bad { msg: "there is no yaml in it" } }
-    t.add(yaml.Node { tag: yaml.TAG_NULL })
+    if lead.len() == 0 { return .None }
+    .Some(t.add(yaml.Node { tag: yaml.TAG_NULL }))
 }
 
 /// What `read_snippet` finds, as a node of `e`.

@@ -1,0 +1,195 @@
+/// Csv and tsv. Ported from yq and Go's `encoding/csv`.
+namespace byq
+
+pub fn Eval.write_csv(e: Eval, id: u32, comma: u8, mut out: std.bytes.Bytes) fails { Bad, Unsupported } {
+    if !(e.kind(id) is .Seq) { fail Bad { msg: "csv encoding only works for arrays, got: ${e.tag_name(id)}" } }
+    let first: u32 = e.first(id)
+    if first == 0 { return }
+    if e.kind(first) is .Scalar { return e.csv_row(e.children(id), comma, mut out)? }
+    let names: Vec<u32> = []
+    if e.kind(first) is .Map {
+        let k: u32 = e.first(first)
+        while k != 0 {
+            // yq prints nothing then, and calls it a success
+            if !(e.kind(k) is .Scalar) { return }
+            names.push(k)
+            k = e.next(e.next(k))
+        }
+        e.csv_row(names, comma, mut out)?
+    }
+    let row: u32 = first
+    while row != 0 {
+        if e.kind(row) != e.kind(first) || !(e.kind(row) is .Map | .Seq) {
+            fail Bad { msg: "csv encoding only works for arrays of scalars or of flat maps, not for ${e.tag_name(row)}" }
+        }
+        let cells: Vec<u32> = if e.kind(first) is .Seq { e.children(row) } else { e.csv_cells(row, names)? }
+        e.csv_row(cells, comma, mut out)?
+        row = e.next(row)
+    }
+}
+
+/// What `map` has for `names`, 0 for nothing.
+priv fn Eval.csv_cells(e: Eval, map: u32, names: Vec<u32>) -> Vec<u32> fails { Unsupported } {
+    let out: Vec<u32> = []
+    for i in 0..names.len() {
+        let key: u32 = e.find_key(map, names[i])?
+        out.push(if key == 0 { 0 } else { e.next(key) })
+    }
+    out
+}
+
+priv fn Eval.csv_row(e: Eval, cells: Vec<u32>, comma: u8, mut out: std.bytes.Bytes) fails { Bad } {
+    for i in 0..cells.len() {
+        if !(e.kind(cells[i]) is .Scalar) && cells[i] != 0 {
+            fail Bad { msg: "csv encoding only works for arrays of scalars, child $i is ${e.tag_name(cells[i])}" }
+        }
+    }
+    for i in 0..cells.len() {
+        if i > 0 { out.push_byte(comma) }
+        put_csv_field(e.value(cells[i]), comma, mut out)
+    }
+    out.push_byte('\n')
+}
+
+priv fn put_csv_field(b: [u8], comma: u8, mut out: std.bytes.Bytes) {
+    let quote: bool = b.len > 0 && (b.eq("\\.") || space_len(b, 0) > 0)
+    for i in 0..b.len { if b[i] == comma || b[i] == '"' || b[i] == '\n' || b[i] == '\r' { quote = true; break } }
+    if !quote { out.push_bytes(b); return }
+    out.push_byte('"')
+    for i in 0..b.len {
+        if b[i] == '"' { out.push_byte('"') }
+        out.push_byte(b[i])
+    }
+    out.push_byte('"')
+}
+
+priv struct CsvReader {
+    priv comma: u8
+    /// where the text is in the tree
+    priv base: u32
+    /// where the next line starts
+    priv next: u64
+    /// the line without its break
+    priv at: u64 = 0
+    priv stop: u64 = 0
+    priv fields: Vec<yaml.Text> = []
+    /// how many fields a row has to have, 0 before the first one
+    priv width: u64 = 0
+}
+
+/// Goes to the next line, false at the end.
+priv fn CsvReader.line(mut r: CsvReader, src: [u8]) -> bool {
+    if r.next >= src.len { return false }
+    r.at = r.next
+    r.stop = std.bytes.find_byte(src, r.at, src.len, '\n')
+    r.next = r.stop + 1
+    if r.stop > r.at && src[r.stop - 1] == '\r' { r.stop -= 1 }
+    true
+}
+
+/// Puts the next row in `fields`, false when there is none.
+priv fn CsvReader.row(mut r: CsvReader, src: [u8], mut t: yaml.Tree) -> bool fails { Bad } {
+    r.fields.clear()
+    loop {
+        if !r.line(src) { return false }
+        if r.at < r.stop { break }
+    }
+    loop {
+        if r.at < r.stop && src[r.at] == '"' { r.quoted(src, mut t)? } else {
+            let to: u64 = std.bytes.find_byte(src, r.at, r.stop, r.comma)
+            if std.bytes.find_byte(src, r.at, to, '"') < to { fail Bad { msg: "bare \" in non-quoted field" } }
+            r.fields.push(yaml.Text { at: r.base + r.at.to_u32(), len: (to - r.at).to_u32() })
+            r.at = to
+        }
+        if r.at == r.stop { break }
+        r.at += 1
+    }
+    if r.width == 0 { r.width = r.fields.len() }
+    if r.width != r.fields.len() { fail Bad { msg: "wrong number of fields" } }
+    true
+}
+
+/// A field in quotes, it may go on in the next line.
+priv fn CsvReader.quoted(mut r: CsvReader, src: [u8], mut t: yaml.Tree) fails { Bad } {
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    // what is not in `buf` yet
+    let from: u64 = r.at + 1
+    let i: u64 = from
+    loop {
+        let q: u64 = std.bytes.find_byte(src, i, r.stop, '"')
+        if q == r.stop {
+            // a line break is always `\n`
+            if q < src.len && src[q] == '\r' {
+                buf.push_bytes(src[from..q])
+                buf.push_byte('\n')
+                from = r.next
+            }
+            if !r.line(src) { fail Bad { msg: "extraneous or missing \" in quoted-field" } }
+            i = r.at
+        } else if q + 1 < r.stop && src[q + 1] == '"' {
+            buf.push_bytes(src[from..q + 1])
+            from = q + 2
+            i = from
+        } else if q + 1 == r.stop || src[q + 1] == r.comma {
+            r.at = q + 1
+            if buf.len() == 0 {
+                r.fields.push(yaml.Text { at: r.base + from.to_u32(), len: (q - from).to_u32() })
+            } else {
+                buf.push_bytes(src[from..q])
+                r.fields.push(t.keep(buf.view_of()))
+            }
+            return
+        } else { fail Bad { msg: "extraneous or missing \" in quoted-field" } }
+    }
+}
+
+/// Length of the byte order mark, yq reads what comes after it as UTF-8 in any case.
+priv fn mark_len(b: [u8]) -> u64 {
+    if std.bytes.starts_with(b, b"\x00\x00\xfe\xff") || std.bytes.starts_with(b, b"\xff\xfe\x00\x00") { 4 }
+    else if std.bytes.starts_with(b, b"\xef\xbb\xbf") { 3 }
+    else if std.bytes.starts_with(b, b"\xfe\xff") || std.bytes.starts_with(b, b"\xff\xfe") { 2 }
+    else { 0 }
+}
+
+/// A list of maps from `src`, which is a copy of `x`. The first row has the keys.
+pub fn Eval.read_csv(mut e: Eval, x: yaml.Text, src: [u8], comma: u8) -> Option<u32> fails { Bad, Unsupported } {
+    let r: CsvReader = CsvReader { comma: comma, base: x.at, next: mark_len(src) }
+    if !r.row(src, mut e.t)? { return .None }
+    let names: Vec<yaml.Text> = std.mem.take(mut r.fields)
+    let list: u32 = e.t.add(yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ })
+    let rows: Tail = Tail { parent: list }
+    while r.row(src, mut e.t)? {
+        let map: u32 = e.t.add(yaml.Node { kind: .Map, tag: yaml.TAG_MAP })
+        let w: Tail = Tail { parent: map }
+        for i in 0..names.len() {
+            let key: u32 = e.t.add(yaml.Node { tag: yaml.TAG_STR, text: names[i] })
+            let value: u32 = e.csv_cell(r.fields[i])?
+            e.link_pair(mut w, key, value)
+        }
+        e.link_item(mut rows, map)
+    }
+    .Some(list)
+}
+
+/// A cell is yaml if it can be. yq's `parseSnippet`
+priv fn Eval.csv_cell(mut e: Eval, x: yaml.Text) -> u32 fails { Unsupported } {
+    if x.len == 0 { return e.t.add(yaml.Node { tag: yaml.TAG_NULL }) }
+    if is_word(e.text(x)) { return e.t.add(yaml.Node { text: x }) }
+    if is_plain(e.text(x)) { return e.t.add(yaml.Node { tag: yaml.TAG_STR, text: x }) }
+    let b: Vec<u8> = e.text(x).to_vec()
+    let id: u32 = try { e.snippet(b)? } catch {
+        Bad { .. } => { return e.t.add(yaml.Node { tag: yaml.TAG_STR, text: x }) }
+        _ => ?
+    }
+    if e.kind(id) is .Scalar { id } else { e.copy_deep(id) }
+}
+
+/// Words with single spaces and harmless signs between them: a string in yaml too.
+priv fn is_plain(b: [u8]) -> bool {
+    if !is_letter_or_digit(b[0]) || b[b.len - 1] == ' ' { return false }
+    for i in 0..b.len {
+        let c: u8 = b[i]
+        if c < ' ' || c > '~' || c == ':' || c == '#' { return false }
+    }
+    std.bytes.find_byte(b, 0, b.len, ' ') < b.len
+}

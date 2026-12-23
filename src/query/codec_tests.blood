@@ -1,0 +1,80 @@
+namespace byq
+
+/// `doc` as another format, like `-p` and `-o`.
+priv fn converted(input: Format, output: Format, doc: str) -> str needs { World, Posix, std.sys.Stdio } {
+    let w: Work = Work { e: Eval.new(), p: Printer.new() }
+    let o: Opts = Opts { files: ["x"], input: input, output: output }
+    try {
+        w.exp = w.e.parse(".")?
+        w.e.files.push("x")
+        w.e.opts = o.clone()
+        file(mut w, std.slice.to_vec(doc), 0, o)?
+        w.p.out.into_str_lossy()
+    } catch {
+        Bad { .. } => "bad"
+        Unsupported { .. } => "unsupported"
+        std.sys.IoError { .. } => "io"
+    }
+}
+
+test "encodes" {
+    provide { Sealed } {
+        let doc: str = "a: {b: \"x y\", c: [1, ~]}\n"
+        assert answer(".a | to_json(0)", doc) == "{\"b\":\"x y\",\"c\":[1,null]}\n"
+        assert answer(".a.b | @base64, (.a.b | @uri), (.a.b | @sh)", doc) == "eCB5\nx+y\nx' y'\n"
+        assert answer(".a.c | @csv", doc) == "1,~\n"
+        assert answer(".a.c | @base64", doc) == "bad"
+    }
+}
+
+test "decodes" {
+    provide { Sealed } {
+        assert answer(".a | @base64d", "a: aGk\n") == "hi\n"
+        assert answer(".a | @base64d", "a: \"a?\"\n") == "bad"
+        assert answer(".a | @urid", "a: \"a%20b+c%C3%A9\"\n") == "a b cé\n"
+        assert answer(".a | @urid", "a: \"%zz\"\n") == "bad"
+        assert answer(".a | from_yaml", "a: \"\"\n") == "bad"
+    }
+}
+
+test "tags in decoded yaml, with more of them behind it in the input" {
+    provide { Sealed } {
+        assert answer(".a | from_yaml | .[0] = 2", "a: \"- !foo 1\\n\"\nb: !foo 5\n") == "- !foo 2\n"
+    }
+}
+
+test "yaml in a string keeps its last line break, or has none" {
+    provide { Sealed } {
+        let doc: str = "a: |-\n  b: 1 # x\nc: \"b: 1\\n\"\n"
+        let both: str = "a: |-\n  b: 2 # x\nc: \"b: 2\\n\"\n"
+        assert answer("(.a, .c) |= (from_yaml | .b = 2 | to_yaml)", doc) == both
+    }
+}
+
+test "encoding resolves aliases in the document" {
+    provide { Sealed } {
+        assert answer(".c = (.b | @base64)", "a: &x foo\nb: *x\n") == "a: &x foo\nb: foo\nc: Zm9v\n"
+    }
+}
+
+test "csv" {
+    provide { Sealed } {
+        let rows: str = "a,b\n1,\"x, \"\"y\"\"\"\n{c: 2},\n"
+        assert converted(.Csv, .Yaml, rows) == "- a: 1\n  b: x, \"y\"\n- a: {c: 2}\n  b:\n"
+        assert converted(.Csv, .Yaml, "a,b\n1\n") == "bad"
+        assert converted(.Yaml, .Csv, "- a: 1\n  b: \"x, y\"\n- b: 2\n  c: 3\n") == "a,b\n1,\"x, y\"\n,2\n"
+        assert converted(.Yaml, .Tsv, "- [1, 2]\n- [3, \"a\\nb\"]\n") == "1\t2\n3\t\"a\nb\"\n"
+        assert converted(.Yaml, .Csv, "- a: [1]\n") == "bad"
+    }
+}
+
+test "properties" {
+    provide { Sealed } {
+        let props: str = "# one\na.b = 1\na.c : x \\\n  y\nl.0=\\u00e9\n"
+        assert converted(.Props, .Yaml, props) == "a:\n  # one\n  b: \"1\"\n  c: x y\nl:\n  - é\n"
+        assert converted(.Props, .Yaml, "a = $${a}\n") == "bad"
+        let doc: str = "# top\n\na: 1 # l\nb:\n  - x=y\n  - {c: \"é\"}\ne: {}\n"
+        assert converted(.Yaml, .Props, doc) == "# top\n\n# l\na = 1\nb.0 = x=y\nb.1.c = é\n"
+        assert converted(.Yaml, .Props, "a: 1\n---\nb: 2\n") == "a = 1\nb = 2\n"
+    }
+}

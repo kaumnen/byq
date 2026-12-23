@@ -5,7 +5,7 @@ namespace byq.json
 priv const MAX_DEPTH: u64 = 10000
 
 /// Bytes in the UTF-8 character at `i`, 0 when there is none that Go would take.
-priv fn char_len(b: [u8], i: u64, end: u64) -> u64 {
+pub fn char_len(b: [u8], i: u64, end: u64) -> u64 {
     let c: u8 = b[i]
     if c < 0x80 { return 1 }
     if c < 0xc2 || c > 0xf4 { return 0 }

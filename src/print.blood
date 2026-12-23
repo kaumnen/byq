@@ -16,12 +16,12 @@ pub struct Printer {
 pub fn Printer.new() -> Printer { Printer { out: std.bytes.Bytes.with_capacity(1 << 16) } }
 
 /// Prints one result.
-pub fn Printer.node(mut p: Printer, mut e: Eval, id: u32, o: Opts) fails { Bad, Unsupported } {
+pub fn Printer.node(mut p: Printer, mut e: Eval, id: u32, o: Opts) needs { std.sys.Env } fails { Bad, Unsupported } {
     let from: u64 = p.out.len()
-    try { p.put_node(mut e, id, o)? } catch {
-        // yq writes blocks of 4096 bytes, after an error the last one is lost
+    try { p.whole(mut e, id, o)? } catch {
         Bad { msg } => {
-            if p.out.len() - from >= 4096 { fail Unsupported { what: "an error in the middle of a long result" } }
+            // nobody sees the start of a result that fails, unless it is too long for yq's buffer
+            if p.out.len() - from >= 4096 { fail Unsupported { what: "errors late in the output" } }
             p.out.truncate(from)
             fail Bad { msg: msg }
         }
@@ -29,37 +29,23 @@ pub fn Printer.node(mut p: Printer, mut e: Eval, id: u32, o: Opts) fails { Bad, 
     }
 }
 
-priv fn Printer.put_node(mut p: Printer, mut e: Eval, id: u32, o: Opts) fails { Bad, Unsupported } {
+priv fn Printer.whole(mut p: Printer, mut e: Eval, id: u32, o: Opts) needs { std.sys.Env } fails { Bad, Unsupported } {
     let home: yaml.Origin = e.home(id)
-    let lead: yaml.Text = e.origin(id).lead
     if !p.started { p.started = true; p.first_file = home.file; p.last_doc = home.doc }
-    let n: yaml.Node = e.t.nodes[id]
     let tag: u16 = e.tag(id)
     if tag != yaml.TAG_NULL && !(tag == yaml.TAG_BOOL && e.value(id).eq("false")) { p.matched = true }
-    let from: u64 = p.out.len()
-    if o.output == Format.Json {
-        if e.kind(id) is .Scalar && o.unwrap {
-            p.out.push_bytes(e.value(id))
-            p.out.push_byte('\n')
-        } else { json.emit(e.t, e.src.view_of(), id, o.indent, mut p.out)? }
-        p.last_doc = home.doc
-        end(mut p, from, o)?
-        return
-    }
     // yq never moves on from the first file here, so later files get a separator each time
-    if (p.last_doc != home.doc || p.first_file != home.file) && !e.text(lead).starts_with(MARK) && !o.no_doc {
+    let other: bool = p.last_doc != home.doc || p.first_file != home.file
+    if other && o.output == Format.Yaml && !o.no_doc && !e.text(e.origin(id).lead).starts_with(MARK) {
         p.out.push_str("---\n")
-        from += 4
     }
     p.last_doc = home.doc
-    put_lead(mut p.out, e.text(lead), o.no_doc)
-    if n.kind is .Scalar && o.unwrap {
-        p.out.push_bytes(e.value(id))
-        if lead.len == 0 || n.text.len > 0 { p.out.push_str(if contains(e.text(lead), "\r\n") { "\r\n" } else { "\n" }) }
-    } else {
-        yaml.emit(e.t, e.src.view_of(), id, o.look, mut p.out)?
-        put_lead(mut p.out, e.text(e.t.extra(id).foot), o.no_doc)
+    if o.nul && (o.output == Format.Csv || o.output == Format.Tsv) && !(e.kind(id) is .Scalar) {
+        // yq loses it
+        fail Unsupported { what: "--nul-output with rows of csv" }
     }
+    let from: u64 = p.out.len()
+    e.write(id, o.how(), mut p.out)?
     end(mut p, from, o)?
 }
 
@@ -92,6 +78,18 @@ priv fn put_lead(mut out: std.bytes.Bytes, b: [u8], no_doc: bool) {
             if !is_break_only(line) && line[0] != '%' && !after_space(line, "#") { out.push_str("# ") }
             out.push_bytes(line)
         }
+        if nl == b.len { out.push_byte('\n') }
+        at = nl + 1
+    }
+}
+
+/// The lines for properties: as they are, without marks.
+priv fn put_raw_lead(mut out: std.bytes.Bytes, b: [u8]) {
+    let at: u64 = 0
+    while at < b.len {
+        let nl: u64 = std.bytes.find_byte(b, at, b.len, '\n')
+        let line: [u8] = b[at..std.num.min(nl + 1, b.len)]
+        if !contains(line, MARK) { out.push_bytes(line) }
         if nl == b.len { out.push_byte('\n') }
         at = nl + 1
     }
