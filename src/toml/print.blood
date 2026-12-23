@@ -1,8 +1,8 @@
 /// `Tree` to TOML. Ported from yq's encoder_toml.go.
-namespace byq.toml
+namespace uq.toml
 
 priv struct Printer {
-    priv quoter: byq.Quoter
+    priv quoter: uq.Quoter
     /// the key of the table that is printed, with dots
     priv path: std.bytes.Bytes
     /// the next header gets an empty line before it
@@ -14,36 +14,36 @@ priv struct Printer {
 priv const MAX_DEPTH: u32 = 10_000
 
 /// Prints one node and all below it, aliases have to be gone.
-pub fn emit(t: byq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) fails { byq.Bad, byq.Unsupported } {
-    let n: byq.yaml.Node = t.nodes[id]
+pub fn emit(t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) fails { uq.Bad, uq.Unsupported } {
+    let n: uq.yaml.Node = t.nodes[id]
     if n.kind is .Scalar {
         out.push_bytes(t.bytes(src, n.text))
         out.push_byte('\n')
         return
     }
-    if !(n.kind is .Map) { fail byq.Bad { msg: "only a map can be the root of a TOML file" } }
-    let p: Printer = Printer { quoter: byq.Quoter.new(), path: std.bytes.Bytes.new() }
+    if !(n.kind is .Map) { fail uq.Bad { msg: "only a map can be the root of a TOML file" } }
+    let p: Printer = Printer { quoter: uq.Quoter.new(), path: std.bytes.Bytes.new() }
     p.root(t, src, id, mut out)?
 }
 
 @inline
-priv fn is_map(t: byq.yaml.Tree, id: u32) -> bool { t.nodes[id].kind is .Map }
+priv fn is_map(t: uq.yaml.Tree, id: u32) -> bool { t.nodes[id].kind is .Map }
 
 @inline
-priv fn is_inline(t: byq.yaml.Tree, id: u32) -> bool { t.nodes[id].style & byq.yaml.INLINE != 0 }
+priv fn is_inline(t: uq.yaml.Tree, id: u32) -> bool { t.nodes[id].style & uq.yaml.INLINE != 0 }
 
-priv fn tag_of(t: byq.yaml.Tree, src: [u8], n: byq.yaml.Node) -> u16 {
-    if n.tag == byq.yaml.TAG_AUTO { byq.yaml.resolve(t.bytes(src, n.text)) } else { n.tag }
+priv fn tag_of(t: uq.yaml.Tree, src: [u8], n: uq.yaml.Node) -> u16 {
+    if n.tag == uq.yaml.TAG_AUTO { uq.yaml.resolve(t.bytes(src, n.text)) } else { n.tag }
 }
 
 /// TOML has no null, yq leaves out keys that have it.
-priv fn is_null(t: byq.yaml.Tree, src: [u8], id: u32) -> bool {
-    let n: byq.yaml.Node = t.nodes[id]
-    n.kind is .Scalar && tag_of(t, src, n) == byq.yaml.TAG_NULL
+priv fn is_null(t: uq.yaml.Tree, src: [u8], id: u32) -> bool {
+    let n: uq.yaml.Node = t.nodes[id]
+    n.kind is .Scalar && tag_of(t, src, n) == uq.yaml.TAG_NULL
 }
 
 /// An array that has only maps. With `strict` none of them may be an inline table.
-priv fn has_tables(t: byq.yaml.Tree, id: u32, strict: bool) -> bool {
+priv fn has_tables(t: uq.yaml.Tree, id: u32, strict: bool) -> bool {
     let k: u32 = t.nodes[id].child
     if k == 0 || !(t.nodes[id].kind is .Seq) { return false }
     while k != 0 {
@@ -54,12 +54,12 @@ priv fn has_tables(t: byq.yaml.Tree, id: u32, strict: bool) -> bool {
 }
 
 /// Goes after its key and not below a header.
-priv fn is_plain(t: byq.yaml.Tree, id: u32) -> bool {
+priv fn is_plain(t: uq.yaml.Tree, id: u32) -> bool {
     if is_map(t, id) { is_inline(t, id) } else { !has_tables(t, id, true) }
 }
 
-priv fn Printer.root(mut p: Printer, t: byq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
-    fails { byq.Unsupported } {
+priv fn Printer.root(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
+    fails { uq.Unsupported } {
     push_comment(t, src, id, mut out)
     for second in [false, true] {
         let k: u32 = t.nodes[id].child
@@ -76,8 +76,8 @@ priv fn Printer.root(mut p: Printer, t: byq.yaml.Tree, src: [u8], id: u32, mut o
 }
 
 /// A map or a list of maps below headers. yq does not always leave a line free before a list.
-priv fn Printer.child(mut p: Printer, t: byq.yaml.Tree, src: [u8], key: u32, spaced: bool, mut out: std.bytes.Bytes)
-    fails { byq.Unsupported } {
+priv fn Printer.child(mut p: Printer, t: uq.yaml.Tree, src: [u8], key: u32, spaced: bool, mut out: std.bytes.Bytes)
+    fails { uq.Unsupported } {
     p.deeper()?
     let v: u32 = t.nodes[key].next
     let mark: u64 = p.path.len()
@@ -98,8 +98,8 @@ priv fn Printer.child(mut p: Printer, t: byq.yaml.Tree, src: [u8], key: u32, spa
     p.depth -= 1
 }
 
-priv fn Printer.deeper(mut p: Printer) fails { byq.Unsupported } {
-    if p.depth == MAX_DEPTH { fail byq.Unsupported { what: "TOML nested deeper than 10,000 levels" } }
+priv fn Printer.deeper(mut p: Printer) fails { uq.Unsupported } {
+    if p.depth == MAX_DEPTH { fail uq.Unsupported { what: "TOML nested deeper than 10,000 levels" } }
     p.depth += 1
 }
 
@@ -109,8 +109,8 @@ priv fn Printer.space(mut p: Printer, mut out: std.bytes.Bytes) {
 }
 
 /// A map that only has tables gets no header, and loses its comment.
-priv fn Printer.table(mut p: Printer, t: byq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
-    fails { byq.Unsupported } {
+priv fn Printer.table(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
+    fails { uq.Unsupported } {
     let k: u32 = t.nodes[id].child
     let header: bool = k == 0
     while k != 0 && !header {
@@ -135,8 +135,8 @@ priv fn Printer.table(mut p: Printer, t: byq.yaml.Tree, src: [u8], id: u32, mut 
 }
 
 /// What comes below a header: pairs, then lists of tables, then tables.
-priv fn Printer.body(mut p: Printer, t: byq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
-    fails { byq.Unsupported } {
+priv fn Printer.body(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
+    fails { uq.Unsupported } {
     for pass in 0u32..3 {
         let k: u32 = t.nodes[id].child
         while k != 0 {
@@ -151,8 +151,8 @@ priv fn Printer.body(mut p: Printer, t: byq.yaml.Tree, src: [u8], id: u32, mut o
 }
 
 /// `key = value`
-priv fn Printer.pair(mut p: Printer, t: byq.yaml.Tree, src: [u8], key: u32, mut out: std.bytes.Bytes)
-    fails { byq.Unsupported } {
+priv fn Printer.pair(mut p: Printer, t: uq.yaml.Tree, src: [u8], key: u32, mut out: std.bytes.Bytes)
+    fails { uq.Unsupported } {
     let v: u32 = t.nodes[key].next
     if is_null(t, src, v) { return }
     p.gap = true
@@ -161,7 +161,7 @@ priv fn Printer.pair(mut p: Printer, t: byq.yaml.Tree, src: [u8], key: u32, mut 
     out.push_str(" = ")
     if has_notes(t, v) { return p.long_array(t, src, v, mut out)? }
     p.value(t, src, v, mut out)?
-    let line: [u8] = byq.trim(t.bytes(src, t.extra(v).line))
+    let line: [u8] = uq.trim(t.bytes(src, t.extra(v).line))
     // the text may be all space
     if t.extra(v).line.len > 0 {
         out.push_str(if line.starts_with("#") { "  " } else { "  # " })
@@ -171,7 +171,7 @@ priv fn Printer.pair(mut p: Printer, t: byq.yaml.Tree, src: [u8], key: u32, mut 
 }
 
 /// An array with a comment on an item.
-priv fn has_notes(t: byq.yaml.Tree, id: u32) -> bool {
+priv fn has_notes(t: uq.yaml.Tree, id: u32) -> bool {
     if !(t.nodes[id].kind is .Seq) { return false }
     let k: u32 = t.nodes[id].child
     while k != 0 {
@@ -182,8 +182,8 @@ priv fn has_notes(t: byq.yaml.Tree, id: u32) -> bool {
 }
 
 /// Every item on a line of its own, below its comment.
-priv fn Printer.long_array(mut p: Printer, t: byq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
-    fails { byq.Unsupported } {
+priv fn Printer.long_array(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
+    fails { uq.Unsupported } {
     out.push_str("[\n")
     let k: u32 = t.nodes[id].child
     while k != 0 {
@@ -191,7 +191,7 @@ priv fn Printer.long_array(mut p: Printer, t: byq.yaml.Tree, src: [u8], id: u32,
         let at: u64 = 0
         while at < b.len {
             let end: u64 = std.bytes.find_byte(b, at, b.len, '\n')
-            let line: [u8] = byq.trim(b[at..end])
+            let line: [u8] = uq.trim(b[at..end])
             if line.len > 0 {
                 out.push_str(if line[0] == '#' { "  " } else { "  # " })
                 out.push_bytes(b[at..end])
@@ -209,14 +209,14 @@ priv fn Printer.long_array(mut p: Printer, t: byq.yaml.Tree, src: [u8], id: u32,
 }
 
 /// Any value in one line, a map as an inline table.
-priv fn Printer.value(mut p: Printer, t: byq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
-    fails { byq.Unsupported } {
-    let n: byq.yaml.Node = t.nodes[id]
+priv fn Printer.value(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
+    fails { uq.Unsupported } {
+    let n: uq.yaml.Node = t.nodes[id]
     if n.kind is .Scalar {
         let b: [u8] = t.bytes(src, n.text)
         let tag: u16 = tag_of(t, src, n)
-        if tag == byq.yaml.TAG_STR { p.quoter.push(mut out, b) }
-        else if tag == byq.yaml.TAG_NULL { out.push_str("\"\"") }
+        if tag == uq.yaml.TAG_STR { p.quoter.push(mut out, b) }
+        else if tag == uq.yaml.TAG_NULL { out.push_str("\"\"") }
         else { out.push_bytes(b) }
         return
     }
@@ -243,19 +243,19 @@ priv fn Printer.value(mut p: Printer, t: byq.yaml.Tree, src: [u8], id: u32, mut 
 }
 
 /// A key without quotes when it can be.
-priv fn push_key(mut q: byq.Quoter, b: [u8], mut out: std.bytes.Bytes) {
+priv fn push_key(mut q: uq.Quoter, b: [u8], mut out: std.bytes.Bytes) {
     for c in b { if !is_bare(c) { q.push(mut out, b); return } }
     if b.len == 0 { out.push_str("\"\"") } else { out.push_bytes(b) }
 }
 
 /// The comment before a node, every line gets a `#`.
-priv fn push_comment(t: byq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) {
+priv fn push_comment(t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) {
     let b: [u8] = t.bytes(src, t.extra(id).head)
     if b.len == 0 { return }
     let at: u64 = 0
     while at <= b.len {
         let end: u64 = std.bytes.find_byte(b, at, b.len, '\n')
-        let line: [u8] = byq.trim(b[at..end])
+        let line: [u8] = uq.trim(b[at..end])
         if !line.starts_with("#") { out.push_str("# ") }
         out.push_bytes(line)
         out.push_byte('\n')

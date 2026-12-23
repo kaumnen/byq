@@ -1,5 +1,5 @@
 /// Formats for one string: base64, uri and words for a shell. Ported from yq and Go's `encoding/base64` and `net/url`.
-namespace byq
+namespace uq
 
 priv const BASE64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 

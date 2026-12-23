@@ -54,7 +54,7 @@ func main() {
 }
 
 const file = `/// Unicode %s as in golang.org/x/text, printed by tests/ascii.go. Not for editing.
-namespace byq
+namespace uq
 
 /// What is left of characters in names of shell variables. For each run of them: the gap before it, its length minus
 /// one, the text and a space. One letter or digit is for the first in the run, the others have those after it.

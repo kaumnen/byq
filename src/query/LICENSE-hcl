@@ -1,5 +1,5 @@
 src/query/hcl_print.blood is a port of parts of github.com/hashicorp/hcl (v2.25.0,
-hclwrite), changed to Blood and to byq's needs. That file is under this license.
+hclwrite), changed to Blood and to uq's needs. That file is under this license.
 
 ----------------------------------------------------------------------
 Copyright IBM Corp. 2014, 2026

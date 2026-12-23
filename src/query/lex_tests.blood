@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 priv fn lex_ops(src: str) -> Vec<Op> fails { Bad, Unsupported } {
     let t: yaml.Tree = yaml.Tree.new()

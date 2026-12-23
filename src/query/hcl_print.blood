@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 /// Lays out HCL. Ported from github.com/hashicorp/hcl/v2/hclwrite, this file has the license of that: LICENSE-hcl
-namespace byq
+namespace uq
 
 @derive(Copy, Eq)
 pub enum HclKind { Name, Number, Text, Open, Close, Brace, EndBrace, Comma, Dot, Minus, Sign, Break }

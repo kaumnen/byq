@@ -1,6 +1,6 @@
 Parts of src/query are a port of Go's standard library (https://github.com/golang/go,
 go1.27.5): times, zones, regular expressions, csv, numbers, sorting and strings. They
-are changed to Blood and to byq's needs. src/query/shell_names.blood is made from
+are changed to Blood and to uq's needs. src/query/shell_names.blood is made from
 golang.org/x/text v0.45.0. This is the license of both.
 
 ----------------------------------------------------------------------

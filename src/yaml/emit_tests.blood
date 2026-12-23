@@ -1,4 +1,4 @@
-namespace byq.yaml
+namespace uq.yaml
 
 /// Adds a node after the last child of `up`, 0 for a root.
 priv fn test_node(mut t: Tree, up: u32, n: Node, text: str, x: Extra) -> u32 {
@@ -16,13 +16,13 @@ priv fn test_node(mut t: Tree, up: u32, n: Node, text: str, x: Extra) -> u32 {
 
 priv fn test_text(mut t: Tree, up: u32, text: str) -> u32 { test_node(mut t, up, Node {}, text, Extra {}) }
 
-priv fn print_tree(t: Tree, root: u32, look: Look) -> str fails { byq.Bad, std.Malformed } {
+priv fn print_tree(t: Tree, root: u32, look: Look) -> str fails { uq.Bad, std.Malformed } {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     emit(t, "", root, look, mut out)?
     out.to_str()?
 }
 
-priv fn print_one(n: Node, text: str) -> str fails { byq.Bad, std.Malformed } {
+priv fn print_one(n: Node, text: str) -> str fails { uq.Bad, std.Malformed } {
     let t: Tree = Tree.new()
     let id: u32 = test_node(mut t, 0, n, text, Extra {})
     print_tree(t, id, Look {})?
@@ -95,7 +95,7 @@ test "a bad anchor fails and leaves the output alone" {
     let id: u32 = test_node(mut t, 0, Node {}, "x", Extra { anchor })
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_str("before")
-    let failed: bool = try { emit(t, "", id, Look {}, mut out)?; false } catch { byq.Bad { .. } => true }
+    let failed: bool = try { emit(t, "", id, Look {}, mut out)?; false } catch { uq.Bad { .. } => true }
     assert failed
     assert out.to_str()? == "before"
 }

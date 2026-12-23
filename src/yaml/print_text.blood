@@ -1,5 +1,5 @@
 /// The printer's look at text: what a scalar can be printed as, escapes, tags. Ported from go-yaml v4.0.0.
-namespace byq.yaml
+namespace uq.yaml
 
 // what a scalar can be printed as
 /// has line breaks

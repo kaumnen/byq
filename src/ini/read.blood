@@ -1,5 +1,5 @@
 /// Ini to `Tree`. Ported from yq's decoder_ini.go and version 1.67.0 of go-ini/ini.
-namespace byq.ini
+namespace uq.ini
 
 pub struct Options {
     /// what can be between a key and its value, one byte each
@@ -19,7 +19,7 @@ priv struct Reader {
 }
 
 /// Reads all from `from` on, there is always a document.
-pub fn read(src: [u8], from: u64, o: Options, mut t: byq.yaml.Tree) -> u32 fails { byq.Bad, byq.Unsupported } {
+pub fn read(src: [u8], from: u64, o: Options, mut t: uq.yaml.Tree) -> u32 fails { uq.Bad, uq.Unsupported } {
     let r: Reader = Reader { file: new_file(mut t), o: o.clone(), at: from + mark_len(src[from..src.len]) }
     let root: u32 = r.file.section(mut t, src, r.file.default)?
     r.section = root
@@ -42,7 +42,7 @@ priv fn mark_len(b: [u8]) -> u64 {
 }
 
 @inline
-priv fn range(from: u64, to: u64) -> byq.yaml.Text { byq.yaml.Text { at: from.to_u32(), len: (to - from).to_u32() } }
+priv fn range(from: u64, to: u64) -> uq.yaml.Text { uq.yaml.Text { at: from.to_u32(), len: (to - from).to_u32() } }
 
 /// The end of the line at `r.at`, with its break.
 priv fn Reader.line_end(r: Reader, src: [u8]) -> u64 {
@@ -53,7 +53,7 @@ priv fn skip_space(src: [u8], from: u64, to: u64) -> u64 {
     let b: [u8] = src[0..to]
     let i: u64 = from
     while i < to {
-        let n: u64 = byq.space_len(b, i)
+        let n: u64 = uq.space_len(b, i)
         if n == 0 { break }
         i += n
     }
@@ -61,9 +61,9 @@ priv fn skip_space(src: [u8], from: u64, to: u64) -> u64 {
 }
 
 /// Without the space around it
-priv fn trimmed(src: [u8], from: u64, to: u64) -> byq.yaml.Text {
+priv fn trimmed(src: [u8], from: u64, to: u64) -> uq.yaml.Text {
     let start: u64 = skip_space(src, from, to)
-    range(start, start + byq.trim(src[start..to]).len)
+    range(start, start + uq.trim(src[start..to]).len)
 }
 
 /// Where the last `what` starts, or `to`.
@@ -77,59 +77,59 @@ priv fn find_last(src: [u8], from: u64, to: u64, what: [u8]) -> u64 {
 }
 
 /// `[name]`
-priv fn Reader.header(mut r: Reader, src: [u8], from: u64, mut t: byq.yaml.Tree) fails { byq.Bad } {
+priv fn Reader.header(mut r: Reader, src: [u8], from: u64, mut t: uq.yaml.Tree) fails { uq.Bad } {
     let end: u64 = find_last(src, from + 1, r.at, "]")
-    if end == r.at { fail byq.Bad { msg: "a section in the ini file has no ]" } }
+    if end == r.at { fail uq.Bad { msg: "a section in the ini file has no ]" } }
     r.section = r.file.section(mut t, src, range(from + 1, end))?
     r.count = 1
 }
 
-priv fn Reader.pair(mut r: Reader, src: [u8], from: u64, mut t: byq.yaml.Tree) fails { byq.Bad } {
+priv fn Reader.pair(mut r: Reader, src: [u8], from: u64, mut t: uq.yaml.Tree) fails { uq.Bad } {
     let key: Key = r.key(src, from)?
-    let name: byq.yaml.Text = key.name
+    let name: uq.yaml.Text = key.name
     if name.len == 1 && src[name.at] == '-' {
         name = t.keep("#${r.count}")
         r.count += 1
     }
-    let value: byq.yaml.Text = r.value(src, key.end, mut t)?
+    let value: uq.yaml.Text = r.value(src, key.end, mut t)?
     r.file.set(mut t, src, r.section, name, value)?
 }
 
 @derive(Copy)
 priv struct Key {
-    priv name: byq.yaml.Text
+    priv name: uq.yaml.Text
     /// where the value starts
     priv end: u64
 }
 
 /// The key at `from`, in the line before `r.at`.
-priv fn Reader.key(r: Reader, src: [u8], from: u64) -> Key fails { byq.Bad } {
+priv fn Reader.key(r: Reader, src: [u8], from: u64) -> Key fails { uq.Bad } {
     let line: [u8] = src[from..r.at]
     let quote: u64 = if line[0] == '`' { 1 } else if line[0] != '"' { 0 }
         else if line.len > 6 && line.starts_with("\"\"\"") { 3 } else { 1 }
     if quote == 0 {
         let end: u64 = r.delimiter(src, from)?
-        if end == from { fail byq.Bad { msg: "a key in the ini file is empty" } }
+        if end == from { fail uq.Bad { msg: "a key in the ini file is empty" } }
         return Key { name: trimmed(src, from, end), end: end + 1 }
     }
     let end: u64 = std.bytes.find(src, from + quote, r.at, line[0..quote])
-    if end >= r.at { fail byq.Bad { msg: "a key in the ini file has no closing quote" } }
+    if end >= r.at { fail uq.Bad { msg: "a key in the ini file has no closing quote" } }
     Key { name: trimmed(src, from + quote, end), end: r.delimiter(src, end + quote)? + 1 }
 }
 
-priv fn Reader.delimiter(r: Reader, src: [u8], from: u64) -> u64 fails { byq.Bad } {
+priv fn Reader.delimiter(r: Reader, src: [u8], from: u64) -> u64 fails { uq.Bad } {
     for i in from..r.at { if has(r.o.delimiters, src[i]) { return i } }
-    fail byq.Bad { msg: "a line in the ini file has no value" }
+    fail uq.Bad { msg: "a line in the ini file has no value" }
 }
 
 /// The value from `at` on, it can go on in the next lines.
-priv fn Reader.value(mut r: Reader, src: [u8], at: u64, mut t: byq.yaml.Tree) -> byq.yaml.Text fails { byq.Bad } {
+priv fn Reader.value(mut r: Reader, src: [u8], at: u64, mut t: uq.yaml.Tree) -> uq.yaml.Text fails { uq.Bad } {
     let from: u64 = skip_space(src, at, r.at)
-    if from == r.at { return byq.yaml.Text {} }
+    if from == r.at { return uq.yaml.Text {} }
     let line: [u8] = src[from..r.at]
     let quote: u64 = if line.len > 3 && line.starts_with("\"\"\"") { 3 } else if line[0] == '`' { 1 } else { 0 }
     if quote > 0 { return r.quoted(src, from + quote, line[0..quote])? }
-    let text: byq.yaml.Text = trimmed(src, from, r.at)
+    let text: uq.yaml.Text = trimmed(src, from, r.at)
     let end: u64 = from + text.len.to_u64()
     if src[end - 1] == '\\' { return r.continued(src, from, end - 1, mut t) }
     for i in from..end { if src[i] == '#' || src[i] == ';' { end = i; break } }
@@ -143,25 +143,25 @@ priv fn Reader.value(mut r: Reader, src: [u8], at: u64, mut t: byq.yaml.Tree) ->
 }
 
 /// Up to the last quotes in the first line that has some.
-priv fn Reader.quoted(mut r: Reader, src: [u8], from: u64, quote: [u8]) -> byq.yaml.Text fails { byq.Bad } {
+priv fn Reader.quoted(mut r: Reader, src: [u8], from: u64, quote: [u8]) -> uq.yaml.Text fails { uq.Bad } {
     let start: u64 = from
     loop {
         let end: u64 = find_last(src, start, r.at, quote)
         if end < r.at { return range(from, end) }
-        if r.at == src.len { fail byq.Bad { msg: "a value in the ini file has no closing quote" } }
+        if r.at == src.len { fail uq.Bad { msg: "a value in the ini file has no closing quote" } }
         start = r.at
         r.at = r.line_end(src)
     }
 }
 
 /// A line that ends in `\` goes on in the next one.
-priv fn Reader.continued(mut r: Reader, src: [u8], from: u64, to: u64, mut t: byq.yaml.Tree) -> byq.yaml.Text {
+priv fn Reader.continued(mut r: Reader, src: [u8], from: u64, to: u64, mut t: uq.yaml.Tree) -> uq.yaml.Text {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_bytes(src[from..to])
     while r.at < src.len {
         let start: u64 = r.at
         r.at = r.line_end(src)
-        let next: [u8] = byq.trim(src[start..r.at])
+        let next: [u8] = uq.trim(src[start..r.at])
         out.push_bytes(next)
         if !next.ends_with("\\") { break }
         out.truncate(out.len() - 1)

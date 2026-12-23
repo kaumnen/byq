@@ -1,5 +1,5 @@
 /// The type of a plain scalar, by go-yaml's rules.
-namespace byq.yaml
+namespace uq.yaml
 
 @inline(always)
 priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }

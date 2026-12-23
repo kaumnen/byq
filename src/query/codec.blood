@@ -1,5 +1,5 @@
 /// `to_yaml`, `@csvd` and the like, and which format has which reader and writer.
-namespace byq
+namespace uq
 
 /// How nodes are written.
 @derive(Copy)

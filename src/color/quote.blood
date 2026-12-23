@@ -1,5 +1,5 @@
 /// Quoted scalars, ported from goccy/go-yaml's scanner.go.
-namespace byq.color
+namespace uq.color
 
 priv fn end_quote(mut s: Scanner, column: i64) {
     add(mut s, .Quote, column)

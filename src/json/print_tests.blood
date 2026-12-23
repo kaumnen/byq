@@ -1,16 +1,16 @@
-namespace byq.json
+namespace uq.json
 
 priv fn json_of(yaml: str, indent: u32) -> str {
-    let t: byq.yaml.Tree = byq.yaml.Tree.new()
-    let p: byq.yaml.Parser = byq.yaml.Parser.new(0, 1)
+    let t: uq.yaml.Tree = uq.yaml.Tree.new()
+    let p: uq.yaml.Parser = uq.yaml.Parser.new(0, 1)
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_str(">")
     try {
         let .Some(id) = p.next(yaml, mut t)? else { return "nothing" }
         emit(t, yaml, id, indent, mut out)?
     } catch {
-        byq.Bad { .. } => { out.push_str("bad") }
-        byq.Unsupported { .. } => { out.push_str("unsupported") }
+        uq.Bad { .. } => { out.push_str("bad") }
+        uq.Unsupported { .. } => { out.push_str("unsupported") }
     }
     out.into_str_lossy()
 }

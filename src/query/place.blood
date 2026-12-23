@@ -1,5 +1,5 @@
 /// Operators about where a node is: paths, parents, keys, `del`.
-namespace byq
+namespace uq
 
 priv fn run_place(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
     match x.op {

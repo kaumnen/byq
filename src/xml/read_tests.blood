@@ -1,14 +1,14 @@
-namespace byq.xml
+namespace uq.xml
 
 priv fn yaml_with(xml: [u8], p: Prefs) -> str {
-    let t: byq.yaml.Tree = byq.yaml.Tree.new()
+    let t: uq.yaml.Tree = uq.yaml.Tree.new()
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     try {
         let id: u32 = read(xml, xml, 0, p, mut t)?
-        byq.yaml.emit(t, xml, id, byq.yaml.Look {}, mut out)?
+        uq.yaml.emit(t, xml, id, uq.yaml.Look {}, mut out)?
     } catch {
-        byq.Bad { .. } => { return "bad" }
-        byq.Unsupported { .. } => { return "unsupported" }
+        uq.Bad { .. } => { return "bad" }
+        uq.Unsupported { .. } => { return "unsupported" }
     }
     out.into_str_lossy()
 }

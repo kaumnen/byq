@@ -1,5 +1,5 @@
 /// What yq's `CandidateNode` can do.
-namespace byq
+namespace uq
 
 @inline
 pub fn Eval.text(e: Eval, x: yaml.Text) -> [u8] from { e } { e.t.bytes(e.src.view_of(), x) }

@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 priv fn lead_is(src: [u8], text: [u8], from: u64, line: u64) -> bool {
     let r: Lead = read_lead(src)

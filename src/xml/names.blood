@@ -1,7 +1,7 @@
 /// Which names Go's encoding/xml takes, ported from Go 1.27.
-namespace byq.xml
+namespace uq.xml
 
-// Ranges as in `byq.CharSet.unpack`.
+// Ranges as in `uq.CharSet.unpack`.
 
 /// characters a name can start with
 priv const NAME_FIRST: str = "w106I401Ib2F1N1v12:271q11`29`1314Mu1u2B6a6012101C1h116301010101A=;1^21;1`1>q121213K2721t1b1207b1f2J52k1I69c1c2241>1310?1{@q130J9`17212E161033_1112>1C5412E16111111O310C2@610121E16111430_10a17212E16112330N112`15321331101131323712h27121F1914c11`17121F1914a1011`17121F1?c11|4j11011<5x11102110206316121010211110119024x371]1s9b1:c1901112101114f101010;0101031305210101010313110e10902021711016e104080c]3x44v26E252b125271010101N2q11610321633254<5216f903120n22aq30I8Gp2<v2:d1pc7bjDw_3`z:"
@@ -17,11 +17,11 @@ priv fn is_name_byte(c: u8) -> bool {
 
 /// Go's `isName`
 pub struct Names {
-    priv first: byq.CharSet
-    priv more: byq.CharSet
+    priv first: uq.CharSet
+    priv more: uq.CharSet
 }
 
-pub fn Names.new() -> Names { Names { first: byq.CharSet.unpack(""), more: byq.CharSet.unpack("") } }
+pub fn Names.new() -> Names { Names { first: uq.CharSet.unpack(""), more: uq.CharSet.unpack("") } }
 
 /// `b` has only what `is_name_byte` takes.
 @inline
@@ -33,10 +33,10 @@ pub fn Names.takes(mut n: Names, b: [u8]) -> bool {
 
 @cold
 priv fn Names.takes_odd(mut n: Names, b: [u8]) -> bool {
-    if n.first.is_empty() { n = Names { first: byq.CharSet.unpack(NAME_FIRST), more: byq.CharSet.unpack(NAME_MORE) } }
+    if n.first.is_empty() { n = Names { first: uq.CharSet.unpack(NAME_FIRST), more: uq.CharSet.unpack(NAME_MORE) } }
     let i: u64 = 0
     while i < b.len {
-        let w: u64 = byq.json.char_len(b, i, b.len)
+        let w: u64 = uq.json.char_len(b, i, b.len)
         if w == 0 { return false }
         let c: u32 = char_at(b, i, w)
         if !n.first.has(c) && (i == 0 || !n.more.has(c)) { return false }

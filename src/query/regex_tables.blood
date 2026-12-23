@@ -1,5 +1,5 @@
 /// Unicode 17.0.0 as in Go 1.27, printed by tests/unicode.go. Not for editing.
-namespace byq
+namespace uq
 
 // Numbers have 5 bits per letter, low bits first. `0` to `O` end one, `]` to `|` go on.
 

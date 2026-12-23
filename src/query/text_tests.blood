@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 priv fn cased(b: [u8], upper: bool) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()

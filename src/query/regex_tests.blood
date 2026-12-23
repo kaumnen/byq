@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 priv fn compiles(pattern: [u8]) -> bool {
     GoRegex.compile(pattern) catch { Bad { .. } => return false, Unsupported { .. } => return false }

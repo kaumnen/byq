@@ -20,31 +20,31 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/blood
       - name: build
-        run: blood build byq.main -o byq
+        run: blood build uq.main -o uq
       - name: unit tests
         run: blood test
       - name: recorded results still match yq
         run: python3 tests/run.py "$(python3 tests/fetch.py)"
-      - name: compare byq with yq
+      - name: compare uq with yq
         run: |
-          python3 tests/run.py ./byq > result.txt || failed=1
+          python3 tests/run.py ./uq > result.txt || failed=1
           cat result.txt
           tail -2 result.txt >> "$GITHUB_STEP_SUMMARY"
           exit ${failed:-0}
       - name: compare what -i and -s do to files
         run: |
-          python3 tests/files.py ./byq
-          sudo python3 tests/files.py ./byq
+          python3 tests/files.py ./uq
+          sudo python3 tests/files.py ./uq
       - name: compare on mutated yaml
-        run: python3 tests/fuzz.py ./byq 60 "$GITHUB_RUN_NUMBER"
+        run: python3 tests/fuzz.py ./uq 60 "$GITHUB_RUN_NUMBER"
       - name: compare on random expressions
-        run: python3 tests/fuzz_query.py ./byq 60 "$GITHUB_RUN_NUMBER"
+        run: python3 tests/fuzz_query.py ./uq 60 "$GITHUB_RUN_NUMBER"
       - name: compare on mutated files of other formats
-        run: python3 tests/fuzz_formats.py ./byq 60 "$GITHUB_RUN_NUMBER"
+        run: python3 tests/fuzz_formats.py ./uq 60 "$GITHUB_RUN_NUMBER"
       - name: put it where the action looks for it
         run: |
-          dir="$RUNNER_TEMP/byq-$(./byq --version | sed 's/byq \([0-9.]*\),.*/\1/')/bin"
-          mkdir -p "$dir" && cp byq "$dir/"
+          dir="$RUNNER_TEMP/uq-$(./uq --version | sed 's/uq \([0-9.]*\),.*/\1/')/bin"
+          mkdir -p "$dir" && cp uq "$dir/"
           printf 'a:\n  b: [1, x y]\n' > sample.yml
       - id: action
         uses: ./
@@ -56,5 +56,5 @@ jobs:
           RESULT: ${{ steps.action.outputs.result }}
         run: |
           test "$RESULT" = "$(printf '[\n  1,\n  "x y"\n]')"
-          byq --version
-          yq --version | grep '^byq'
+          uq --version
+          yq --version | grep '^uq'

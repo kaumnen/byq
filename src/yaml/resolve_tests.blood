@@ -1,4 +1,4 @@
-namespace byq.yaml
+namespace uq.yaml
 
 priv fn all_are(tag: u16, values: Vec<str>) -> bool {
     for v in values { if resolve(v) != tag { return false } }

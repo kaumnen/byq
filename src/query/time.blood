@@ -1,5 +1,5 @@
 /// Go's times: parsing and printing with a layout, durations. Ported from Go 1.27.5, see LICENSE-go.
-namespace byq
+namespace uq
 
 /// The layout yq uses when there is no `with_dtf`.
 pub const RFC3339: str = "2006-01-02T15:04:05Z07:00"

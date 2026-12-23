@@ -1,5 +1,5 @@
 /// Finds nodes: `.a`, `.[1]`, `.[]`, `..` and slices.
-namespace byq
+namespace uq
 
 /// How keys are compared.
 @derive(Copy, Eq)

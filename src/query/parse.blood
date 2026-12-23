@@ -1,5 +1,5 @@
 /// Turns tokens into a tree, by yq's `lexer.go`, `expression_postfix.go` and `expression_parser.go`.
-namespace byq
+namespace uq
 
 priv const SUGAR_ROOT: i64 = 0
 priv const SUGAR_ARRAY_TO_MAP: i64 = 1

@@ -2,7 +2,7 @@
 ///
 /// The first rule that matches wins, not the longest, and a word can end anywhere:
 /// `ascii_downcase` is `as` and then an error, `keysdel` is `keys` and `del`.
-namespace byq
+namespace uq
 
 @derive(Copy, Eq)
 priv enum LexKind {

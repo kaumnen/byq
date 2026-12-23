@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 test "numbers keep how they are written" {
     provide { Sealed } {

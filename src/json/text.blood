@@ -1,5 +1,5 @@
 /// What the JSON printer and reader share.
-namespace byq.json
+namespace uq.json
 
 /// goccy/go-json fails when arrays and objects are nested deeper. Printing them takes yq too long to find out.
 priv const MAX_DEPTH: u64 = 10000

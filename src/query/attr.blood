@@ -1,5 +1,5 @@
 /// Operators for what else a node has: style, tag, comments, anchor, line.
-namespace byq
+namespace uq
 
 priv fn run_attr(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
     match x.op {

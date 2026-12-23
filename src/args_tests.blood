@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 priv fn args(line: str) -> Opts needs { std.sys.Fs } fails { Bad, Unsupported } {
     parse_args(line.split(" "))?
@@ -24,7 +24,7 @@ test "flags in every form" {
     }
 }
 
-test "what yq refuses and what byq can't do yet" {
+test "what yq refuses and what uq can't do yet" {
     provide { std.sys.Fs.Empty } {
         assert refuses("--nope . x") == "bad"
         assert refuses("-n . x") == "bad"

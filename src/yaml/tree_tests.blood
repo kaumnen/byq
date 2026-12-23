@@ -1,4 +1,4 @@
-namespace byq.yaml
+namespace uq.yaml
 
 test "text comes from the input or the side buffer" {
     let t: Tree = Tree.new()

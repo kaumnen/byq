@@ -39,7 +39,7 @@ jobs:
       - uses: actions/checkout@v7
       - name: the tag is the version
         if: github.ref_type == 'tag'
-        run: grep -F "\"byq ${GITHUB_REF_NAME#v}, works like yq" src/help.blood
+        run: grep -F "\"uq ${GITHUB_REF_NAME#v}, works like yq" src/help.blood
       - uses: ./.github/actions/blood
       - name: install musl and qemu
         if: runner.os == 'Linux'
@@ -49,22 +49,22 @@ jobs:
           CPU: ${{ matrix.cpu }}
         run: |
           if [ -n "$CPU" ]; then export BLOOD_CPU="$CPU"; fi
-          blood build byq.main -o byq ${{ matrix.target }}
-          file byq
+          blood build uq.main -o uq ${{ matrix.target }}
+          file uq
       - name: compare with yq
         run: |
-          python3 tests/run.py ./byq
-          python3 tests/files.py ./byq
-          python3 tests/fuzz.py ./byq 20 "$GITHUB_RUN_NUMBER"
-          python3 tests/fuzz_query.py ./byq 20 "$GITHUB_RUN_NUMBER"
-          python3 tests/fuzz_formats.py ./byq 20 "$GITHUB_RUN_NUMBER"
+          python3 tests/run.py ./uq
+          python3 tests/files.py ./uq
+          python3 tests/fuzz.py ./uq 20 "$GITHUB_RUN_NUMBER"
+          python3 tests/fuzz_query.py ./uq 20 "$GITHUB_RUN_NUMBER"
+          python3 tests/fuzz_formats.py ./uq 20 "$GITHUB_RUN_NUMBER"
       - name: run it on an old processor
         if: matrix.old
         run: |
-          printf '#!/bin/sh\nexec ${{ matrix.old }} %s/byq "$@"\n' "$PWD" > old
+          printf '#!/bin/sh\nexec ${{ matrix.old }} %s/uq "$@"\n' "$PWD" > old
           chmod +x old
           python3 tests/run.py ./old
-      - run: release/pack.sh byq ${{ matrix.name }}
+      - run: release/pack.sh uq ${{ matrix.name }}
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
@@ -79,7 +79,7 @@ jobs:
       packages: write
     env:
       GH_TOKEN: ${{ github.token }}
-      IMAGE: ghcr.io/kaumnen/byq
+      IMAGE: ghcr.io/kaumnen/uq
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -89,18 +89,18 @@ jobs:
       - name: checksums and formula
         run: |
           release/licenses.sh > dist/LICENSES.txt
-          (cd dist && sha256sum byq_* > checksums.txt && cat checksums.txt)
+          (cd dist && sha256sum uq_* > checksums.txt && cat checksums.txt)
           version=${GITHUB_REF_NAME#v}
-          release/formula.sh "$version" dist/checksums.txt | tee byq.rb
+          release/formula.sh "$version" dist/checksums.txt | tee uq.rb
       - name: install with homebrew
         run: |
           eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-          release/try-formula.sh byq.rb
+          release/try-formula.sh uq.rb
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - name: try the images
         run: |
-          chmod +x dist/byq_linux_*64
+          chmod +x dist/uq_linux_*64
           printf 'a: {b: 2}\n' > sample.yml
           for arch in amd64 arm64; do
             docker buildx build -q --load --platform linux/$arch -f release/Dockerfile -t try-$arch .
@@ -118,7 +118,7 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx build --push --platform linux/amd64,linux/arm64 -f release/Dockerfile \
             -t "$IMAGE:$version" -t "$IMAGE:${version%%.*}" -t "$IMAGE:latest" \
-            --label org.opencontainers.image.source=https://github.com/kaumnen/byq \
+            --label org.opencontainers.image.source=https://github.com/kaumnen/uq \
             --label org.opencontainers.image.description="Fast drop-in for yq" \
             --label org.opencontainers.image.version="$version" .
       - name: move the tag for the action
@@ -132,6 +132,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASER_TOKEN }}
         run: |
-          sha=$(gh api repos/kaumnen/homebrew-tap/contents/byq.rb --jq .sha 2>/dev/null) || sha=
-          gh api -X PUT repos/kaumnen/homebrew-tap/contents/byq.rb -f message="byq $GITHUB_REF_NAME" \
-            -f content="$(base64 -w0 byq.rb)" ${sha:+-f sha="$sha"} --jq .commit.html_url
+          sha=$(gh api repos/kaumnen/homebrew-tap/contents/uq.rb --jq .sha 2>/dev/null) || sha=
+          gh api -X PUT repos/kaumnen/homebrew-tap/contents/uq.rb -f message="uq $GITHUB_REF_NAME" \
+            -f content="$(base64 -w0 uq.rb)" ${sha:+-f sha="$sha"} --jq .commit.html_url

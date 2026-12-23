@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run byq and the real yq on mutated yaml until they differ: fuzz.py BINARY [SECONDS] [SEED] [FILE...]
+"""Run uq and the real yq on mutated yaml until they differ: fuzz.py BINARY [SECONDS] [SEED] [FILE...]
 
 Without files it mutates the documents from cases.jsonl, with files it mutates pieces of those."""
 import collections, json, os, random, subprocess, sys, tempfile, textwrap, time
@@ -58,12 +58,12 @@ def execute(binary, args, text):
 
 def compare(binary, job, seconds, seed):
     """Runs what `job(rnd)` makes, arguments and input, with both until the time is up."""
-    byq, yq = os.path.abspath(binary), fetch.yq()
+    uq, yq = os.path.abspath(binary), fetch.yq()
     rnd, count, wrong = random.Random(seed), collections.Counter(), []
 
     def check(job):
         args, text = job
-        return args, text, execute(yq, args, text), execute(byq, args, text)
+        return args, text, execute(yq, args, text), execute(uq, args, text)
 
     end = time.time() + seconds
     with ThreadPoolExecutor(os.cpu_count()) as pool:
@@ -76,7 +76,7 @@ def compare(binary, job, seconds, seed):
     for args, text, want, got in wrong[:10]:
         print(f"{' '.join(args)} on {text!r}")
         print(f"  yq   exit {want[0]} {want[1]!r}")
-        print(f"  byq  exit {got[0]} {got[1]!r} {got[2].decode('utf-8', 'replace').strip()[:200]}")
+        print(f"  uq  exit {got[0]} {got[1]!r} {got[2].decode('utf-8', 'replace').strip()[:200]}")
     print(f"seed {seed}: {count['same']} same, {count['unsupported']} unsupported, {count['wrong']} wrong")
     sys.exit(1 if wrong else 0)
 

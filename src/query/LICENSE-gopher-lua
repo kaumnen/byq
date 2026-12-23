@@ -1,5 +1,5 @@
 src/query/lua_read.blood is a port of parts of gopher-lua (https://github.com/yuin/gopher-lua,
-v1.1.2), changed to Blood and to byq's needs. This is its license.
+v1.1.2), changed to Blood and to uq's needs. This is its license.
 
 ----------------------------------------------------------------------
 The MIT License (MIT)

@@ -1,9 +1,9 @@
 /// Text that is not UTF-8. Ported from golang.org/x/text v0.45.0 (encoding/htmlindex, encoding/charmap).
-namespace byq.xml
+namespace uq.xml
 
 priv const UTF8_NAMES: str = "unicode-1-1-utf-8 unicode11utf8 unicode20utf8 utf-8 utf8 x-unicode20utf8"
 
-/// Charsets with more than one byte for a character, byq can't read them.
+/// Charsets with more than one byte for a character, uq can't read them.
 priv const WIDE_NAMES: str = """
     big5 big5-hkscs cn-big5 csbig5 x-x-big5 cseucpkdfmtjapanese euc-jp x-euc-jp cseuckr csksc56011987 euc-kr
     iso-ir-149 korean ks_c_5601-1987 ks_c_5601-1989 ksc5601 ksc_5601 windows-949 gb18030 chinese csgb2312
@@ -46,7 +46,7 @@ priv const CHARSETS: str = """
     """
 
 /// `b` as UTF-8, none when it can stay as it is.
-priv fn decode(b: [u8], charset: [u8]) -> Option<std.bytes.Bytes> fails { byq.Bad, byq.Unsupported } {
+priv fn decode(b: [u8], charset: [u8]) -> Option<std.bytes.Bytes> fails { uq.Bad, uq.Unsupported } {
     let name: str = std.text.ascii_lower_str(std.text.from_utf8_lossy(charset).trim())
     if has_word(UTF8_NAMES, name) {
         if b.is_valid_utf8() { return .None }
@@ -60,8 +60,8 @@ priv fn decode(b: [u8], charset: [u8]) -> Option<std.bytes.Bytes> fails { byq.Ba
         let line: [u8] = all[from..to]
         if has_word(line, name) { return from_single(b, line) }
     }
-    if has_word(WIDE_NAMES, name) || !charset.is_ascii() { fail byq.Unsupported { what: "the charset $name" } }
-    fail byq.Bad { msg: "unsupported charset: $name" }
+    if has_word(WIDE_NAMES, name) || !charset.is_ascii() { fail uq.Unsupported { what: "the charset $name" } }
+    fail uq.Bad { msg: "unsupported charset: $name" }
 }
 
 /// Is `word` one of the words in `line`? Not the last one without something after it.
@@ -83,8 +83,8 @@ priv fn from_single(b: [u8], line: [u8]) -> Option<std.bytes.Bytes> {
     let chars: Vec<u32> = []
     let at: u64 = (std.bytes.rfind_byte(line, ' ') ?? 0) + 1
     while at < line.len {
-        let c: u32 = byq.re_number(line, mut at)
-        for k in 0..=byq.re_number(line, mut at) { chars.push(if c == 0 { 0xfffd } else { c + k }) }
+        let c: u32 = uq.re_number(line, mut at)
+        for k in 0..=uq.re_number(line, mut at) { chars.push(if c == 0 { 0xfffd } else { c + k }) }
     }
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len + b.len / 4)
     while i < b.len {

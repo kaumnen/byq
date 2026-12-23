@@ -1,15 +1,15 @@
-namespace byq.json
+namespace uq.json
 
 /// Every document as compact JSON.
 priv fn read_all(input: [u8]) -> str {
-    let t: byq.yaml.Tree = byq.yaml.Tree.new()
+    let t: uq.yaml.Tree = uq.yaml.Tree.new()
     let r: Reader = Reader.new(0)
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     try {
         while r.next(input, mut t)? is .Some(id) { emit(t, input, id, 0, mut out)? }
     } catch {
-        byq.Bad { .. } => { out.push_str("bad") }
-        byq.Unsupported { .. } => { out.push_str("unsupported") }
+        uq.Bad { .. } => { out.push_str("bad") }
+        uq.Unsupported { .. } => { out.push_str("unsupported") }
     }
     out.into_str_lossy()
 }
@@ -40,12 +40,12 @@ test "strings that are not in the input as they are" {
 }
 
 test "nodes know their parents and keys" {
-    let t: byq.yaml.Tree = byq.yaml.Tree.new()
+    let t: uq.yaml.Tree = uq.yaml.Tree.new()
     let r: Reader = Reader.new(0)
     assert r.next("{\"a\": [1, {}], \"b\": 2}", mut t)? == .Some(1)
     // in the order of the input: map, a, list, 1, {}, b, 2
     let parents: Vec<u32> = [0, 1, 1, 3, 3, 1, 1]
-    let keys: Vec<u32> = [0, byq.yaml.IS_KEY, 2, byq.yaml.AT_INDEX, byq.yaml.AT_INDEX | 1, byq.yaml.IS_KEY, 6]
+    let keys: Vec<u32> = [0, uq.yaml.IS_KEY, 2, uq.yaml.AT_INDEX, uq.yaml.AT_INDEX | 1, uq.yaml.IS_KEY, 6]
     for i in 0..7 {
         assert t.nodes[i + 1].parent == parents[i]
         assert t.nodes[i + 1].key == keys[i]

@@ -1,5 +1,5 @@
 /// Variables for a shell: `a_b='x y'`. Ported from yq.
-namespace byq
+namespace uq
 
 /// `unwrap` leaves out quotes that a shell does not need.
 pub fn Eval.write_shell(mut e: Eval, id: u32, unwrap: bool, mut out: std.bytes.Bytes) fails { Unsupported } {

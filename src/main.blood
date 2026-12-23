@@ -1,6 +1,6 @@
-namespace byq
+namespace uq
 
-/// exit code for anything yq can do and byq can't yet
+/// exit code for anything yq can do and uq can't yet
 pub const UNSUPPORTED: u8 = 3
 
 /// Output is written out when there is this much of it.
@@ -196,7 +196,7 @@ priv fn start() needs { World, std.sys.Stdio, Posix, std.os.Libc } fails { Bad, 
 pub fn main() -> u8 needs { World, std.sys.Stdio, std.os.Libc } {
     try { provide { Posix } { start()? }; 0 } catch {
         Bad { msg } => { std.sys.Stdio.eprintln("Error: $msg"); 1 }
-        Unsupported { what } => { std.sys.Stdio.eprintln("Error: byq does not support $what yet"); UNSUPPORTED }
+        Unsupported { what } => { std.sys.Stdio.eprintln("Error: uq does not support $what yet"); UNSUPPORTED }
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Error: could not write output"); 1 }
     }
 }

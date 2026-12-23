@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare byq with the real yq on mutated files of all formats: fuzz_formats.py BINARY [SECONDS] [SEED] [FORMAT]"""
+"""Compare uq with the real yq on mutated files of all formats: fuzz_formats.py BINARY [SECONDS] [SEED] [FORMAT]"""
 import random, sys
 from fuzz import TOKENS, compare, mutate, seeds
 

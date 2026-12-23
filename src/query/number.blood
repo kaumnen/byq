@@ -1,5 +1,5 @@
 /// Numbers the way Go and yq read and print them. Ported from yq's lib.go and Go's strconv.
-namespace byq
+namespace uq
 
 /// How yq prints an integer again after arithmetic.
 @derive(Copy, Eq)

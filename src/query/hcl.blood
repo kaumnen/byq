@@ -1,5 +1,5 @@
 /// HCL, only for output. Ported from yq.
-namespace byq
+namespace uq
 
 /// between the keys of a path
 priv const HCL_PATH: u8 = 0x1e

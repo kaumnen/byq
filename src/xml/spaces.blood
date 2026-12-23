@@ -1,11 +1,11 @@
 /// Namespaces and matching end tags. Ported from Go 1.27's encoding/xml, its `Decoder.Token`.
-namespace byq.xml
+namespace uq.xml
 
 /// `xmlns:prefix="url"`, without a prefix for `xmlns="url"`
 @derive(Copy)
 priv struct Binding {
-    priv prefix: byq.yaml.Text = byq.yaml.Text {}
-    priv url: byq.yaml.Text = byq.yaml.Text {}
+    priv prefix: uq.yaml.Text = uq.yaml.Text {}
+    priv url: uq.yaml.Text = uq.yaml.Text {}
 }
 
 @derive(Copy)
@@ -20,13 +20,13 @@ pub struct Spaces {
     priv levels: Vec<Level> = []
     priv bindings: Vec<Binding> = []
     /// the url of `xml:`
-    priv xml: byq.yaml.Text = byq.yaml.Text {}
+    priv xml: uq.yaml.Text = uq.yaml.Text {}
 }
 
 pub fn Spaces.new() -> Spaces { Spaces {} }
 
 /// An element starts.
-pub fn Spaces.push(mut s: Spaces, src: [u8], mut t: byq.yaml.Tree, name: Name, attrs: Vec<Attr>) {
+pub fn Spaces.push(mut s: Spaces, src: [u8], mut t: uq.yaml.Tree, name: Name, attrs: Vec<Attr>) {
     if s.xml.len == 0 { s.xml = t.keep("http://www.w3.org/XML/1998/namespace") }
     s.levels.push(Level { name, bindings: s.bindings.len().to_u32() })
     for i in 0..attrs.len() {
@@ -40,8 +40,8 @@ pub fn Spaces.push(mut s: Spaces, src: [u8], mut t: byq.yaml.Tree, name: Name, a
 }
 
 /// Go's `translate`: the namespace of a name, its prefix when nobody says what that is.
-pub fn Spaces.find(s: Spaces, src: [u8], t: byq.yaml.Tree, name: Name, element: bool) -> byq.yaml.Text {
-    let prefix: byq.yaml.Text = name.space()
+pub fn Spaces.find(s: Spaces, src: [u8], t: uq.yaml.Tree, name: Name, element: bool) -> uq.yaml.Text {
+    let prefix: uq.yaml.Text = name.space()
     let b: [u8] = t.bytes(src, prefix)
     if b.eq("xmlns") || (b.len == 0 && (!element || t.bytes(src, name.text).eq("xmlns"))) { return prefix }
     if b.eq("xml") { return s.xml }
@@ -54,19 +54,19 @@ pub fn Spaces.find(s: Spaces, src: [u8], t: byq.yaml.Tree, name: Name, element: 
 }
 
 /// Go's `popElement`. False when the end tag still has to find its element.
-pub fn Spaces.pop(mut s: Spaces, src: [u8], t: byq.yaml.Tree, name: Name, strict: bool) -> bool fails { byq.Bad } {
+pub fn Spaces.pop(mut s: Spaces, src: [u8], t: uq.yaml.Tree, name: Name, strict: bool) -> bool fails { uq.Bad } {
     let n: u64 = s.levels.len()
-    if n == 0 { fail byq.Bad { msg: "unexpected end element in XML" } }
+    if n == 0 { fail uq.Bad { msg: "unexpected end element in XML" } }
     let l: Level = s.levels[n - 1]
     let has_bindings: bool = s.bindings.len().to_u32() > l.bindings
     if !t.bytes(src, l.name.local()).eq(t.bytes(src, name.local())) {
         // Go trips over its own bindings then
-        if strict || has_bindings { fail byq.Bad { msg: "an end tag in XML has the wrong name" } }
+        if strict || has_bindings { fail uq.Bad { msg: "an end tag in XML has the wrong name" } }
         s.levels.truncate(n - 1)
         return false
     }
     if !t.bytes(src, l.name.space()).eq(t.bytes(src, name.space())) {
-        fail byq.Bad { msg: "an end tag in XML has the wrong prefix" }
+        fail uq.Bad { msg: "an end tag in XML has the wrong prefix" }
     }
     s.levels.truncate(n - 1)
     s.bindings.truncate(l.bindings.to_u64())
@@ -74,6 +74,6 @@ pub fn Spaces.pop(mut s: Spaces, src: [u8], t: byq.yaml.Tree, name: Name, strict
 }
 
 /// At the end of the input all have to be closed.
-pub fn Spaces.end(s: Spaces) fails { byq.Bad } {
-    if s.levels.len() > 0 { fail byq.Bad { msg: "XML ends before all elements do" } }
+pub fn Spaces.end(s: Spaces) fails { uq.Bad } {
+    if s.levels.len() > 0 { fail uq.Bad { msg: "XML ends before all elements do" } }
 }

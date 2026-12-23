@@ -1,22 +1,22 @@
 /// What `--help` and `--version` print.
-namespace byq
+namespace uq
 
 /// Scripts look for yq's name and version in this line.
-pub const VERSION: str = "byq 0.0.0, works like yq (https://github.com/mikefarah/yq/) version v4.55.1\n"
+pub const VERSION: str = "uq 0.0.0, works like yq (https://github.com/mikefarah/yq/) version v4.55.1\n"
 
-pub const HELP: str = "byq reads, changes and converts yaml, json, xml, toml, ini, lua, properties, csv and tsv. It takes the expressions and flags of yq v4:
+pub const HELP: str = "uq reads, changes and converts yaml, json, xml, toml, ini, lua, properties, csv and tsv. It takes the expressions and flags of yq v4:
 https://mikefarah.gitbook.io/yq/
 
 Usage:
-  byq [flags] [expression] [file]...
-  byq eval-all [flags] [expression] [file]...    read all files, then run the expression once
+  uq [flags] [expression] [file]...
+  uq eval-all [flags] [expression] [file]...    read all files, then run the expression once
 
 Examples:
-  byq '.stuff' file.yml                          print the node \"stuff\"
-  byq -i '.stuff = \"foo\"' file.yml               change a file in place
-  byq -o json file.yml                           yaml to json
-  cat file.yml | byq '.a.b'                      read from a pipe
-  byq -n '.a.b = \"cat\"'                          make a new document
+  uq '.stuff' file.yml                          print the node \"stuff\"
+  uq -i '.stuff = \"foo\"' file.yml               change a file in place
+  uq -o json file.yml                           yaml to json
+  cat file.yml | uq '.a.b'                      read from a pipe
+  uq -n '.a.b = \"cat\"'                          make a new document
 
 Flags:
   -i, --inplace                       write the result back to the first file
@@ -70,5 +70,5 @@ Flags:
   -h, --help
   -V, --version
 
-What yq can do and byq can't do yet ends with exit code 3.
+What yq can do and uq can't do yet ends with exit code 3.
 "

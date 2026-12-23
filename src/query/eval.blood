@@ -1,7 +1,7 @@
 /// Runs a parsed expression on nodes. A port of the engine of yq v4.55.1.
-namespace byq
+namespace uq
 
-/// What operators may reach outside of byq.
+/// What operators may reach outside of uq.
 pub bundle World = { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live }
 
 /// Nodes an operator works on or gives back: a range of `Eval.pool`. Two of the same range are the same list.

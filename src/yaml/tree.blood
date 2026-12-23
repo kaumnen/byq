@@ -1,5 +1,5 @@
 /// The yaml tree: nodes in one flat list, text as ranges of the input or of a side buffer.
-namespace byq.yaml
+namespace uq.yaml
 
 /// Set in `Text.at` when the text is in `Tree.side` and not in the input.
 pub const SIDE: u32 = 0x8000_0000

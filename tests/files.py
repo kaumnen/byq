@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare what byq and the real yq leave on disk with -i and -s: files.py BINARY"""
+"""Compare what uq and the real yq leave on disk with -i and -s: files.py BINARY"""
 import os, stat, subprocess, sys, tempfile
 import fetch
 from run import UNSUPPORTED
@@ -213,7 +213,7 @@ def main():
         what = "same" if want == got else "unsupported" if got[0] == UNSUPPORTED else "wrong"
         count[what] += 1
         if what == "wrong":
-            print(f"{args}\n  yq   {want}\n  byq  {got}")
+            print(f"{args}\n  yq   {want}\n  uq  {got}")
     print(", ".join(f"{n} {what}" for what, n in count.items()))
     sys.exit(count["wrong"] > 0)
 

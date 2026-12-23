@@ -1,5 +1,5 @@
 /// Reads the command line the way yq does.
-namespace byq
+namespace uq
 
 pub struct Opts {
     pub help: bool = false

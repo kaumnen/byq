@@ -1,5 +1,5 @@
 /// Block scalars, ported from goccy/go-yaml's scanner.go and context.go.
-namespace byq.color
+namespace uq.color
 
 /// The block scalar the scanner is in. Columns are 0 when there is none yet.
 @derive(Copy)

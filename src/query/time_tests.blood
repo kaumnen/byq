@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 /// `CET-1CEST` with a first change in 1980, before that it is `LMT`.
 priv fn time_test_file() -> Vec<u8> {

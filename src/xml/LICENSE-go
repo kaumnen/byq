@@ -1,5 +1,5 @@
 src/xml is a port of parts of yq and of Go: encoding/xml (https://github.com/golang/go,
-go1.27.5) and golang.org/x/text v0.45.0 (encoding), changed to Blood and to byq's needs.
+go1.27.5) and golang.org/x/text v0.45.0 (encoding), changed to Blood and to uq's needs.
 This is the license of both Go packages.
 
 ----------------------------------------------------------------------

@@ -3,7 +3,7 @@
 /// go-yaml checks its input piece by piece, so what is before a bad byte can still be parsed. It also
 /// looks for a byte order mark at the start of its buffer and not where it reads. Both only matter for
 /// inputs with such bytes, `Parser.slow` is set for these.
-namespace byq.yaml
+namespace uq.yaml
 
 /// Offset of the first byte that is not fine, or of a byte order mark. The length when all is fine.
 @overflow(wrap)
@@ -48,7 +48,7 @@ priv fn char_error_text(e: u8) -> str {
     }
 }
 
-pub fn Parser.begin(mut p: Parser, src: [u8]) fails { byq.Bad } {
+pub fn Parser.begin(mut p: Parser, src: [u8]) fails { uq.Bad } {
     p.begun = true
     if !p.whole { p.line_end = std.num.min(std.bytes.find_byte(src, p.pos, src.len, '\n') + 1, src.len) }
     p.raw = p.pos
@@ -84,7 +84,7 @@ priv fn read_end(src: [u8], line_end: u64, from: u64, room: u64) -> u64 {
 
 /// Reads until `n` characters are there, or fails at a bad one.
 @cold
-pub fn Parser.read_more(mut p: Parser, src: [u8], n: u64) fails { byq.Bad } {
+pub fn Parser.read_more(mut p: Parser, src: [u8], n: u64) fails { uq.Bad } {
     let want: u64 = p.pos - p.wide + n
     if p.got >= want { return }
     p.buf_at = p.pos
@@ -98,7 +98,7 @@ pub fn Parser.read_more(mut p: Parser, src: [u8], n: u64) fails { byq.Bad } {
             if e != 0 {
                 let what: str = char_error_text(e)
                 let off: u64 = p.raw
-                fail byq.Bad { msg: "offset $off: $what" }
+                fail uq.Bad { msg: "offset $off: $what" }
             }
             p.raw += width(src[p.raw])
             p.got += 1
@@ -110,5 +110,5 @@ pub fn Parser.read_more(mut p: Parser, src: [u8], n: u64) fails { byq.Bad } {
 /// `need` for looking ahead, where go-yaml drops the error and finds it again later.
 @cold
 pub fn Parser.can_read(mut p: Parser, src: [u8], n: u64) -> bool {
-    try { p.read_more(src, n)?; true } catch { byq.Bad { .. } => false }
+    try { p.read_more(src, n)?; true } catch { uq.Bad { .. } => false }
 }

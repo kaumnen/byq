@@ -1,5 +1,5 @@
 /// Properties files. Ported from yq and github.com/magiconair/properties.
-namespace byq
+namespace uq
 
 @derive(Copy)
 priv struct Prop {

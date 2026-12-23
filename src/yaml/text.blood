@@ -1,5 +1,5 @@
 /// Characters, by go-yaml's rules. Reads past the end give 0, as in its buffer.
-namespace byq.yaml
+namespace uq.yaml
 
 @inline(always)
 priv fn at(src: [u8], i: u64) -> u8 { if i < src.len { src[i] } else { 0 } }

@@ -1,5 +1,5 @@
 /// Lua files that are only data. Ported from yq and github.com/yuin/gopher-lua, which runs them as a program.
-namespace byq
+namespace uq
 
 @derive(Copy, Eq)
 priv enum LuaKind { Nil, No, Yes, Number, Text, Table }

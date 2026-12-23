@@ -1,4 +1,4 @@
-namespace byq.color
+namespace uq.color
 
 /// The colors as `<32>` and `</>`.
 priv fn painted(b: [u8]) -> str {

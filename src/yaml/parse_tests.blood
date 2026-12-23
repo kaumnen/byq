@@ -1,4 +1,4 @@
-namespace byq.yaml
+namespace uq.yaml
 
 /// One node per value: kind or text, then what else is set.
 priv fn show(t: Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) {
@@ -31,8 +31,8 @@ priv fn parsed(text: str) -> str fails { std.Malformed } {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
         let r: Option<u32> = try { p.next(src, mut t)? } catch {
-            byq.Bad { msg } => { out.push_str("!$msg"); break }
-            byq.Unsupported { what } => { out.push_str("?$what"); break }
+            uq.Bad { msg } => { out.push_str("!$msg"); break }
+            uq.Unsupported { what } => { out.push_str("?$what"); break }
         }
         let .Some(root) = r else { break }
         show(t, src, root, mut out)
@@ -114,7 +114,7 @@ test "input that starts further down" {
     let src: str = "# x\na: [\n"
     let t: Tree = Tree.new()
     let p: Parser = Parser.new(4, 2)
-    let msg: str = try { p.next(src, mut t)?; "" } catch { byq.Bad { msg } => msg, byq.Unsupported { what } => what }
+    let msg: str = try { p.next(src, mut t)?; "" } catch { uq.Bad { msg } => msg, uq.Unsupported { what } => what }
     assert msg.starts_with("L3.C1: ")
 }
 

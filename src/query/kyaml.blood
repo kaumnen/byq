@@ -1,5 +1,5 @@
 /// Kyaml: yaml with brackets, commas and quotes everywhere. Ported from yq.
-namespace byq
+namespace uq
 
 pub fn Eval.write_kyaml(e: Eval, id: u32, how: How, mut out: std.bytes.Bytes) {
     put_lead(mut out, e.text(e.origin(id).lead), how.no_doc, how.colors)

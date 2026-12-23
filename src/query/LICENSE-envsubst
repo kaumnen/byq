@@ -1,5 +1,5 @@
 src/query/envsubst.blood is a port of a8m/envsubst (https://github.com/a8m/envsubst,
-v1.4.3), changed to Blood and to byq's needs. This is its license.
+v1.4.3), changed to Blood and to uq's needs. This is its license.
 
 ----------------------------------------------------------------------
 MIT License

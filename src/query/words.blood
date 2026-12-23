@@ -1,5 +1,5 @@
 /// The words of the expression language.
-namespace byq
+namespace uq
 
 priv struct LexWord {
     /// `?` is an optional underscore. After a `(` comes an argument.

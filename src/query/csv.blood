@@ -1,5 +1,5 @@
 /// Csv and tsv. Ported from yq and Go's `encoding/csv`.
-namespace byq
+namespace uq
 
 /// Go fails with other separators, but only when there is a row.
 priv fn is_comma(c: u8) -> bool { c != 0 && c != '"' && c != '\r' && c != '\n' }

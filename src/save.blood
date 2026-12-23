@@ -1,5 +1,5 @@
 /// Replaces a file for `-i`: all of the new text goes to a file next to it, which then takes its name.
-namespace byq
+namespace uq
 
 pub extern service Posix {
     fn fgetxattr(fd: i32, name: std.ffi.CStr, mut value: [u8]) -> i64 fails { std.os.Errno } = "fgetxattr";

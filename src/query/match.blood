@@ -1,5 +1,5 @@
 /// Operators with regular expressions.
-namespace byq
+namespace uq
 
 priv struct Compiled {
     priv pattern: Vec<u8>

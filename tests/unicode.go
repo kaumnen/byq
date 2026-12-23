@@ -168,7 +168,7 @@ func main() {
 	fmt.Print(middle, folds(), "\"\n")
 }
 
-const head = `namespace byq
+const head = `namespace uq
 
 // Numbers have 5 bits per letter, low bits first. ` + "`" + `0` + "`" + ` to ` + "`" + `O` + "`" + ` end one, ` + "`" + `]` + "`" + ` to ` + "`" + `|` + "`" + ` go on.
 

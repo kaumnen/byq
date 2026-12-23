@@ -1,14 +1,14 @@
 /// `Tree` to ini. Ported from yq's encoder_ini.go and version 1.67.0 of go-ini/ini.
-namespace byq.ini
+namespace uq.ini
 
 /// Prints one node, aliases have to be gone. Comments, lists and all below the second level are lost.
-pub fn emit(mut t: byq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) fails { byq.Bad } {
+pub fn emit(mut t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) fails { uq.Bad } {
     if t.nodes[id].kind is .Scalar {
         out.push_bytes(t.bytes(src, t.nodes[id].text))
         out.push_byte('\n')
         return
     }
-    if !(t.nodes[id].kind is .Map) { fail byq.Bad { msg: "only a map can be the root of an ini file" } }
+    if !(t.nodes[id].kind is .Map) { fail uq.Bad { msg: "only a map can be the root of an ini file" } }
     let f: File = collect(mut t, src, id)?
     let section: u32 = t.nodes[f.sections].child
     let first: bool = true
@@ -30,19 +30,19 @@ pub fn emit(mut t: byq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) 
 }
 
 /// Sorts what is in a map into sections.
-priv fn collect(mut t: byq.yaml.Tree, src: [u8], id: u32) -> File fails { byq.Bad } {
+priv fn collect(mut t: uq.yaml.Tree, src: [u8], id: u32) -> File fails { uq.Bad } {
     let f: File = new_file(mut t)
     let default: u32 = f.section(mut t, src, f.default)?
     let k: u32 = t.nodes[id].child
     while k != 0 {
         let v: u32 = t.nodes[k].next
-        let name: byq.yaml.Text = t.nodes[k].text
+        let name: uq.yaml.Text = t.nodes[k].text
         if t.nodes[v].kind is .Scalar { f.set(mut t, src, default, name, t.nodes[v].text)? }
         if t.nodes[v].kind is .Map {
             let section: u32 = f.section(mut t, src, name)?
             let inner: u32 = t.nodes[v].child
             while inner != 0 {
-                let value: byq.yaml.Node = t.nodes[t.nodes[inner].next]
+                let value: uq.yaml.Node = t.nodes[t.nodes[inner].next]
                 if value.kind is .Scalar { f.set(mut t, src, section, t.nodes[inner].text, value.text)? }
                 inner = value.next
             }
@@ -53,7 +53,7 @@ priv fn collect(mut t: byq.yaml.Tree, src: [u8], id: u32) -> File fails { byq.Ba
 }
 
 /// `key = value`, with the `=` in one column.
-priv fn print_keys(t: byq.yaml.Tree, src: [u8], map: u32, mut out: std.bytes.Bytes) {
+priv fn print_keys(t: uq.yaml.Tree, src: [u8], map: u32, mut out: std.bytes.Bytes) {
     let width: u64 = 0
     let k: u32 = t.nodes[map].child
     while k != 0 {
@@ -92,5 +92,5 @@ priv fn key_quote(b: [u8]) -> str {
 priv fn value_quote(b: [u8]) -> str {
     if has(b, '\n') || has(b, '`') { return "\"\"\"" }
     if has(b, '#') || has(b, ';') { return "`" }
-    if byq.trim(b).len != b.len { "\"" } else { "" }
+    if uq.trim(b).len != b.len { "\"" } else { "" }
 }

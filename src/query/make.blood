@@ -1,5 +1,5 @@
 /// Operators that make and change nodes: `[..]`, `{..}`, `=`, `|=`, `*`, and those that pair up two lists.
-namespace byq
+namespace uq
 
 /// Runs both sides and calls `calc` for every pair of results. yq's `crossFunction`
 priv fn op_cross(mut e: Eval, c: Ctx, x: Exp, when_empty: bool) -> Ctx needs { World } fails { Bad, Unsupported } {

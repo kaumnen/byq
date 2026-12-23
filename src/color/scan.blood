@@ -1,6 +1,6 @@
 /// Splits text into the tokens that goccy/go-yaml sees. Ported from its scanner.go and context.go, with all the text
 /// it loses or prints twice.
-namespace byq.color
+namespace uq.color
 
 /// How the indent of a line compares with the last `:`, `-` or `?`.
 @derive(Copy, Eq)

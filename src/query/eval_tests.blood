@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 /// Nothing outside of the test.
 priv bundle Sealed = {

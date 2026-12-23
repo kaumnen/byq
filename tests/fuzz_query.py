@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run byq and the real yq on random expressions until they differ: fuzz_query.py BINARY [SECONDS] [SEED] [OP_FILTER]
+"""Run uq and the real yq on random expressions until they differ: fuzz_query.py BINARY [SECONDS] [SEED] [OP_FILTER]
 
 OP_FILTER is a comma list like map,|=,style=,index. Every expression then has at least one of them."""
 import collections, json, os, random, re, shlex, sys, time
@@ -894,9 +894,9 @@ def size(case):
     return len(render(case.tree).replace('"a"', ".")) + sum(map(len, [*case.flags, case.doc, case.doc2]))
 
 
-def check(yq, byq, case, timeout=TIMEOUT):
+def check(yq, uq, case, timeout=TIMEOUT):
     row = recorded(case)
-    got = execute(byq, row, HERE, timeout)
+    got = execute(uq, row, HERE, timeout)
     if got[0] == UNSUPPORTED:
         return "unsupported", None, got
     want = execute(yq, row, HERE, TIMEOUT)
@@ -905,7 +905,7 @@ def check(yq, byq, case, timeout=TIMEOUT):
     return verdict({"exit": want[0], "stdout": want[1]}, *got[:2]), want, got
 
 
-def shrink(yq, byq, case, want, got):
+def shrink(yq, uq, case, want, got):
     """a small case that goes wrong with the same exit codes"""
     timeout = 1 if got[0] == "timeout" else TIMEOUT
     until, tried, before = time.time() + 20, set(), None
@@ -915,7 +915,7 @@ def shrink(yq, byq, case, want, got):
             key = str(recorded(new))
             if size(new) < size(case) and key not in tried and time.time() < until:
                 tried.add(key)
-                kind, *results = check(yq, byq, new, timeout)
+                kind, *results = check(yq, uq, new, timeout)
                 if kind == "wrong" and [r[0] for r in results] == [want[0], got[0]]:
                     return new, *results
 
@@ -941,7 +941,7 @@ def shell(case, binaries):
 def main():
     if len(sys.argv) not in (2, 3, 4, 5):
         sys.exit(__doc__)
-    byq, yq = os.path.abspath(sys.argv[1]), fetch.yq()
+    uq, yq = os.path.abspath(sys.argv[1]), fetch.yq()
     seconds, seed = float((sys.argv[2:] or ["30"])[0]), int((sys.argv[3:] or ["1"])[0])
     wanted = {NAMES.get(plain_name(op), op) for op in "".join(sys.argv[4:]).split(",") if op}
     known = {"glob", "traverse", "*+", "*?", "*n", "*d", "*c"}.union(*(row[4] for rows in TABLES.values() for row in rows))
@@ -962,7 +962,7 @@ def main():
                 case = make(maker, docs)
                 if not wanted or wanted & operators(render(case.tree)):
                     cases.append(case)
-            for case, (kind, want, got) in zip(cases, pool.map(lambda case: check(yq, byq, case), cases)):
+            for case, (kind, want, got) in zip(cases, pool.map(lambda case: check(yq, uq, case), cases)):
                 count[kind] += 1
                 used = operators(render(case.tree))
                 if kind == "same":
@@ -973,12 +973,12 @@ def main():
                     wrong.append((like(used, (want[0], got[0])) > 0, size(case), len(wrong), (case, want, got)))
             wrong.sort()
             todo = [job for seen, _, _, job in wrong if not seen][:8] or [job for *_, job in wrong[:2]]
-            for case, want, got in pool.map(lambda job: shrink(yq, byq, *job), todo):
+            for case, want, got in pool.map(lambda job: shrink(yq, uq, *job), todo):
                 found.setdefault((frozenset(operators(render(case.tree))), (want[0], got[0])), (case, want, got))
     for _, (case, want, got) in sorted(found.items(), key=lambda f: (like(*f[0]), size(f[1][0])))[:10]:
-        print(shell(case, [yq, byq]))
+        print(shell(case, [yq, uq]))
         print(f"  yq   exit {want[0]} {want[1][:500]!r}")
-        print(f"  byq  exit {got[0]} {got[1][:500]!r} {got[2].strip()[:200]}")
+        print(f"  uq  exit {got[0]} {got[1][:500]!r} {got[2].strip()[:200]}")
     never = sorted((-n, op) for op, n in unsupported.items() if op not in same)
     if never:
         more = f" and {len(never) - 50} more" if len(never) > 50 else ""

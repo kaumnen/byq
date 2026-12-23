@@ -1,5 +1,5 @@
 /// Colors for yaml and json, the way yq has goccy/go-yaml print them. Ported from its printer.go and token.go.
-namespace byq.color
+namespace uq.color
 
 /// What the color of a token depends on.
 @derive(Copy, Eq)
@@ -118,7 +118,7 @@ priv fn digits_kind(b: [u8], neg: bool, dot: bool) -> Kind {
     if base != 0 { return if fits(b[2..b.len], base, max) { .Other } else { .Text } }
     if dot {
         let signed: bool = b[0] == '+' || b[0] == '-'
-        return if !(neg && signed) && byq.go_parse_float(b) is .Some(_) { .Value } else { .Text }
+        return if !(neg && signed) && uq.go_parse_float(b) is .Some(_) { .Value } else { .Text }
     }
     if b.len > 1 && b[0] == '0' { return if fits(b, 8, max) { .Other } else { .Text } }
     if fits(b, 10, max) { .Value } else { .Text }

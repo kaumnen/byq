@@ -1,5 +1,5 @@
 /// Go's `strconv.Quote`, `%q` in its formats.
-namespace byq
+namespace uq
 
 /// Knows which characters Go shows as they are.
 pub struct Quoter { priv shown: Vec<ReRange> = [] }

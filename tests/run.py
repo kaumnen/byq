@@ -4,7 +4,7 @@ import collections, json, os, shlex, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-UNSUPPORTED = 3  # byq's exit code for "yq can do this, byq can't yet"
+UNSUPPORTED = 3  # uq's exit code for "yq can do this, uq can't yet"
 
 
 def argv(case):
@@ -60,7 +60,7 @@ def main():
         if kind == "wrong":
             print(f"{case['id']}: {shlex.join(argv(case))}")
             print(f"  yq   exit {case['exit']} {case['stdout']!r}")
-            print(f"  byq  exit {code} {stdout!r} {stderr.strip()[:200]}")
+            print(f"  uq  exit {code} {stdout!r} {stderr.strip()[:200]}")
         elif kind == "unsupported" and wanted:
             print(f"{case['id']}: unsupported: {stderr.strip()[:200]}")
     print(f"{count['same']} of {len(cases)} same as yq ({100 * count['same'] / len(cases):.1f}%)")

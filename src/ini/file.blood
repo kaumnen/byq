@@ -1,5 +1,5 @@
 /// The sections of an ini file. A name is there once, what comes later goes to the first one.
-namespace byq.ini
+namespace uq.ini
 
 /// So many `%(name)s` of a value are replaced, one after another.
 priv const MAX_NAMES: u32 = 99
@@ -7,62 +7,62 @@ priv const MAX_NAMES: u32 = 99
 priv const MAX_VALUE: u64 = 1 << 24
 
 pub struct File {
-    priv keys: byq.yaml.Index
+    priv keys: uq.yaml.Index
     /// a map from names to sections, each is a map
     priv sections: u32
     /// name of the section for what comes before the others
-    priv default: byq.yaml.Text
+    priv default: uq.yaml.Text
 }
 
-priv fn new_file(mut t: byq.yaml.Tree) -> File {
-    let map: u32 = t.add(byq.yaml.Node { kind: .Map, tag: byq.yaml.TAG_MAP })
-    File { keys: byq.yaml.Index.new(), sections: map, default: t.keep("DEFAULT") }
+priv fn new_file(mut t: uq.yaml.Tree) -> File {
+    let map: u32 = t.add(uq.yaml.Node { kind: .Map, tag: uq.yaml.TAG_MAP })
+    File { keys: uq.yaml.Index.new(), sections: map, default: t.keep("DEFAULT") }
 }
 
 /// The section with this name, a new one if there is none.
-pub fn File.section(mut f: File, mut t: byq.yaml.Tree, src: [u8], name: byq.yaml.Text) -> u32 fails { byq.Bad } {
-    if name.len == 0 { fail byq.Bad { msg: "a section of an ini file has no name" } }
-    let found: byq.yaml.Found = f.keys.find(t, src, f.sections, name)
+pub fn File.section(mut f: File, mut t: uq.yaml.Tree, src: [u8], name: uq.yaml.Text) -> u32 fails { uq.Bad } {
+    if name.len == 0 { fail uq.Bad { msg: "a section of an ini file has no name" } }
+    let found: uq.yaml.Found = f.keys.find(t, src, f.sections, name)
     if found.key != 0 { return t.nodes[found.key].next }
-    let map: u32 = t.add(byq.yaml.Node { kind: .Map, tag: byq.yaml.TAG_MAP })
+    let map: u32 = t.add(uq.yaml.Node { kind: .Map, tag: uq.yaml.TAG_MAP })
     f.keys.add(mut t, src, f.sections, found.last, name, map)
     map
 }
 
-pub fn File.set(mut f: File, mut t: byq.yaml.Tree, src: [u8], section: u32, name: byq.yaml.Text, text: byq.yaml.Text)
-    fails { byq.Bad } {
-    if name.len == 0 { fail byq.Bad { msg: "a key of an ini file has no name" } }
-    let found: byq.yaml.Found = f.keys.find(t, src, section, name)
+pub fn File.set(mut f: File, mut t: uq.yaml.Tree, src: [u8], section: u32, name: uq.yaml.Text, text: uq.yaml.Text)
+    fails { uq.Bad } {
+    if name.len == 0 { fail uq.Bad { msg: "a key of an ini file has no name" } }
+    let found: uq.yaml.Found = f.keys.find(t, src, section, name)
     if found.key != 0 {
         put_text(mut t, src, t.nodes[found.key].next, text)
         return
     }
-    let value: u32 = t.add(byq.yaml.Node {})
+    let value: u32 = t.add(uq.yaml.Node {})
     put_text(mut t, src, value, text)
     f.keys.add(mut t, src, section, found.last, name, value)
 }
 
-priv fn put_text(mut t: byq.yaml.Tree, src: [u8], id: u32, text: byq.yaml.Text) {
+priv fn put_text(mut t: uq.yaml.Tree, src: [u8], id: u32, text: uq.yaml.Text) {
     t.nodes[id].text = text
-    t.nodes[id].tag = if t.bytes(src, text).eq("<<") { byq.yaml.TAG_MERGE } else { byq.yaml.TAG_STR }
+    t.nodes[id].tag = if t.bytes(src, text).eq("<<") { uq.yaml.TAG_MERGE } else { uq.yaml.TAG_STR }
 }
 
 /// Makes one map of all: the default section with the others behind its keys.
-pub fn File.join(f: File, mut t: byq.yaml.Tree, root: u32) {
+pub fn File.join(f: File, mut t: uq.yaml.Tree, root: u32) {
     let next: u32 = t.nodes[root].next
     let last: u32 = t.nodes[root].child
     if last != 0 { while t.nodes[last].next != 0 { last = t.nodes[last].next } }
     if last == 0 { t.nodes[root].child = next } else { t.nodes[last].next = next }
-    t.nodes[root] = byq.yaml.Node { next: 0, parent: 0, key: 0, ..t.nodes[root] }
+    t.nodes[root] = uq.yaml.Node { next: 0, parent: 0, key: 0, ..t.nodes[root] }
     while next != 0 { t.nodes[next].parent = root; next = t.nodes[next].next }
 }
 
 // `%(name)s` in a value stands for the value of another key.
 
-pub fn File.expand(mut f: File, mut t: byq.yaml.Tree, src: [u8]) fails { byq.Unsupported } {
+pub fn File.expand(mut f: File, mut t: uq.yaml.Tree, src: [u8]) fails { uq.Unsupported } {
     // they all get what was there before
     let ids: Vec<u32> = []
-    let texts: Vec<byq.yaml.Text> = []
+    let texts: Vec<uq.yaml.Text> = []
     let section: u32 = t.nodes[f.sections].child
     while section != 0 {
         let map: u32 = t.nodes[section].next
@@ -80,25 +80,25 @@ pub fn File.expand(mut f: File, mut t: byq.yaml.Tree, src: [u8]) fails { byq.Uns
     for i in 0..ids.len() { put_text(mut t, src, ids[i], texts[i]) }
 }
 
-priv fn File.expanded(mut f: File, mut t: byq.yaml.Tree, src: [u8], section: u32, id: u32) -> byq.yaml.Text
-    fails { byq.Unsupported } {
+priv fn File.expanded(mut f: File, mut t: uq.yaml.Tree, src: [u8], section: u32, id: u32) -> uq.yaml.Text
+    fails { uq.Unsupported } {
     let b: Vec<u8> = t.bytes(src, t.nodes[id].text).to_vec()
     for _ in 0..MAX_NAMES {
         let .Some(at) = find_name(b) else { break }
         let end: u64 = std.bytes.find_byte(b, at, b.len(), ')')
-        let name: byq.yaml.Text = t.keep(b.view_range(at + 2, end))
+        let name: uq.yaml.Text = t.keep(b.view_range(at + 2, end))
         let other: u32 = f.lookup(t, src, section, name)
         if other == 0 || other == id { other = f.lookup(t, src, t.nodes[f.sections].child, name) }
         if other == 0 { break }
         b = replaced(b, b.view_range(at, end + 2), t.bytes(src, t.nodes[other].text))
-        if b.len() > MAX_VALUE { fail byq.Unsupported { what: "ini values this long" } }
+        if b.len() > MAX_VALUE { fail uq.Unsupported { what: "ini values this long" } }
     }
     t.keep(b)
 }
 
 /// The value of a key in a section, or in `a` when the section is `a.b`. 0 for none.
-priv fn File.lookup(mut f: File, t: byq.yaml.Tree, src: [u8], section: u32, key: byq.yaml.Text) -> u32 {
-    let name: byq.yaml.Text = t.nodes[section].text
+priv fn File.lookup(mut f: File, t: uq.yaml.Tree, src: [u8], section: u32, key: uq.yaml.Text) -> u32 {
+    let name: uq.yaml.Text = t.nodes[section].text
     let map: u32 = t.nodes[section].next
     loop {
         let found: u32 = if map == 0 { 0 } else { f.keys.find(t, src, map, key).key }

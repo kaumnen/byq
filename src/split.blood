@@ -1,5 +1,5 @@
 /// `--split-exp`: every result goes to a file of its own.
-namespace byq
+namespace uq
 
 /// The name of the file for a result, `index` counts them.
 priv fn split_name(mut e: Eval, id: u32, exp: u32, index: u64, format: Format) -> str

@@ -1,5 +1,5 @@
 /// `Tree` to text. Ported from go-yaml v4.0.0, its desolver, serializer and emitter in one walk.
-namespace byq.yaml
+namespace uq.yaml
 
 @derive(Copy)
 pub struct Look {
@@ -10,7 +10,7 @@ pub struct Look {
 
 /// Prints one node and all below it, but not its foot comment: yq prints that one itself.
 /// Leaves `out` as it was when it fails.
-pub fn emit(t: Tree, src: [u8], root: u32, look: Look, mut out: std.bytes.Bytes) fails { byq.Bad } {
+pub fn emit(t: Tree, src: [u8], root: u32, look: Look, mut out: std.bytes.Bytes) fails { uq.Bad } {
     let from: u64 = out.len()
     let p: Printer = Printer {
         step: std.num.min(std.num.max(look.indent, 2), 9).to_i64(),
@@ -19,9 +19,9 @@ pub fn emit(t: Tree, src: [u8], root: u32, look: Look, mut out: std.bytes.Bytes)
         stack: [PrintLevel {}],
     }
     try { p.walk(t, src, root, mut out)? } catch {
-        byq.Bad { msg } => {
+        uq.Bad { msg } => {
             out.truncate(from)
-            fail byq.Bad { msg }
+            fail uq.Bad { msg }
         }
     }
 }
@@ -185,7 +185,7 @@ priv fn Printer.deeper(mut p: Printer, flow: bool, in_items: bool, compact: bool
     }
 }
 
-priv fn Printer.walk(mut p: Printer, t: Tree, src: [u8], root: u32, mut out: std.bytes.Bytes) fails { byq.Bad } {
+priv fn Printer.walk(mut p: Printer, t: Tree, src: [u8], root: u32, mut out: std.bytes.Bytes) fails { uq.Bad } {
     let id: u32 = root
     loop {
         p.node(t, src, id, mut out)?
@@ -217,7 +217,7 @@ priv fn is_hollow(t: Tree, n: Node) -> bool {
     n.child == 0 || (n.kind is .Map && t.nodes[n.child].next == 0)
 }
 
-priv fn Printer.node(mut p: Printer, t: Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) fails { byq.Bad } {
+priv fn Printer.node(mut p: Printer, t: Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) fails { uq.Bad } {
     let n: Node = t.nodes[id]
     let top: u64 = p.stack.len() - 1
     let is_key: bool = p.stack[top].place is .Key
@@ -255,7 +255,7 @@ priv fn Printer.node(mut p: Printer, t: Tree, src: [u8], id: u32, mut out: std.b
     p.tag = TAG_AUTO
     if n.kind is .Alias {
         p.anchor = n.text
-        if n.text.len == 0 { fail byq.Bad { msg: "alias value must not be empty" } }
+        if n.text.len == 0 { fail uq.Bad { msg: "alias value must not be empty" } }
         check_anchor(t, src, n.text)?
         p.place_node(t, src, n, "", mut out)
         return
@@ -271,9 +271,9 @@ priv fn Printer.node(mut p: Printer, t: Tree, src: [u8], id: u32, mut out: std.b
 
 /// Text that is not utf-8 goes out as base64.
 @cold
-priv fn Printer.binary(mut p: Printer, t: Tree, src: [u8], n: Node, v: [u8], mut out: std.bytes.Bytes) fails { byq.Bad } {
-    if p.tag == TAG_BINARY { fail byq.Bad { msg: "explicitly tagged !!binary data must be base64-encoded" } }
-    if p.tag != TAG_AUTO { fail byq.Bad { msg: "cannot marshal invalid UTF-8 data with a tag" } }
+priv fn Printer.binary(mut p: Printer, t: Tree, src: [u8], n: Node, v: [u8], mut out: std.bytes.Bytes) fails { uq.Bad } {
+    if p.tag == TAG_BINARY { fail uq.Bad { msg: "explicitly tagged !!binary data must be base64-encoded" } }
+    if p.tag != TAG_AUTO { fail uq.Bad { msg: "cannot marshal invalid UTF-8 data with a tag" } }
     let text: std.bytes.Bytes = print_base64(v)
     let b: [u8] = text.view_of()
     p.tag = TAG_BINARY
@@ -303,15 +303,15 @@ priv fn Printer.desolve(mut p: Printer, v: [u8], n: Node) {
         else if style & LITERAL != 0 { LITERAL } else { FOLDED }
 }
 
-priv fn check_anchor(t: Tree, src: [u8], x: Text) fails { byq.Bad } {
+priv fn check_anchor(t: Tree, src: [u8], x: Text) fails { uq.Bad } {
     if x.len == 0 { return }
     let b: [u8] = t.bytes(src, x)
     for c in b {
         if c <= 0x20 || c >= 0x7f || c == ',' || c == '[' || c == ']' || c == '{' || c == '}' {
-            fail byq.Bad { msg: "anchor value must contain valid characters only" }
+            fail uq.Bad { msg: "anchor value must contain valid characters only" }
         }
     }
-    if b[b.len - 1] == ':' { fail byq.Bad { msg: "anchor value must contain valid characters only" } }
+    if b[b.len - 1] == ':' { fail uq.Bad { msg: "anchor value must contain valid characters only" } }
 }
 
 /// Prints a node with everything its place in the collection asks for.

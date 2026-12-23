@@ -1,5 +1,5 @@
 /// `+`, `-`, `*`, `/`, `%`, `<` and friends, `min`, `max`, `to_number` and the operators for dates.
-namespace byq
+namespace uq
 
 /// yq does not make longer strings with `*`.
 priv const LONGEST_REPEAT: i64 = 10 * 1024 * 1024

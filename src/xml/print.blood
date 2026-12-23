@@ -1,5 +1,5 @@
 /// `Tree` to XML. Ported from yq's encoder_xml.go and Go 1.27's encoding/xml.
-namespace byq.xml
+namespace uq.xml
 
 /// yq writes blocks of this size
 priv const BLOCK: u64 = 4096
@@ -22,7 +22,7 @@ priv struct Writer {
 priv struct Frame {
     priv node: u32
     /// of the element, or of all in the list
-    priv name: byq.yaml.Text
+    priv name: uq.yaml.Text
     /// the next key or item
     priv next: u32
     /// the last key, its foot comment is still to come
@@ -34,11 +34,11 @@ priv struct Frame {
 priv enum Which { Head, Line, Both, Foot }
 
 /// Prints one node, `lead` is what yq cut off before the document. When it fails a part of it may be in `out`.
-pub fn emit(t: byq.yaml.Tree, src: [u8], id: u32, lead: [u8], p: Prefs, indent: u32, mut out: std.bytes.Bytes)
-    fails { byq.Bad, byq.Unsupported } {
+pub fn emit(t: uq.yaml.Tree, src: [u8], id: u32, lead: [u8], p: Prefs, indent: u32, mut out: std.bytes.Bytes)
+    fails { uq.Bad, uq.Unsupported } {
     let w: Writer = Writer { indent: indent.to_u64(), from: out.len(), names: Names.new() }
-    let n: byq.yaml.Node = t.nodes[id]
-    if n.kind is .Map && n.tag == byq.yaml.TAG_MAP {
+    let n: uq.yaml.Node = t.nodes[id]
+    if n.kind is .Map && n.tag == uq.yaml.TAG_MAP {
         let k: u32 = n.child
         while k != 0 {
             let value: u32 = t.nodes[k].next
@@ -53,10 +53,10 @@ pub fn emit(t: byq.yaml.Tree, src: [u8], id: u32, lead: [u8], p: Prefs, indent: 
     match n.kind {
         .Map => { w.document(t, src, id, p, mut out)?; out.push_byte('\n') }
         .Scalar => escape(t.bytes(src, n.text), false, mut out)
-        .Alias => fail byq.Unsupported { what: "an alias in XML" }
+        .Alias => fail uq.Unsupported { what: "an alias in XML" }
         .Seq => {
-            if n.tag == byq.yaml.TAG_MAP { fail byq.Unsupported { what: "a list with the tag !!map in XML" } }
-            fail byq.Bad { msg: "cannot encode a list to XML - only maps can be encoded" }
+            if n.tag == uq.yaml.TAG_MAP { fail uq.Unsupported { what: "a list with the tag !!map in XML" } }
+            fail uq.Bad { msg: "cannot encode a list to XML - only maps can be encoded" }
         }
     }
 }
@@ -66,8 +66,8 @@ priv fn is_declaration(key: [u8], p: Prefs) -> bool {
 }
 
 /// yq's `encodeTopLevelMap`
-priv fn Writer.document(mut w: Writer, t: byq.yaml.Tree, src: [u8], id: u32, p: Prefs, mut out: std.bytes.Bytes)
-    fails { byq.Bad, byq.Unsupported } {
+priv fn Writer.document(mut w: Writer, t: uq.yaml.Tree, src: [u8], id: u32, p: Prefs, mut out: std.bytes.Bytes)
+    fails { uq.Bad, uq.Unsupported } {
     notes(t, src, id, .Both, mut out)?
     let k: u32 = t.nodes[id].child
     while k != 0 {
@@ -75,7 +75,7 @@ priv fn Writer.document(mut w: Writer, t: byq.yaml.Tree, src: [u8], id: u32, p: 
         let before: u64 = out.len()
         notes(t, src, k, .Both, mut out)?
         if out.len() > before { out.push_byte('\n') }
-        let name: byq.yaml.Text = t.nodes[k].text
+        let name: uq.yaml.Text = t.nodes[k].text
         let key: [u8] = t.bytes(src, name)
         if !is_declaration(key, p) {
             let text: [u8] = t.bytes(src, t.nodes[value].text)
@@ -94,8 +94,8 @@ priv fn Writer.document(mut w: Writer, t: byq.yaml.Tree, src: [u8], id: u32, p: 
 }
 
 /// Prints `id` as `<name>..</name>`, a list as one for each item.
-priv fn Writer.element(mut w: Writer, t: byq.yaml.Tree, src: [u8], id: u32, name: byq.yaml.Text, p: Prefs,
-    mut out: std.bytes.Bytes) fails { byq.Bad, byq.Unsupported } {
+priv fn Writer.element(mut w: Writer, t: uq.yaml.Tree, src: [u8], id: u32, name: uq.yaml.Text, p: Prefs,
+    mut out: std.bytes.Bytes) fails { uq.Bad, uq.Unsupported } {
     let stack: Vec<Frame> = []
     w.enter(t, src, id, name, p, mut stack, mut out)?
     while stack.len() > 0 {
@@ -118,7 +118,7 @@ priv fn Writer.element(mut w: Writer, t: byq.yaml.Tree, src: [u8], id: u32, name
         stack[top].next = t.nodes[value].next
         stack[top].key = f.next
         notes(t, src, f.next, .Both, mut out)?
-        let key: byq.yaml.Text = t.nodes[f.next].text
+        let key: uq.yaml.Text = t.nodes[f.next].text
         let b: [u8] = t.bytes(src, key)
         let text: [u8] = t.bytes(src, t.nodes[value].text)
         if std.bytes.starts_with(b, p.proc) { w.proc(b[p.proc.len..b.len], text, mut out)? }
@@ -133,9 +133,9 @@ priv fn Writer.element(mut w: Writer, t: byq.yaml.Tree, src: [u8], id: u32, name
 
 /// Prints a scalar, or what comes before the first thing in a map or list.
 @inline
-priv fn Writer.enter(mut w: Writer, t: byq.yaml.Tree, src: [u8], id: u32, name: byq.yaml.Text, p: Prefs,
-    mut stack: Vec<Frame>, mut out: std.bytes.Bytes) fails { byq.Bad, byq.Unsupported } {
-    let n: byq.yaml.Node = t.nodes[id]
+priv fn Writer.enter(mut w: Writer, t: uq.yaml.Tree, src: [u8], id: u32, name: uq.yaml.Text, p: Prefs,
+    mut stack: Vec<Frame>, mut out: std.bytes.Bytes) fails { uq.Bad, uq.Unsupported } {
+    let n: uq.yaml.Node = t.nodes[id]
     let b: [u8] = t.bytes(src, name)
     match n.kind {
         .Scalar => {
@@ -159,7 +159,7 @@ priv fn Writer.enter(mut w: Writer, t: byq.yaml.Tree, src: [u8], id: u32, name: 
             notes(t, src, id, .Both, mut out)?
             stack.push(Frame { node: id, name, next: n.child })
         }
-        .Alias => fail byq.Unsupported { what: "an alias in XML" }
+        .Alias => fail uq.Unsupported { what: "an alias in XML" }
     }
 }
 
@@ -170,22 +170,22 @@ priv fn is_attribute(key: [u8], p: Prefs) -> bool {
         && !std.bytes.starts_with(key, p.proc)
 }
 
-priv fn check_attributes(t: byq.yaml.Tree, src: [u8], map: u32, p: Prefs) fails { byq.Bad, byq.Unsupported } {
+priv fn check_attributes(t: uq.yaml.Tree, src: [u8], map: u32, p: Prefs) fails { uq.Bad, uq.Unsupported } {
     let k: u32 = t.nodes[map].child
     while k != 0 {
         let value: u32 = t.nodes[k].next
         if is_attribute(t.bytes(src, t.nodes[k].text), p) {
             match t.nodes[value].kind {
                 .Scalar => {}
-                .Alias => fail byq.Unsupported { what: "an alias in XML" }
-                _ => fail byq.Bad { msg: "cannot use a map or list as attribute, only scalars are supported" }
+                .Alias => fail uq.Unsupported { what: "an alias in XML" }
+                _ => fail uq.Bad { msg: "cannot use a map or list as attribute, only scalars are supported" }
             }
         }
         k = t.nodes[value].next
     }
 }
 
-priv fn attributes(t: byq.yaml.Tree, src: [u8], map: u32, p: Prefs, mut out: std.bytes.Bytes) {
+priv fn attributes(t: uq.yaml.Tree, src: [u8], map: u32, p: Prefs, mut out: std.bytes.Bytes) {
     let k: u32 = t.nodes[map].child
     while k != 0 {
         let value: u32 = t.nodes[k].next
@@ -205,8 +205,8 @@ priv fn attributes(t: byq.yaml.Tree, src: [u8], map: u32, p: Prefs, mut out: std
 
 /// `<name`
 @inline
-priv fn Writer.open(mut w: Writer, name: [u8], mut out: std.bytes.Bytes) fails { byq.Bad } {
-    if name.len == 0 { fail byq.Bad { msg: "an XML element needs a name" } }
+priv fn Writer.open(mut w: Writer, name: [u8], mut out: std.bytes.Bytes) fails { uq.Bad } {
+    if name.len == 0 { fail uq.Bad { msg: "an XML element needs a name" } }
     w.new_line(mut out)
     w.depth += 1
     w.opened = true
@@ -239,15 +239,15 @@ priv fn Writer.new_line(mut w: Writer, mut out: std.bytes.Bytes) {
 
 /// `<?name text?>`
 priv fn Writer.proc(mut w: Writer, name: [u8], text: [u8], mut out: std.bytes.Bytes)
-    fails { byq.Bad, byq.Unsupported } {
+    fails { uq.Bad, uq.Unsupported } {
     if name.eq("xml") && out.len() > w.from {
         // it depends on what is left of the last block
-        if out.len() - w.from >= BLOCK { fail byq.Unsupported { what: "<?xml ..?> late in the output" } }
-        fail byq.Bad { msg: "<?xml ..?> can only be the first thing in XML" }
+        if out.len() - w.from >= BLOCK { fail uq.Unsupported { what: "<?xml ..?> late in the output" } }
+        fail uq.Bad { msg: "<?xml ..?> can only be the first thing in XML" }
     }
-    for c in name { if !is_name_byte(c) { fail byq.Bad { msg: "a processing instruction in XML has a bad name" } } }
-    if !w.names.takes(name) { fail byq.Bad { msg: "a processing instruction in XML has a bad name" } }
-    if has(text, "?>") { fail byq.Bad { msg: "a processing instruction in XML can't have ?> in it" } }
+    for c in name { if !is_name_byte(c) { fail uq.Bad { msg: "a processing instruction in XML has a bad name" } } }
+    if !w.names.takes(name) { fail uq.Bad { msg: "a processing instruction in XML has a bad name" } }
+    if has(text, "?>") { fail uq.Bad { msg: "a processing instruction in XML can't have ?> in it" } }
     out.push_str("<?")
     out.push_bytes(name)
     if text.len > 0 {
@@ -260,8 +260,8 @@ priv fn Writer.proc(mut w: Writer, name: [u8], text: [u8], mut out: std.bytes.By
 priv fn has(b: [u8], what: [u8]) -> bool { std.bytes.find(b, 0, b.len, what) < b.len }
 
 /// `<!text>`
-priv fn put_directive(text: [u8], mut out: std.bytes.Bytes) fails { byq.Bad } {
-    if !is_directive(text) { fail byq.Bad { msg: "a directive in XML has < or > in the wrong place" } }
+priv fn put_directive(text: [u8], mut out: std.bytes.Bytes) fails { uq.Bad } {
+    if !is_directive(text) { fail uq.Bad { msg: "a directive in XML has < or > in the wrong place" } }
     out.push_str("<!")
     out.push_bytes(text)
     out.push_byte('>')
@@ -291,12 +291,12 @@ priv fn is_directive(b: [u8]) -> bool {
 
 /// Prints comments of a node.
 @inline
-priv fn notes(t: byq.yaml.Tree, src: [u8], id: u32, which: Which, mut out: std.bytes.Bytes) fails { byq.Bad } {
+priv fn notes(t: uq.yaml.Tree, src: [u8], id: u32, which: Which, mut out: std.bytes.Bytes) fails { uq.Bad } {
     if t.nodes[id].extra != 0 { some_notes(t, src, id, which, mut out)? }
 }
 
-priv fn some_notes(t: byq.yaml.Tree, src: [u8], id: u32, which: Which, mut out: std.bytes.Bytes) fails { byq.Bad } {
-    let x: byq.yaml.Extra = t.extra(id)
+priv fn some_notes(t: uq.yaml.Tree, src: [u8], id: u32, which: Which, mut out: std.bytes.Bytes) fails { uq.Bad } {
+    let x: uq.yaml.Extra = t.extra(id)
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     if which == Which.Head || which == Which.Both { push_note(mut b, t.bytes(src, x.head)) }
     if which == Which.Line || which == Which.Both { push_note(mut b, t.bytes(src, x.line)) }
@@ -312,14 +312,14 @@ priv fn push_note(mut to: std.bytes.Bytes, b: [u8]) {
 }
 
 /// yq's `encodeComment`
-priv fn put_comment(b: [u8], mut out: std.bytes.Bytes) fails { byq.Bad } {
+priv fn put_comment(b: [u8], mut out: std.bytes.Bytes) fails { uq.Bad } {
     if b.len == 0 { return }
     let c: std.bytes.Bytes = std.bytes.Bytes.new()
     if b.len > 2 && std.bytes.find_byte(b, 1, b.len - 1, '\n') < b.len - 1 { push_lines(mut c, b) }
     else { push_line(mut c, b) }
     let n: u64 = c.len()
     if n == 0 || (c.byte(n - 1) != ' ' && c.byte(n - 1) != '\n') { c.push_byte(' ') }
-    if has(c.view_of(), "-->") { fail byq.Bad { msg: "a comment in XML can't have --> in it" } }
+    if has(c.view_of(), "-->") { fail uq.Bad { msg: "a comment in XML can't have --> in it" } }
     out.push_str("<!--")
     out.push_bytes(c.view_of())
     out.push_str("-->")
@@ -381,7 +381,7 @@ priv fn escape(b: [u8], attribute: bool, mut out: std.bytes.Bytes) {
     let i: u64 = clean_end(b, 0)
     while i < b.len {
         let c: u8 = b[i]
-        let w: u64 = if c < 0x80 { 1 } else { byq.json.char_len(b, i, b.len) }
+        let w: u64 = if c < 0x80 { 1 } else { uq.json.char_len(b, i, b.len) }
         let as: str = match c {
             '"' => "&#34;"
             '\'' => "&#39;"

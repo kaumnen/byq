@@ -1,5 +1,5 @@
 /// Comments and what they belong to, ported from go-yaml v4.0.0 (scanner.go, parser.go).
-namespace byq.yaml
+namespace uq.yaml
 
 @derive(Copy, Eq)
 priv enum NoteKind { Head, Line, Foot }
@@ -22,7 +22,7 @@ priv struct Note {
 priv const REACH: u64 = 512
 
 /// Collects the comment at the current place up to the end of the line.
-priv fn Parser.take_note_line(mut p: Parser, src: [u8]) fails { byq.Bad } {
+priv fn Parser.take_note_line(mut p: Parser, src: [u8]) fails { uq.Bad } {
     let from: u64 = p.pos
     if p.slow {
         while !is_break0(src, p.pos) { p.skip(src); p.need(src, 1)? }
@@ -37,7 +37,7 @@ priv fn Parser.take_note_line(mut p: Parser, src: [u8]) fails { byq.Bad } {
 }
 
 /// A comment on the same line as the token before it.
-pub fn Parser.scan_line_note(mut p: Parser, src: [u8], token: u32) fails { byq.Bad } {
+pub fn Parser.scan_line_note(mut p: Parser, src: [u8], token: u32) fails { uq.Bad } {
     if p.newlines > 0 { return }
     let peek: u64 = 0
     while peek < REACH && is_blank(at(src, p.pos + peek)) {
@@ -63,7 +63,7 @@ pub fn Parser.fix_entry_note(mut p: Parser, src: [u8]) {
 }
 
 /// Comments on lines of their own: a foot of what was before or a head of what comes next.
-pub fn Parser.scan_notes(mut p: Parser, src: [u8], from: Mark) fails { byq.Bad } {
+pub fn Parser.scan_notes(mut p: Parser, src: [u8], from: Mark) fails { uq.Bad } {
     let scan: u32 = from.pos
     let prev: Token = p.last()
     if prev.kind == Tk.FlowEntry && p.tokens.len() > 1 { prev = p.tokens[p.tokens.len() - 2] }

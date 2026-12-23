@@ -1,5 +1,5 @@
 /// Keys of maps that a reader still adds to.
-namespace byq.yaml
+namespace uq.yaml
 
 /// Maps with more keys than this get an index.
 priv const FEW: u32 = 16

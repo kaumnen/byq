@@ -1,5 +1,5 @@
 /// Operators on strings, all but those with regular expressions.
-namespace byq
+namespace uq
 
 priv fn run_text(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
     match x.op {

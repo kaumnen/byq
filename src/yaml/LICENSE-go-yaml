@@ -1,5 +1,5 @@
 src/yaml is a port of parts of go-yaml v4.0.0 (https://github.com/yaml/go-yaml),
-changed to Blood and to byq's needs. This is go-yaml's notice, the MIT license it
+changed to Blood and to uq's needs. This is go-yaml's notice, the MIT license it
 points to and its Apache license.
 
 ----------------------------------------------------------------------

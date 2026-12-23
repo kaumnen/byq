@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 /// `doc` as another format, like `-p` and `-o`.
 priv fn converted(input: Format, output: Format, doc: str) -> str needs { World, Posix, std.sys.Stdio } {

@@ -9,7 +9,7 @@ SRC = os.path.join(fetch.CACHE, f"yq-src-{fetch.VERSION}")
 START = "func testScenario(t *testing.T, s *expressionScenario) {"
 # some tests set preferences in Go, the command line needs the matching flag
 HOOK = """
-	if out := os.Getenv("BYQ_CASES"); out != "" {
+	if out := os.Getenv("UQ_CASES"); out != "" {
 		flags := strings.Fields(s.yqFlags)
 		for flag, on := range map[string]bool{
 			"--yaml-fix-merge-anchor-to-spec":   ConfiguredYamlPreferences.FixMergeAnchorToSpec,
@@ -51,7 +51,7 @@ def scenarios():
         with open(path, "w", encoding="utf-8") as f:
             f.write(original.replace(START, START + HOOK, 1).replace("import (", 'import (\n\t"encoding/json"', 1))
         run = subprocess.run(["go", "test", "-count=1", "./pkg/yqlib"], cwd=SRC, capture_output=True, text=True,
-                             env={**os.environ, "BYQ_CASES": out})
+                             env={**os.environ, "UQ_CASES": out})
     finally:
         subprocess.run(["git", "-C", SRC, "checkout", "-q", "--", "."], check=True)
     if not os.path.exists(out):

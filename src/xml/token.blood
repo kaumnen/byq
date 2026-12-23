@@ -1,27 +1,27 @@
 /// Splits XML into tokens. Ported from Go 1.27's encoding/xml, takes and rejects the same.
-namespace byq.xml
+namespace uq.xml
 
 @derive(Copy, Eq)
 pub enum Token { End, Open, Close, Text, Comment, Proc, Directive }
 
 @derive(Copy)
 pub struct Name {
-    pub text: byq.yaml.Text = byq.yaml.Text {}
+    pub text: uq.yaml.Text = uq.yaml.Text {}
     /// length of the part before the colon, 0 without one
     pub split: u32 = 0
 }
 
-pub fn Name.space(n: Name) -> byq.yaml.Text { byq.yaml.Text { at: n.text.at, len: n.split } }
+pub fn Name.space(n: Name) -> uq.yaml.Text { uq.yaml.Text { at: n.text.at, len: n.split } }
 
-pub fn Name.local(n: Name) -> byq.yaml.Text {
+pub fn Name.local(n: Name) -> uq.yaml.Text {
     if n.split == 0 { return n.text }
-    byq.yaml.Text { at: n.text.at + n.split + 1, len: n.text.len - n.split - 1 }
+    uq.yaml.Text { at: n.text.at + n.split + 1, len: n.text.len - n.split - 1 }
 }
 
 @derive(Copy)
 pub struct Attr {
     pub name: Name
-    pub value: byq.yaml.Text
+    pub value: uq.yaml.Text
 }
 
 /// The last token and where the next one starts.
@@ -36,22 +36,22 @@ pub struct Scanner {
     /// `<a/>`
     pub closed: bool = false
     /// what is in it, for all but elements
-    pub text: byq.yaml.Text = byq.yaml.Text {}
+    pub text: uq.yaml.Text = uq.yaml.Text {}
     pub names: Names
 }
 
 pub fn Scanner.new(base: u32, strict: bool) -> Scanner { Scanner { base, strict, names: Names.new() } }
 
 @cold
-priv fn broken(b: [u8], at: u64, what: str) -> byq.Bad {
+priv fn broken(b: [u8], at: u64, what: str) -> uq.Bad {
     let line: u64 = 1
     for i in 0..std.num.min(at, b.len) { if b[i] == '\n' { line += 1 } }
-    byq.Bad { msg: "XML syntax error on line $line: $what" }
+    uq.Bad { msg: "XML syntax error on line $line: $what" }
 }
 
 /// The byte at `i`, there has to be one.
 @inline
-priv fn must(b: [u8], i: u64) -> u8 fails { byq.Bad } {
+priv fn must(b: [u8], i: u64) -> u8 fails { uq.Bad } {
     if i >= b.len { fail broken(b, i, "unexpected EOF") }
     b[i]
 }
@@ -67,12 +67,12 @@ priv fn skip_blank(b: [u8], from: u64) -> u64 {
 }
 
 @inline
-priv fn Scanner.range(s: Scanner, from: u64, to: u64) -> byq.yaml.Text {
-    byq.yaml.Text { at: s.base + from.to_u32(), len: (to - from).to_u32() }
+priv fn Scanner.range(s: Scanner, from: u64, to: u64) -> uq.yaml.Text {
+    uq.yaml.Text { at: s.base + from.to_u32(), len: (to - from).to_u32() }
 }
 
 /// Reads the next token of `b`. Text comes without the blanks before it.
-pub fn Scanner.next(mut s: Scanner, b: [u8], mut t: byq.yaml.Tree) -> Token fails { byq.Bad } {
+pub fn Scanner.next(mut s: Scanner, b: [u8], mut t: uq.yaml.Tree) -> Token fails { uq.Bad } {
     if s.at >= b.len { return .End }
     if b[s.at] != '<' {
         s.at = skip_blank(b, s.at)
@@ -102,7 +102,7 @@ pub fn Scanner.next(mut s: Scanner, b: [u8], mut t: byq.yaml.Tree) -> Token fail
 }
 
 /// Goes past the next `end`, gives what is before it.
-priv fn Scanner.until(mut s: Scanner, b: [u8], end: [u8]) -> byq.yaml.Text fails { byq.Bad } {
+priv fn Scanner.until(mut s: Scanner, b: [u8], end: [u8]) -> uq.yaml.Text fails { uq.Bad } {
     let from: u64 = s.at
     let to: u64 = std.bytes.find(b, from, b.len, end)
     if to == b.len { fail broken(b, to, "unexpected EOF") }
@@ -111,7 +111,7 @@ priv fn Scanner.until(mut s: Scanner, b: [u8], end: [u8]) -> byq.yaml.Text fails
 }
 
 /// What comes after `<!`: a comment, CDATA or a directive.
-priv fn Scanner.mark(mut s: Scanner, b: [u8], mut t: byq.yaml.Tree) -> Token fails { byq.Bad } {
+priv fn Scanner.mark(mut s: Scanner, b: [u8], mut t: uq.yaml.Tree) -> Token fails { uq.Bad } {
     let from: u64 = s.at + 1
     match must(b, from)? {
         '-' => {
@@ -133,7 +133,7 @@ priv fn Scanner.mark(mut s: Scanner, b: [u8], mut t: byq.yaml.Tree) -> Token fai
 }
 
 /// `<!DOCTYPE ..>` and the like, a comment in it becomes a space.
-priv fn Scanner.directive(mut s: Scanner, b: [u8], mut t: byq.yaml.Tree) fails { byq.Bad } {
+priv fn Scanner.directive(mut s: Scanner, b: [u8], mut t: uq.yaml.Tree) fails { uq.Bad } {
     let start: u64 = t.side.len()
     let done: u64 = s.at
     let i: u64 = s.at + 1
@@ -151,7 +151,7 @@ priv fn Scanner.directive(mut s: Scanner, b: [u8], mut t: byq.yaml.Tree) fails {
                 t.side.push_bytes(b[done..i])
                 t.side.push_byte(' ')
                 s.at = i + 4
-                let _: byq.yaml.Text = s.until(b, "-->")?
+                let _: uq.yaml.Text = s.until(b, "-->")?
                 done = s.at
                 i = done
                 continue
@@ -166,14 +166,14 @@ priv fn Scanner.directive(mut s: Scanner, b: [u8], mut t: byq.yaml.Tree) fails {
 
 /// Text that is in the side buffer from `start` on and goes on in `b[done..to]`. When all is there it stays there.
 @inline
-priv fn Scanner.joined(s: Scanner, b: [u8], mut t: byq.yaml.Tree, start: u64, done: u64, to: u64) -> byq.yaml.Text {
+priv fn Scanner.joined(s: Scanner, b: [u8], mut t: uq.yaml.Tree, start: u64, done: u64, to: u64) -> uq.yaml.Text {
     if t.side.len() == start { return s.range(done, to) }
     t.side.push_bytes(b[done..to])
-    byq.yaml.Text { at: start.to_u32() | byq.yaml.SIDE, len: (t.side.len() - start).to_u32() }
+    uq.yaml.Text { at: start.to_u32() | uq.yaml.SIDE, len: (t.side.len() - start).to_u32() }
 }
 
 /// `<a b="c">`, from the name on
-priv fn Scanner.open(mut s: Scanner, b: [u8], mut t: byq.yaml.Tree) fails { byq.Bad } {
+priv fn Scanner.open(mut s: Scanner, b: [u8], mut t: uq.yaml.Tree) fails { uq.Bad } {
     s.name = s.read_name(b)?
     s.attrs.clear()
     s.closed = false
@@ -188,7 +188,7 @@ priv fn Scanner.open(mut s: Scanner, b: [u8], mut t: byq.yaml.Tree) fails { byq.
         if c == '>' || c == '/' { s.at += 1; return }
         let name: Name = s.read_name(b)?
         s.at = skip_blank(b, s.at)
-        let value: byq.yaml.Text = name.local()
+        let value: uq.yaml.Text = name.local()
         if must(b, s.at)? == '=' {
             s.at = skip_blank(b, s.at + 1)
             value = s.value(b, mut t)?
@@ -197,7 +197,7 @@ priv fn Scanner.open(mut s: Scanner, b: [u8], mut t: byq.yaml.Tree) fails { byq.
     }
 }
 
-priv fn Scanner.value(mut s: Scanner, b: [u8], mut t: byq.yaml.Tree) -> byq.yaml.Text fails { byq.Bad } {
+priv fn Scanner.value(mut s: Scanner, b: [u8], mut t: uq.yaml.Tree) -> uq.yaml.Text fails { uq.Bad } {
     let c: u8 = must(b, s.at)?
     if c == '"' || c == '\'' {
         s.at += 1
@@ -216,7 +216,7 @@ priv fn is_bare(c: u8) -> bool {
 }
 
 @inline
-priv fn Scanner.plain_name(mut s: Scanner, b: [u8]) -> byq.yaml.Text fails { byq.Bad } {
+priv fn Scanner.plain_name(mut s: Scanner, b: [u8]) -> uq.yaml.Text fails { uq.Bad } {
     let from: u64 = s.at
     let i: u64 = from
     while is_name_byte(must(b, i)?) { i += 1 }
@@ -228,9 +228,9 @@ priv fn Scanner.plain_name(mut s: Scanner, b: [u8]) -> byq.yaml.Text fails { byq
 
 /// The colon splits a name when something is on both sides.
 @inline
-priv fn Scanner.read_name(mut s: Scanner, b: [u8]) -> Name fails { byq.Bad } {
+priv fn Scanner.read_name(mut s: Scanner, b: [u8]) -> Name fails { uq.Bad } {
     let from: u64 = s.at
-    let text: byq.yaml.Text = s.plain_name(b)?
+    let text: uq.yaml.Text = s.plain_name(b)?
     let colon: u64 = std.bytes.find_byte(b, from, s.at, ':')
     if colon == s.at { return Name { text } }
     if std.bytes.find_byte(b, colon + 1, s.at, ':') < s.at { fail broken(b, from, "more than one colon in a name") }
@@ -262,8 +262,8 @@ priv fn plain_end(b: [u8], from: u64, mark: u8) -> u64 {
 
 /// Text up to the next `<`, or the end of CDATA, or `quote` when that is not 0.
 @inline
-priv fn Scanner.chars(mut s: Scanner, b: [u8], mut t: byq.yaml.Tree, quote: u8, cdata: bool) -> byq.yaml.Text
-    fails { byq.Bad } {
+priv fn Scanner.chars(mut s: Scanner, b: [u8], mut t: uq.yaml.Tree, quote: u8, cdata: bool) -> uq.yaml.Text
+    fails { uq.Bad } {
     let start: u64 = t.side.len()
     let done: u64 = s.at
     let i: u64 = s.at
@@ -312,8 +312,8 @@ priv fn Scanner.chars(mut s: Scanner, b: [u8], mut t: byq.yaml.Tree, quote: u8, 
 
 /// Bytes of the character at `i`, fails when XML can't have it.
 @inline
-priv fn char_width(b: [u8], i: u64) -> u64 fails { byq.Bad } {
-    let w: u64 = byq.json.char_len(b, i, b.len)
+priv fn char_width(b: [u8], i: u64) -> u64 fails { uq.Bad } {
+    let w: u64 = uq.json.char_len(b, i, b.len)
     if w == 0 { fail broken(b, i, "invalid UTF-8") }
     if (w == 1 || w == 3) && !is_char(char_at(b, i, w)) { fail broken(b, i, "illegal character code") }
     w
@@ -329,7 +329,7 @@ priv fn is_char(c: u32) -> bool {
 priv const NO_CHAR: u32 = 0xffff_ffff
 
 /// What the `&` at `at` stands for and where that ends, `NO_CHAR` when it is only text.
-priv fn entity(b: [u8], at: u64) -> (u32, u64) fails { byq.Bad } {
+priv fn entity(b: [u8], at: u64) -> (u32, u64) fails { uq.Bad } {
     let from: u64 = at + 1
     if must(b, from)? == '#' { return char_code(b, from + 1)? }
     let i: u64 = from
@@ -342,7 +342,7 @@ priv fn entity(b: [u8], at: u64) -> (u32, u64) fails { byq.Bad } {
 }
 
 /// The number after `&#`
-priv fn char_code(b: [u8], at: u64) -> (u32, u64) fails { byq.Bad } {
+priv fn char_code(b: [u8], at: u64) -> (u32, u64) fails { uq.Bad } {
     let hex: bool = must(b, at)? == 'x'
     let from: u64 = if hex { at + 1 } else { at }
     let i: u64 = from

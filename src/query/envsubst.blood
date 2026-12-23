@@ -1,5 +1,5 @@
 /// `$NAME` and `${NAME:-text}` in strings, with odd corners. Ported from a8m/envsubst v1.4.3, see LICENSE-envsubst.
-namespace byq
+namespace uq
 
 @derive(Copy, Eq)
 priv enum SubKind { None, End, Text, Plus, Dash, Equals, ColonEquals, ColonDash, ColonPlus, Variable, Open, Close }

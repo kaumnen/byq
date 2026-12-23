@@ -1,8 +1,8 @@
 Package {
-    name: "byq"
+    name: "uq"
     version: "0.0.0"
     src: "src"
-    entry: "byq.main"
+    entry: "uq.main"
     toolchain: "0.0.20"
     ffi: Ffi { symbols: ["fchown", "fgetxattr"] }
 }

@@ -1,5 +1,5 @@
 /// Text to `Tree`, one document at a time. Ported from go-yaml v4.0.0 (parser.go, composer.go).
-namespace byq.yaml
+namespace uq.yaml
 
 @derive(Copy, Eq)
 priv enum State {
@@ -57,7 +57,7 @@ pub fn Parser.whole(from: u64) -> Parser {
 
 /// Adds the next document to the tree and returns its root, `.None` at the end of the input.
 /// Anchors stay known in later documents, but an alias to one from before has no `child`.
-pub fn Parser.next(mut p: Parser, src: [u8], mut t: Tree) -> Option<u32> fails { byq.Bad, byq.Unsupported } {
+pub fn Parser.next(mut p: Parser, src: [u8], mut t: Tree) -> Option<u32> fails { uq.Bad, uq.Unsupported } {
     if !p.begun { p.begin(src)? }
     p.tidy(src)
     p.root = 0
@@ -290,7 +290,7 @@ priv fn Parser.glue(p: Parser, src: [u8], mut t: Tree, a: Text, b: Text) -> Text
 // Documents.
 
 /// False at the end of the input.
-priv fn Parser.start_doc(mut p: Parser, src: [u8], implicit: bool, mut head: Text) -> bool fails { byq.Bad } {
+priv fn Parser.start_doc(mut p: Parser, src: [u8], implicit: bool, mut head: Text) -> bool fails { uq.Bad } {
     let k: Tk = p.peek(src)?
     while k == Tk.DocEnd { p.drop_token(); k = p.peek(src)? }
     if k == Tk.StreamEnd { p.state = .End; return false }
@@ -342,7 +342,7 @@ priv fn Parser.split_head(mut p: Parser, src: [u8]) -> Text {
 }
 
 /// Gives the foot comment of the document.
-priv fn Parser.end_doc(mut p: Parser, src: [u8]) -> Text fails { byq.Bad } {
+priv fn Parser.end_doc(mut p: Parser, src: [u8]) -> Text fails { uq.Bad } {
     let k: Tk = p.peek(src)?
     p.state = .Doc
     if k == Tk.DocEnd { p.drop_token(); p.state = .ImplicitDoc }
@@ -367,7 +367,7 @@ priv fn Parser.find_directive(p: Parser, src: [u8], handle: [u8]) -> Option<Dire
 
 // Nodes in the input.
 
-priv fn Parser.node(mut p: Parser, src: [u8], mut t: Tree, block: bool, indentless: bool) fails { byq.Bad, byq.Unsupported } {
+priv fn Parser.node(mut p: Parser, src: [u8], mut t: Tree, block: bool, indentless: bool) fails { uq.Bad, uq.Unsupported } {
     let k: Tk = p.peek(src)?
     let x: Props = Props { start: p.tokens[p.head].start }
     if k == Tk.Alias { p.alias(src, mut t)?; return }
@@ -421,7 +421,7 @@ priv fn Parser.open_plain(mut p: Parser, src: [u8], mut t: Tree, kind: Kind, x: 
     p.stem_note = stem
 }
 
-priv fn Parser.alias(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+priv fn Parser.alias(mut p: Parser, src: [u8], mut t: Tree) fails { uq.Bad, uq.Unsupported } {
     let tok: Token = p.tokens[p.head]
     let from: u64 = tok.text.at.to_u64()
     let name: [u8] = src[from..from + tok.text.len.to_u64()]
@@ -429,7 +429,7 @@ priv fn Parser.alias(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq
         let s: str = std.text.from_utf8_lossy(name)
         fail bad_at(tok.start, "unknown anchor '$s' referenced")
     }
-    if target == 0 { fail byq.Unsupported { what: "aliases to something in a list or map tagged as null" } }
+    if target == 0 { fail uq.Unsupported { what: "aliases to something in a list or map tagged as null" } }
     p.pop_state()
     let id: u32 = p.add(src, mut t, Node { kind: .Alias, text: tok.text, child: target, pos: tok.start.pos }, Text {}, true)
     p.done(mut t, id)
@@ -439,7 +439,7 @@ priv fn Parser.alias(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq
 priv const LONG: str = "tag:yaml.org,2002:"
 
 /// Works out the tag at the head of the queue, in short form.
-priv fn Parser.read_tag(p: Parser, src: [u8], mut t: Tree, mut x: Props) fails { byq.Bad, byq.Unsupported } {
+priv fn Parser.read_tag(p: Parser, src: [u8], mut t: Tree, mut x: Props) fails { uq.Bad, uq.Unsupported } {
     let tok: Token = p.tokens[p.head]
     let handle: [u8] = p.bytes(src, tok.text)
     let name: [u8] = p.bytes(src, tok.more)
@@ -473,7 +473,7 @@ priv fn Parser.read_tag(p: Parser, src: [u8], mut t: Tree, mut x: Props) fails {
 }
 
 /// The number of `!!name`.
-priv fn Tree.short_tag(mut t: Tree, src: [u8], name: [u8]) -> u16 fails { byq.Unsupported } {
+priv fn Tree.short_tag(mut t: Tree, src: [u8], name: [u8]) -> u16 fails { uq.Unsupported } {
     if known_tag(name) is .Some(id) { return id }
     let whole: std.bytes.Bytes = std.bytes.Bytes.new()
     whole.push_str("!!")
@@ -490,10 +490,10 @@ priv fn known_tag(b: [u8]) -> Option<u16> {
 }
 
 /// The number of tag `b`. `place` says where it is in the input, or that it has to be copied.
-pub fn Tree.tag_id(mut t: Tree, src: [u8], b: [u8], place: Text) -> u16 fails { byq.Unsupported } {
+pub fn Tree.tag_id(mut t: Tree, src: [u8], b: [u8], place: Text) -> u16 fails { uq.Unsupported } {
     if b.len > 2 && b[0] == '!' && b[1] == '!' { if known_tag(b[2..b.len]) is .Some(id) { return id } }
     for i in 0..t.tags.len() { if t.bytes(src, t.tags[i]).eq(b) { return TAG_OTHER + i.to_u16() } }
-    if t.tags.len() >= 0xffff - TAG_OTHER.to_u64() { fail byq.Unsupported { what: "more than 65,000 different tags" } }
+    if t.tags.len() >= 0xffff - TAG_OTHER.to_u64() { fail uq.Unsupported { what: "more than 65,000 different tags" } }
     let id: u16 = TAG_OTHER + t.tags.len().to_u16()
     let x: Text = if place.at & SIDE == 0 { place } else { t.keep(b) }
     t.tags.push(x)
@@ -503,7 +503,7 @@ pub fn Tree.tag_id(mut t: Tree, src: [u8], b: [u8], place: Text) -> u16 fails { 
 // Block collections.
 
 /// Moves the comment before a `-` to the collection that starts right after it.
-priv fn Parser.split_stem(mut p: Parser, src: [u8], len: u32) fails { byq.Bad } {
+priv fn Parser.split_stem(mut p: Parser, src: [u8], len: u32) fails { uq.Bad } {
     if len == 0 { return }
     let k: Tk = p.peek(src)?
     if k != Tk.SeqStart && k != Tk.MapStart { return }
@@ -512,7 +512,7 @@ priv fn Parser.split_stem(mut p: Parser, src: [u8], len: u32) fails { byq.Bad } 
     p.head_note = if x.len == len { Text {} } else { Text { at: x.at + len + 1, len: x.len - len - 1 } }
 }
 
-priv fn Parser.seq_entry(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+priv fn Parser.seq_entry(mut p: Parser, src: [u8], mut t: Tree) fails { uq.Bad, uq.Unsupported } {
     let k: Tk = p.peek(src)?
     if k == Tk.Entry {
         let end: u32 = p.tokens[p.head].end
@@ -535,7 +535,7 @@ priv fn Parser.seq_entry(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad,
     p.drop_token()
 }
 
-priv fn Parser.indentless_entry(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+priv fn Parser.indentless_entry(mut p: Parser, src: [u8], mut t: Tree) fails { uq.Bad, uq.Unsupported } {
     let k: Tk = p.peek(src)?
     if k != Tk.Entry { p.pop_state(); p.close(mut t, Text {}, Text {}); return }
     let end: u32 = p.tokens[p.head].end
@@ -552,7 +552,7 @@ priv fn Parser.indentless_entry(mut p: Parser, src: [u8], mut t: Tree) fails { b
     }
 }
 
-priv fn Parser.map_key(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+priv fn Parser.map_key(mut p: Parser, src: [u8], mut t: Tree) fails { uq.Bad, uq.Unsupported } {
     let k: Tk = p.peek(src)?
     if k == Tk.Key {
         let end: u32 = p.tokens[p.head].end
@@ -569,7 +569,7 @@ priv fn Parser.map_key(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, b
 }
 
 /// The node after `?` or `:`, `end` is where that one ends.
-priv fn Parser.map_part(mut p: Parser, src: [u8], mut t: Tree, end: u32, then: State) fails { byq.Bad, byq.Unsupported } {
+priv fn Parser.map_part(mut p: Parser, src: [u8], mut t: Tree, end: u32, then: State) fails { uq.Bad, uq.Unsupported } {
     let k: Tk = p.peek(src)?
     if k != Tk.Key && k != Tk.Value && k != Tk.BlockEnd {
         p.states.push(then)
@@ -580,7 +580,7 @@ priv fn Parser.map_part(mut p: Parser, src: [u8], mut t: Tree, end: u32, then: S
     }
 }
 
-priv fn Parser.map_value(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+priv fn Parser.map_value(mut p: Parser, src: [u8], mut t: Tree) fails { uq.Bad, uq.Unsupported } {
     if p.peek(src)? == Tk.Value {
         let end: u32 = p.tokens[p.head].end
         p.drop_token()
@@ -594,7 +594,7 @@ priv fn Parser.map_value(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad,
 
 // Flow collections.
 
-priv fn Parser.flow_seq_entry(mut p: Parser, src: [u8], mut t: Tree, first: bool) fails { byq.Bad, byq.Unsupported } {
+priv fn Parser.flow_seq_entry(mut p: Parser, src: [u8], mut t: Tree, first: bool) fails { uq.Bad, uq.Unsupported } {
     let k: Tk = p.peek(src)?
     if k != Tk.FlowSeqEnd {
         if !first {
@@ -622,7 +622,7 @@ priv fn Parser.flow_seq_entry(mut p: Parser, src: [u8], mut t: Tree, first: bool
     p.drop_token()
 }
 
-priv fn Parser.pair_key(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+priv fn Parser.pair_key(mut p: Parser, src: [u8], mut t: Tree) fails { uq.Bad, uq.Unsupported } {
     let k: Tk = p.peek(src)?
     if k != Tk.Value && k != Tk.FlowEntry && k != Tk.FlowSeqEnd {
         p.states.push(.PairValue)
@@ -633,7 +633,7 @@ priv fn Parser.pair_key(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, 
     }
 }
 
-priv fn Parser.pair_value(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+priv fn Parser.pair_value(mut p: Parser, src: [u8], mut t: Tree) fails { uq.Bad, uq.Unsupported } {
     let pos: u32 = 0
     if p.peek(src)? == Tk.Value {
         pos = p.here()
@@ -649,7 +649,7 @@ priv fn Parser.pair_value(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad
     p.empty(mut t, pos)
 }
 
-priv fn Parser.flow_map_key(mut p: Parser, src: [u8], mut t: Tree, first: bool) fails { byq.Bad, byq.Unsupported } {
+priv fn Parser.flow_map_key(mut p: Parser, src: [u8], mut t: Tree, first: bool) fails { uq.Bad, uq.Unsupported } {
     let k: Tk = p.peek(src)?
     if k != Tk.FlowMapEnd {
         if !first {
@@ -681,7 +681,7 @@ priv fn Parser.flow_map_key(mut p: Parser, src: [u8], mut t: Tree, first: bool) 
     p.drop_token()
 }
 
-priv fn Parser.flow_map_value(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+priv fn Parser.flow_map_value(mut p: Parser, src: [u8], mut t: Tree) fails { uq.Bad, uq.Unsupported } {
     let k: Tk = p.peek(src)?
     if k == Tk.Value {
         p.drop_token()

@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 priv fn int_text(s: [u8]) -> str {
     let .Some(r) = go_parse_int(s) else { return "bad" }

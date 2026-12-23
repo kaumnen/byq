@@ -1,5 +1,5 @@
 /// Yaml that is not the input: in strings, variables and other files.
-namespace byq
+namespace uq
 
 /// Adds everything in `t`, which was read from `src`. Node `i` of it is now node `i` plus the result.
 pub fn Eval.import(mut e: Eval, t: yaml.Tree, src: [u8]) -> u32 fails { Unsupported } {

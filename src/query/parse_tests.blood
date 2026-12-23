@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 priv struct Parsed {
     priv t: yaml.Tree

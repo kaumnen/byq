@@ -1,15 +1,15 @@
-namespace byq.xml
+namespace uq.xml
 
 priv fn xml_of(yaml: str, indent: u32) -> str {
-    let t: byq.yaml.Tree = byq.yaml.Tree.new()
-    let p: byq.yaml.Parser = byq.yaml.Parser.new(0, 1)
+    let t: uq.yaml.Tree = uq.yaml.Tree.new()
+    let p: uq.yaml.Parser = uq.yaml.Parser.new(0, 1)
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     try {
         let .Some(id) = p.next(yaml, mut t)? else { return "nothing" }
         emit(t, yaml, id, "", Prefs {}, indent, mut out)?
     } catch {
-        byq.Bad { .. } => { return "bad" }
-        byq.Unsupported { .. } => { return "unsupported" }
+        uq.Bad { .. } => { return "bad" }
+        uq.Unsupported { .. } => { return "unsupported" }
     }
     out.into_str_lossy()
 }

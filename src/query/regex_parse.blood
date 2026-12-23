@@ -1,6 +1,6 @@
 /// Text of a regular expression to its tree, ported from Go 1.27 (regexp/syntax: parse.go, simplify.go).
 /// Accepts what Go accepts and builds the same tree, so the limits on size and depth are the same too.
-namespace byq
+namespace uq
 
 // Flags, with Go's numbers. Go's other flags are always on for `regexp.Compile`.
 

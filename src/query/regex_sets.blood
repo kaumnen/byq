@@ -1,5 +1,5 @@
 /// Sets of characters for regular expressions, ported from Go 1.27 (regexp/syntax, unicode).
-namespace byq
+namespace uq
 
 @derive(Copy, Eq)
 priv struct ReRange {

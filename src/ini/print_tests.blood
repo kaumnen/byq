@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 test "prints ini" {
     provide { Sealed } {

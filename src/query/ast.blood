@@ -1,5 +1,5 @@
 /// A parsed expression: a list of `Exp` that point at each other.
-namespace byq
+namespace uq
 
 @derive(Copy, Eq)
 pub enum Op {

@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 priv fn from_toml(doc: str) -> str needs { World, Posix, std.sys.Stdio } { converted(.Toml, .Yaml, doc) }
 

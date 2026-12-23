@@ -1,5 +1,5 @@
 /// Operators that look at the world outside: variables, files and programs.
-namespace byq
+namespace uq
 
 priv fn run_io(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
     match x.op {

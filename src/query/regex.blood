@@ -1,6 +1,6 @@
 /// Regular expressions that find and replace the same as Go's `regexp`. Ported from Go 1.27 (regexp, regexp/syntax).
 /// Runs all alternatives side by side, so it takes linear time.
-namespace byq
+namespace uq
 
 @derive(Copy, Eq)
 priv enum ReCode {

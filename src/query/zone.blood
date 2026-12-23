@@ -1,5 +1,5 @@
 /// Time zones, read from the system's zoneinfo files the way Go does it. Ported from Go 1.27.5, see LICENSE-go.
-namespace byq
+namespace uq
 
 /// indexes in `Zones`
 pub const ZONE_UTC: u32 = 0

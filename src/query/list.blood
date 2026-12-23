@@ -1,5 +1,5 @@
 /// Operators on whole maps and sequences.
-namespace byq
+namespace uq
 
 priv fn run_list(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
     match x.op {

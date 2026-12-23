@@ -1,5 +1,5 @@
 /// Prints documents the way yq does: separators, what comes before the first document, comments after the last.
-namespace byq
+namespace uq
 
 /// yq marks `---` like this in the text before a document
 priv const MARK: str = "$$yqDocSeparator$$"

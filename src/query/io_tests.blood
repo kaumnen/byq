@@ -1,4 +1,4 @@
-namespace byq
+namespace uq
 
 /// The results of `expr` with a variable `V` and the file `f.yml`.
 priv fn outside(expr: str, v: str, text: str) -> str needs { std.sys.Stdio, Posix } fails { std.Malformed, std.sys.IoError } {

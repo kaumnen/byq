@@ -1,5 +1,5 @@
 /// Scalars, anchors, tags and directives, ported from go-yaml v4.0.0 (scanner.go).
-namespace byq.yaml
+namespace uq.yaml
 
 priv fn Parser.push_text(mut p: Parser, kind: Tk, style: u8, start: Mark, end: Mark, text: Text, more: Text) {
     p.push_token(Token { kind: kind, style: style, start: start, end: end.pos, end_line: end.line, text: text, more: more })
@@ -51,7 +51,7 @@ priv fn plain_end(src: [u8], from: u64, flow: bool, one: bool) -> (u64, u64) {
     (end, extra)
 }
 
-pub fn Parser.scan_plain(mut p: Parser, src: [u8]) fails { byq.Bad } {
+pub fn Parser.scan_plain(mut p: Parser, src: [u8]) fails { uq.Bad } {
     p.start_text()
     let start: Mark = p.mark()
     let end: Mark = start
@@ -151,7 +151,7 @@ priv fn quoted_end(src: [u8], from: u64, quote: u8) -> (u64, u64) {
     (i, extra)
 }
 
-pub fn Parser.scan_quoted(mut p: Parser, src: [u8], quote: u8) fails { byq.Bad } {
+pub fn Parser.scan_quoted(mut p: Parser, src: [u8], quote: u8) fails { uq.Bad } {
     p.start_text()
     p.breaks.clear()
     let start: Mark = p.mark()
@@ -229,7 +229,7 @@ priv fn short_escape(c: u8) -> u32 {
     }
 }
 
-priv fn Parser.scan_escape(mut p: Parser, src: [u8]) fails { byq.Bad } {
+priv fn Parser.scan_escape(mut p: Parser, src: [u8]) fails { uq.Bad } {
     let c: u8 = at(src, p.pos + 1)
     let v: u32 = short_escape(c)
     let digits: u64 = if c == 'x' { 2 } else if c == 'u' { 4 } else if c == 'U' { 8 } else { 0 }
@@ -254,7 +254,7 @@ priv fn Parser.scan_escape(mut p: Parser, src: [u8]) fails { byq.Bad } {
     p.acc.len += (p.buf.len() - now).to_u32()
 }
 
-pub fn Parser.scan_block(mut p: Parser, src: [u8], literal: bool) fails { byq.Bad } {
+pub fn Parser.scan_block(mut p: Parser, src: [u8], literal: bool) fails { uq.Bad } {
     let start: Mark = p.mark()
     p.skip(src)
     p.need(src, 1)?
@@ -324,7 +324,7 @@ priv fn all_blank(src: [u8], from: u64, to: u64) -> bool {
 }
 
 /// Steps over indentation and empty lines, keeps the breaks in `p.breaks`. Finds the indentation when it is 0.
-priv fn Parser.scan_block_breaks(mut p: Parser, src: [u8], mut indent: i32, start: Mark, mut end: Mark) fails { byq.Bad } {
+priv fn Parser.scan_block_breaks(mut p: Parser, src: [u8], mut indent: i32, start: Mark, mut end: Mark) fails { uq.Bad } {
     end = p.mark()
     let most: i32 = 0
     loop {
@@ -354,7 +354,7 @@ priv fn Parser.is_name(p: Parser, src: [u8], i: u64) -> bool {
     c > ' ' && c < 0x7f && !is_flow_mark(c) && !(p.slow && is_bom(src, p.buf_at))
 }
 
-pub fn Parser.scan_anchor(mut p: Parser, src: [u8], kind: Tk) fails { byq.Bad } {
+pub fn Parser.scan_anchor(mut p: Parser, src: [u8], kind: Tk) fails { uq.Bad } {
     let start: Mark = p.mark()
     p.skip(src)
     p.need(src, 1)?
@@ -379,7 +379,7 @@ pub fn Parser.scan_anchor(mut p: Parser, src: [u8], kind: Tk) fails { byq.Bad } 
     p.push_text(kind, 0, start, p.mark(), Text { at: from.to_u32(), len: (p.pos - from).to_u32() }, Text {})
 }
 
-pub fn Parser.scan_tag(mut p: Parser, src: [u8]) fails { byq.Bad } {
+pub fn Parser.scan_tag(mut p: Parser, src: [u8]) fails { uq.Bad } {
     let start: Mark = p.mark()
     p.need(src, 2)?
     let handle: Text = Text {}
@@ -410,7 +410,7 @@ pub fn Parser.scan_tag(mut p: Parser, src: [u8]) fails { byq.Bad } {
 }
 
 /// `!`, `!!` or `!name!`, or `!name` when it is no directive. `p.acc` has what is behind the first `!`.
-priv fn Parser.scan_handle(mut p: Parser, src: [u8], directive: bool) -> Text fails { byq.Bad } {
+priv fn Parser.scan_handle(mut p: Parser, src: [u8], directive: bool) -> Text fails { uq.Bad } {
     p.need(src, 1)?
     if at(src, p.pos) != '!' { fail bad_at(p.mark(), "did not find expected '!'") }
     let from: u64 = p.pos
@@ -425,7 +425,7 @@ priv fn Parser.scan_handle(mut p: Parser, src: [u8], directive: bool) -> Text fa
 }
 
 /// With `more` it continues the text in `p.acc`.
-priv fn Parser.scan_uri(mut p: Parser, src: [u8], verbatim: bool, more: bool) -> Text fails { byq.Bad } {
+priv fn Parser.scan_uri(mut p: Parser, src: [u8], verbatim: bool, more: bool) -> Text fails { uq.Bad } {
     let some: bool = more
     if !more { p.start_text() }
     p.need(src, 1)?
@@ -448,7 +448,7 @@ priv fn Parser.scan_uri(mut p: Parser, src: [u8], verbatim: bool, more: bool) ->
 }
 
 /// One character written as `%XX`, or more of them when it is not ASCII.
-priv fn Parser.scan_uri_escape(mut p: Parser, src: [u8]) fails { byq.Bad } {
+priv fn Parser.scan_uri_escape(mut p: Parser, src: [u8]) fails { uq.Bad } {
     let left: u64 = 0
     let first: bool = true
     while first || left > 0 {
@@ -470,12 +470,12 @@ priv fn Parser.scan_uri_escape(mut p: Parser, src: [u8]) fails { byq.Bad } {
     }
 }
 
-priv fn Parser.skip_blanks(mut p: Parser, src: [u8]) fails { byq.Bad } {
+priv fn Parser.skip_blanks(mut p: Parser, src: [u8]) fails { uq.Bad } {
     p.need(src, 1)?
     while is_blank(at(src, p.pos)) { p.pos += 1; p.need(src, 1)? }
 }
 
-pub fn Parser.fetch_directive(mut p: Parser, src: [u8]) fails { byq.Bad } {
+pub fn Parser.fetch_directive(mut p: Parser, src: [u8]) fails { uq.Bad } {
     let start: Mark = p.mark()
     p.unroll(src, -1, start)
     p.drop_key()?
@@ -519,7 +519,7 @@ pub fn Parser.fetch_directive(mut p: Parser, src: [u8]) fails { byq.Bad } {
     let _kept: u8 = p.skip_break(src)
 }
 
-priv fn Parser.scan_version(mut p: Parser, src: [u8]) -> u32 fails { byq.Bad } {
+priv fn Parser.scan_version(mut p: Parser, src: [u8]) -> u32 fails { uq.Bad } {
     p.need(src, 1)?
     let v: u32 = 0
     let n: u32 = 0
