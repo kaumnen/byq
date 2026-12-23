@@ -33,6 +33,7 @@ pub fn Eval.traverse(mut e: Eval, c: Ctx, id: u32, s: Step, flags: u32) fails { 
     let at: u32 = e.unalias(id)?
     if e.is_null(at) && !c.readonly && !e.text(s.text).eq("[]") {
         e.touch(at)?
+        if !s.is_int && e.children(at).len() % 2 != 0 { e.half = true }
         // it was added on the way here, now it is known what it has to be
         e.t.nodes[at].kind = if s.is_int { .Seq } else { .Map }
         e.t.nodes[at].tag = 0

@@ -49,6 +49,8 @@ pub struct Eval {
     priv slots_used: u64 = 0
     /// a map or list became an alias: yq would still find what was in it
     priv hollow: bool = false
+    /// a list tagged as null became a map, with half a pair at its end: yq may crash when it sees that again
+    priv half: bool = false
     /// of `explode`
     priv depth: u32 = 0
     /// what the expression does last
@@ -101,6 +103,7 @@ pub fn Eval.clear(mut e: Eval, keep: bool) {
     e.shared.clear()
     e.keyed_keys = false
     e.hollow = false
+    e.half = false
     e.depth = 0
     e.scope = Scope {}
     e.decoded.clear()
@@ -152,6 +155,7 @@ pub fn run(mut e: Eval, c: Ctx, id: u32) -> Ctx needs { World } fails { Bad, Uns
     let mark: u64 = e.decoded.len()
     e.scope = e.inner_scope(c, x)
     let r: Ctx = step(mut e, c, x, id)?
+    if e.half && !(id == e.last && x.op == Op.Path) { fail Unsupported { what: "adding a key to a list tagged as null" } }
     e.scope = scope
     if e.decoded.len() > mark { e.leave_scope(c, x, mark) }
     r

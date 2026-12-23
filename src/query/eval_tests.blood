@@ -114,3 +114,12 @@ test "a map that merges itself" {
         assert answer("explode(.)", "${doc}c: {<<: *x}\n") == "unsupported"
     }
 }
+
+test "a key for a list tagged as null" {
+    provide { Sealed } {
+        assert answer(".a = 1", "!!null [1, 2]\n") == "{1: 2, a: 1}\n"
+        assert answer(".a", "!!null [1]\n") == "null\n"
+        // yq has half a pair then
+        assert answer(".a = 1", "!!null [1]\n") == "unsupported"
+    }
+}
