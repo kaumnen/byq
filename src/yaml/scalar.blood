@@ -1,0 +1,535 @@
+/// Scalars, anchors, tags and directives, ported from go-yaml v4.0.0 (scanner.go).
+namespace byq.yaml
+
+priv fn Parser.push_text(mut p: Parser, kind: Tk, style: u8, start: Mark, end: Mark, text: Text, more: Text) {
+    p.push_token(Token { kind: kind, style: style, start: start, end: end.pos, end_line: end.line, text: text, more: more })
+}
+
+/// Where the text of a plain scalar on one line ends, and how many bytes only continue a character.
+@overflow(wrap)
+priv fn plain_end(src: [u8], from: u64, flow: bool, one: bool) -> (u64, u64) {
+    let i: u64 = from
+    let end: u64 = from
+    let extra: u64 = 0
+    let more: u64 = 0
+    while i < src.len {
+        if !one && i + 16 <= src.len {
+            let v: simd<u8, 16> = std.simd.u8x16.load(src, i)
+            let odd: simd<bool, 16> = (v <= 0x20u8) | (v == 0x3au8) | (v >= 0x80u8)
+            if flow { odd = odd | (v == 0x2cu8) | (v == 0x5bu8) | (v == 0x5du8) | (v == 0x7bu8) | (v == 0x7du8) }
+            let m: u32 = odd.bitmask()
+            let k: u64 = if m == 0 { 16 } else { m.trailing_zeros().to_u64() }
+            if k > 0 { i += k; end = i; extra = more }
+            if m == 0 { continue }
+        }
+        let c: u8 = src[i]
+        if c == ' ' || c == '\t' {
+            if one { break }
+            i += 1
+            while i < src.len && is_blank(src[i]) { i += 1 }
+            if i >= src.len || src[i] == '#' { break }
+            continue
+        }
+        if c < ' ' { break }
+        if c == ':' {
+            if is_blank0(src, i + 1) { break }
+            if flow { let d: u8 = at(src, i + 1); if d == ',' || d == ']' || d == '}' { break } }
+            i += 1
+        } else if c < 0x80 {
+            if flow && is_flow_mark(c) { break }
+            i += 1
+        } else {
+            if is_break(src, i) { break }
+            let w: u64 = std.num.max(width(c), 1)
+            i += w
+            more += w - 1
+        }
+        end = i
+        extra = more
+        if one { break }
+    }
+    (end, extra)
+}
+
+pub fn Parser.scan_plain(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    p.start_text()
+    let start: Mark = p.mark()
+    let end: Mark = start
+    let indent: i32 = p.indent + 1
+    let lead: u8 = 0
+    let leading: bool = false
+    let blank_from: u64 = 0
+    let blank_to: u64 = 0
+    loop {
+        p.need(src, 4)?
+        if p.col() == 1 && (is_doc_mark(src, p.pos, '-') || is_doc_mark(src, p.pos, '.')) { break }
+        if at(src, p.pos) == '#' { break }
+        loop {
+            let (to, extra): (u64, u64) = plain_end(src, p.pos, p.flow > 0, p.slow)
+            if to == p.pos { break }
+            if leading {
+                p.fold(src, lead)
+                leading = false
+            } else if blank_to > blank_from {
+                p.add_range(src, blank_from, blank_to)
+            }
+            blank_to = blank_from
+            p.add_range(src, p.pos, to)
+            p.pos = to
+            p.base += extra
+            p.wide += extra
+            p.newlines = 0
+            end = p.mark()
+            if !p.slow { break }
+            p.need(src, 2)?
+        }
+        let c: u8 = at(src, p.pos)
+        if !is_blank(c) && !is_break(src, p.pos) { break }
+        p.need(src, 1)?
+        // a tab is indentation only when the line has content
+        let tab: Mark = Mark {}
+        loop {
+            if leading && !p.slow {
+                let i: u64 = p.pos
+                while i < src.len && src[i] == ' ' { i += 1 }
+                p.pos = i
+            }
+            c = at(src, p.pos)
+            if is_blank(c) {
+                if leading {
+                    if c == '\t' && tab.line == 0 && p.col() < indent { tab = p.mark() }
+                } else {
+                    if blank_to == blank_from { blank_from = p.pos }
+                    blank_to = p.pos + 1
+                }
+                p.pos += 1
+            } else if is_break(src, p.pos) {
+                p.need(src, 2)?
+                if leading { let kept: u8 = p.skip_break(src); push_break(mut p.breaks, kept) }
+                else {
+                    blank_to = blank_from
+                    p.breaks.clear()
+                    lead = p.skip_break(src)
+                    leading = true
+                }
+                tab = Mark {}
+            } else { break }
+            p.need(src, 1)?
+        }
+        if tab.line != 0 && at(src, p.pos) != 0 && at(src, p.pos) != '#' {
+            fail bad_at(tab, "found a tab character that violates indentation")
+        }
+        if p.flow == 0 && p.col() < indent { break }
+    }
+    p.breaks.clear()
+    p.push_text(.Scalar, 0, start, end, p.text(), Text {})
+    if leading { p.key_ok = true }
+}
+
+/// Runs over the text of a quoted scalar until something needs a closer look.
+/// Blanks in front of a line break are left out.
+@overflow(wrap)
+priv fn quoted_end(src: [u8], from: u64, quote: u8) -> (u64, u64) {
+    let i: u64 = from
+    let extra: u64 = 0
+    while i < src.len {
+        if i + 32 <= src.len {
+            let v: simd<u8, 32> = std.simd.u8x32.load(src, i)
+            let m: u32 = ((v < 0x20u8) | (v == quote) | (v == 0x5cu8) | (v >= 0x80u8)).bitmask()
+            if m == 0 { i += 32; continue }
+            i += m.trailing_zeros().to_u64()
+        }
+        let c: u8 = src[i]
+        if c == quote || c == '\\' && quote == '"' { return (i, extra) }
+        if c == '\n' || c == '\r' || c >= 0x80 && is_break(src, i) { break }
+        let w: u64 = std.num.max(width(c), 1)
+        i += w
+        extra += w - 1
+    }
+    i = std.num.min(i, src.len)
+    while i > from && is_blank(src[i - 1]) { i -= 1 }
+    (i, extra)
+}
+
+pub fn Parser.scan_quoted(mut p: Parser, src: [u8], quote: u8) fails { byq.Bad } {
+    p.start_text()
+    p.breaks.clear()
+    let start: Mark = p.mark()
+    p.skip(src)
+    loop {
+        p.need(src, 4)?
+        if p.col() == 1 && (is_doc_mark(src, p.pos, '-') || is_doc_mark(src, p.pos, '.')) {
+            fail bad_at(p.mark(), "found unexpected document indicator")
+        }
+        if at(src, p.pos) == 0 { fail bad_at(p.mark(), "found unexpected end of stream") }
+        let leading: bool = false
+        loop {
+            if !p.slow {
+                let (to, extra): (u64, u64) = quoted_end(src, p.pos, quote)
+                if to > p.pos {
+                    p.add_range(src, p.pos, to)
+                    p.pos = to
+                    p.base += extra
+                    p.wide += extra
+                    p.newlines = 0
+                }
+            }
+            if is_blank0(src, p.pos) { break }
+            let c: u8 = at(src, p.pos)
+            if c == quote {
+                if quote == '"' || at(src, p.pos + 1) != '\'' { break }
+                p.add_byte(src, '\'')
+                p.skip(src)
+                p.skip(src)
+            } else if c == '\\' && quote == '"' {
+                if is_break(src, p.pos + 1) {
+                    p.need(src, 3)?
+                    p.skip(src)
+                    p.skip_break(src)
+                    leading = true
+                    break
+                }
+                p.scan_escape(src)?
+            } else {
+                let from: u64 = p.pos
+                p.skip(src)
+                p.add_range(src, from, p.pos)
+            }
+            p.need(src, 2)?
+        }
+        p.need(src, 1)?
+        if at(src, p.pos) == quote { break }
+        let blank_from: u64 = p.pos
+        let blank_to: u64 = p.pos
+        let lead: u8 = 0
+        loop {
+            if is_blank(at(src, p.pos)) {
+                p.pos += 1
+                if !leading { blank_to = p.pos }
+            } else if is_break(src, p.pos) {
+                p.need(src, 2)?
+                let kept: u8 = p.skip_break(src)
+                if leading { push_break(mut p.breaks, kept) } else { lead = kept; leading = true; blank_to = blank_from }
+            } else { break }
+            p.need(src, 1)?
+        }
+        if !leading { p.add_range(src, blank_from, blank_to) }
+        else { p.fold(src, lead) }
+    }
+    p.skip(src)
+    p.push_text(.Scalar, if quote == '"' { DOUBLE } else { SINGLE }, start, p.mark(), p.text(), Text {})
+}
+
+/// What a one letter escape stands for, 0 when it is none.
+priv fn short_escape(c: u8) -> u32 {
+    match c {
+        'a' => 7, 'b' => 8, 't' => 9, '\t' => 9, 'n' => 10, 'v' => 11, 'f' => 12, 'r' => 13, 'e' => 27,
+        ' ' => 32, '"' => 34, '/' => 47, '\\' => 92, 'N' => 0x85, '_' => 0xa0, 'L' => 0x2028, 'P' => 0x2029,
+        _ => 0,
+    }
+}
+
+priv fn Parser.scan_escape(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    let c: u8 = at(src, p.pos + 1)
+    let v: u32 = short_escape(c)
+    let digits: u64 = if c == 'x' { 2 } else if c == 'u' { 4 } else if c == 'U' { 8 } else { 0 }
+    if v == 0 && c != '0' && digits == 0 { fail bad_at(p.mark(), "found unknown escape character") }
+    p.skip(src)
+    p.skip(src)
+    if digits > 0 {
+        p.need(src, digits)?
+        let big: u64 = 0
+        for k in 0..digits {
+            let h: u32 = hex(at(src, p.pos + k))
+            if h > 15 { fail bad_at(p.mark(), "did not find expected hexadecimal number") }
+            big = big << 4 | h.to_u64()
+        }
+        if big >= 0xd800 && big <= 0xdfff || big > 0x10ffff { fail bad_at(p.mark(), "found invalid Unicode character escape code") }
+        v = big.to_u32()
+        for _ in 0..digits { p.skip(src) }
+    }
+    p.spill(src)
+    let now: u64 = p.buf.len()
+    p.buf.push_scalar(v)
+    p.acc.len += (p.buf.len() - now).to_u32()
+}
+
+pub fn Parser.scan_block(mut p: Parser, src: [u8], literal: bool) fails { byq.Bad } {
+    let start: Mark = p.mark()
+    p.skip(src)
+    p.need(src, 1)?
+    let keep: u8 = 0
+    let deeper: i32 = 0
+    for _ in 0..2 {
+        let c: u8 = at(src, p.pos)
+        if keep == 0 && (c == '+' || c == '-') { keep = c }
+        else if deeper == 0 && c >= '0' && c <= '9' {
+            if c == '0' { fail bad_at(p.mark(), "found an indentation indicator equal to 0") }
+            deeper = (c - '0').to_i32()
+        } else { break }
+        p.skip(src)
+        p.need(src, 1)?
+    }
+    let head_end: u64 = p.pos
+    while is_blank(at(src, p.pos)) { p.skip(src); p.need(src, 1)? }
+    if at(src, p.pos) == '#' {
+        if p.pos == head_end { fail bad_at(p.mark(), "found a comment without preceding whitespace") }
+        p.scan_line_note(src, start.pos)?
+        while !is_break0(src, p.pos) { p.skip(src); p.need(src, 1)? }
+    }
+    if !is_break0(src, p.pos) { fail bad_at(p.mark(), "did not find expected comment or line break") }
+    if is_break(src, p.pos) { p.need(src, 2)?; p.skip_break(src) }
+    let end: Mark = p.mark()
+    let indent: i32 = 0
+    if deeper > 0 { indent = if p.indent >= 0 { p.indent + deeper } else { deeper + 1 } }
+    p.start_text()
+    p.breaks.clear()
+    p.scan_block_breaks(src, mut indent, start, mut end)?
+    p.need(src, 1)?
+    let lead: u8 = 0
+    let was_blank: bool = false
+    while p.col() == indent && at(src, p.pos) != 0 {
+        let blank: bool = is_blank(at(src, p.pos))
+        if !literal && !was_blank && !blank && lead == '\n' {
+            if p.breaks.len() == 0 { p.add_byte(src, ' ') }
+        } else if lead != 0 { p.add_break(src, lead) }
+        p.add_breaks(src)
+        was_blank = blank
+        let from: u64 = p.pos
+        if p.slow {
+            while !is_break0(src, p.pos) { p.skip(src); p.need(src, 1)? }
+        } else {
+            let (to, extra): (u64, u64) = line_end(src, p.pos)
+            p.pos = to
+            p.base += extra
+            p.wide += extra
+            if !all_blank(src, from, to) { p.newlines = 0 }
+        }
+        p.add_range(src, from, p.pos)
+        p.need(src, 2)?
+        // a last line of only blanks keeps its line break
+        if at(src, p.pos) == 0 { lead = if all_blank(src, from, p.pos) { '\n' } else { 0 } }
+        else { lead = p.skip_break(src) }
+        p.scan_block_breaks(src, mut indent, start, mut end)?
+    }
+    if keep != '-' && lead != 0 { p.add_break(src, lead) }
+    if keep == '+' { p.add_breaks(src) }
+    p.breaks.clear()
+    p.push_text(.Scalar, if literal { LITERAL } else { FOLDED }, start, end, p.text(), Text {})
+}
+
+priv fn all_blank(src: [u8], from: u64, to: u64) -> bool {
+    for i in from..to { if !is_blank(src[i]) { return false } }
+    true
+}
+
+/// Steps over indentation and empty lines, keeps the breaks in `p.breaks`. Finds the indentation when it is 0.
+priv fn Parser.scan_block_breaks(mut p: Parser, src: [u8], mut indent: i32, start: Mark, mut end: Mark) fails { byq.Bad } {
+    end = p.mark()
+    let most: i32 = 0
+    loop {
+        p.need(src, 1)?
+        while at(src, p.pos) == ' ' && (indent == 0 || p.col() < indent) { p.pos += 1; p.need(src, 1)? }
+        let col: i32 = p.col()
+        if col > most { most = col }
+        if at(src, p.pos) == '\t' && (indent == 0 && col <= p.indent || indent > 0 && col < indent) {
+            fail bad_at(p.mark(), "found a tab character where an indentation space is expected")
+        }
+        if !is_break(src, p.pos) { break }
+        p.need(src, 2)?
+        let kept: u8 = p.skip_break(src)
+        push_break(mut p.breaks, kept)
+        end = p.mark()
+    }
+    // a last line of only spaces counts too
+    let col: i32 = p.col()
+    if at(src, p.pos) == 0 && p.line > start.line && col > 1 && (indent == 0 || col <= indent) { p.breaks.push_byte('\n') }
+    if indent == 0 { indent = std.num.max(std.num.max(most, p.indent + 1), 1) }
+}
+
+/// Printable ASCII but no blank and no flow indicator. In go-yaml a byte order mark at the start of
+/// the read buffer turns all of them off.
+priv fn Parser.is_name(p: Parser, src: [u8], i: u64) -> bool {
+    let c: u8 = at(src, i)
+    c > ' ' && c < 0x7f && !is_flow_mark(c) && !(p.slow && is_bom(src, p.buf_at))
+}
+
+pub fn Parser.scan_anchor(mut p: Parser, src: [u8], kind: Tk) fails { byq.Bad } {
+    let start: Mark = p.mark()
+    p.skip(src)
+    p.need(src, 1)?
+    let from: u64 = p.pos
+    while p.is_name(src, p.pos) {
+        if at(src, p.pos) == ':' {
+            // colons belong to the name only when it goes on after them
+            let k: u64 = 1
+            p.need(src, 2)?
+            while at(src, p.pos + k) == ':' { k += 1; p.need(src, k + 1)? }
+            if !p.is_name(src, p.pos + k) { break }
+            p.pos += k
+        }
+        p.pos += 1
+        p.need(src, 1)?
+    }
+    let c: u8 = at(src, p.pos)
+    if p.pos > from { p.newlines = 0 }
+    if p.pos == from || !(is_blank0(src, p.pos) || c == '?' || c == ':' || c == ',' || c == ']' || c == '}' || c == '%' || c == '@' || c == '`') {
+        fail bad_at(p.mark(), "did not find expected alphabetic or numeric character")
+    }
+    p.push_text(kind, 0, start, p.mark(), Text { at: from.to_u32(), len: (p.pos - from).to_u32() }, Text {})
+}
+
+pub fn Parser.scan_tag(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    let start: Mark = p.mark()
+    p.need(src, 2)?
+    let handle: Text = Text {}
+    let suffix: Text = Text {}
+    if at(src, p.pos + 1) == '<' {
+        p.skip(src)
+        p.skip(src)
+        suffix = p.scan_uri(src, true, false)?
+        if at(src, p.pos) != '>' { fail bad_at(p.mark(), "did not find the expected '>'") }
+        p.skip(src)
+    } else {
+        handle = p.scan_handle(src, false)?
+        if handle.len > 1 && at(src, p.pos - 1) == '!' {
+            suffix = p.scan_uri(src, false, false)?
+        } else {
+            // no handle, so all behind the first `!` is the name
+            suffix = p.scan_uri(src, false, true)?
+            handle.len = 1
+            if suffix.len == 0 { suffix = handle; handle = Text {} }
+        }
+    }
+    p.need(src, 1)?
+    let c: u8 = at(src, p.pos)
+    if !is_blank0(src, p.pos) && !(p.flow > 0 && (c == ',' || c == ']' || c == '}')) {
+        fail bad_at(p.mark(), "did not find expected whitespace or line break")
+    }
+    p.push_text(.Tag, 0, start, p.mark(), handle, suffix)
+}
+
+/// `!`, `!!` or `!name!`, or `!name` when it is no directive. `p.acc` has what is behind the first `!`.
+priv fn Parser.scan_handle(mut p: Parser, src: [u8], directive: bool) -> Text fails { byq.Bad } {
+    p.need(src, 1)?
+    if at(src, p.pos) != '!' { fail bad_at(p.mark(), "did not find expected '!'") }
+    let from: u64 = p.pos
+    p.skip(src)
+    p.need(src, 1)?
+    while is_word(at(src, p.pos)) { p.pos += 1; p.need(src, 1)? }
+    p.start_text()
+    p.add_range(src, from + 1, p.pos)
+    if at(src, p.pos) == '!' { p.skip(src) }
+    else if directive && p.pos > from + 1 { fail bad_at(p.mark(), "did not find expected '!'") }
+    Text { at: from.to_u32(), len: (p.pos - from).to_u32() }
+}
+
+/// With `more` it continues the text in `p.acc`.
+priv fn Parser.scan_uri(mut p: Parser, src: [u8], verbatim: bool, more: bool) -> Text fails { byq.Bad } {
+    let some: bool = more
+    if !more { p.start_text() }
+    p.need(src, 1)?
+    while is_uri(at(src, p.pos), verbatim) {
+        if at(src, p.pos) == '%' { p.scan_uri_escape(src)? }
+        else {
+            p.add_range(src, p.pos, p.pos + 1)
+            p.skip(src)
+        }
+        p.need(src, 1)?
+        some = true
+    }
+    let c: u8 = at(src, p.pos)
+    if !verbatim && c > ' ' && c < 0x7f && !(p.flow > 0 && is_flow_mark(c)) {
+        let what: str = std.text.from_utf8_lossy(src[p.pos..p.pos + 1])
+        fail bad_at(p.mark(), "found character '$what' that is not allowed in a YAML tag")
+    }
+    if !some { fail bad_at(p.mark(), "did not find expected tag URI") }
+    p.text()
+}
+
+/// One character written as `%XX`, or more of them when it is not ASCII.
+priv fn Parser.scan_uri_escape(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    let left: u64 = 0
+    let first: bool = true
+    while first || left > 0 {
+        p.need(src, 3)?
+        let a: u32 = hex(at(src, p.pos + 1))
+        let b: u32 = hex(at(src, p.pos + 2))
+        if at(src, p.pos) != '%' || a > 15 || b > 15 { fail bad_at(p.mark(), "did not find URI escaped octet") }
+        let c: u8 = (a << 4 | b).to_u8()
+        if first {
+            left = width(c)
+            if left == 0 { fail bad_at(p.mark(), "found an incorrect leading UTF-8 octet") }
+            first = false
+        } else if c & 0xc0 != 0x80 { fail bad_at(p.mark(), "found an incorrect trailing UTF-8 octet") }
+        p.spill(src)
+        p.buf.push_byte(c)
+        p.acc.len += 1
+        for _ in 0..3 { p.skip(src) }
+        left -= 1
+    }
+}
+
+priv fn Parser.skip_blanks(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    p.need(src, 1)?
+    while is_blank(at(src, p.pos)) { p.pos += 1; p.need(src, 1)? }
+}
+
+pub fn Parser.fetch_directive(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    let start: Mark = p.mark()
+    p.unroll(src, -1, start)
+    p.drop_key()?
+    p.key_ok = false
+    p.skip(src)
+    p.need(src, 1)?
+    let from: u64 = p.pos
+    while is_word(at(src, p.pos)) { p.pos += 1; p.need(src, 1)? }
+    if p.pos == from { fail bad_at(p.mark(), "could not find expected directive name") }
+    if !is_blank0(src, p.pos) { fail bad_at(p.mark(), "found unexpected non-alphabetical character") }
+    let name: [u8] = src[from..p.pos]
+    let end: Mark = start
+    if name.eq("YAML") {
+        p.skip_blanks(src)?
+        let major: u32 = p.scan_version(src)?
+        if at(src, p.pos) != '.' { fail bad_at(p.mark(), "did not find expected digit or '.' character") }
+        p.skip(src)
+        let minor: u32 = p.scan_version(src)?
+        end = p.mark()
+        p.push_text(.Version, 0, start, end, Text { at: major, len: minor }, Text {})
+    } else if name.eq("TAG") {
+        p.skip_blanks(src)?
+        let handle: Text = p.scan_handle(src, true)?
+        p.need(src, 1)?
+        if !is_blank(at(src, p.pos)) { fail bad_at(p.mark(), "did not find expected whitespace") }
+        p.skip_blanks(src)?
+        let prefix: Text = p.scan_uri(src, true, false)?
+        p.need(src, 1)?
+        if !is_blank0(src, p.pos) { fail bad_at(p.mark(), "did not find expected whitespace or line break") }
+        end = p.mark()
+        p.push_text(.TagDirective, 0, start, end, handle, prefix)
+    } else { fail bad_at(p.mark(), "found unknown directive name") }
+    p.skip_blanks(src)?
+    if at(src, p.pos) == '#' {
+        if p.pos == end.pos.to_u64() { fail bad_at(p.mark(), "found a comment without preceding whitespace") }
+        while !is_break0(src, p.pos) { p.skip(src); p.need(src, 1)? }
+    }
+    if !is_break0(src, p.pos) { fail bad_at(p.mark(), "did not find expected comment or line break") }
+    if !is_break(src, p.pos) { return }
+    p.need(src, 2)?
+    let _kept: u8 = p.skip_break(src)
+}
+
+priv fn Parser.scan_version(mut p: Parser, src: [u8]) -> u32 fails { byq.Bad } {
+    p.need(src, 1)?
+    let v: u32 = 0
+    let n: u32 = 0
+    while at(src, p.pos) >= '0' && at(src, p.pos) <= '9' {
+        n += 1
+        if n > 2 { fail bad_at(p.mark(), "found extremely long version number") }
+        v = v * 10 + (at(src, p.pos) - '0').to_u32()
+        p.skip(src)
+        p.need(src, 1)?
+    }
+    if n == 0 { fail bad_at(p.mark(), "did not find expected version number") }
+    v
+}

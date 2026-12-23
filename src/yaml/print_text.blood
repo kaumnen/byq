@@ -1,0 +1,261 @@
+/// The printer's look at text: what a scalar can be printed as, escapes, tags. Ported from go-yaml v4.0.0.
+namespace byq.yaml
+
+// what a scalar can be printed as
+/// has line breaks
+priv const SCAN_MULTI: u8 = 1
+priv const SCAN_FLOW_PLAIN: u8 = 2
+priv const SCAN_BLOCK_PLAIN: u8 = 4
+priv const SCAN_SINGLE: u8 = 8
+/// literal or folded
+priv const SCAN_BLOCK: u8 = 16
+/// not only printable ascii
+priv const SCAN_ODD: u8 = 32
+
+// byte classes
+/// not printable ascii
+priv const PC_ODD: u8 = 1
+/// `, ? [ ] { }`
+priv const PC_FLOW: u8 = 2
+/// `:` and `#`, what they do depends on their neighbours
+priv const PC_NEAR: u8 = 4
+/// `"` and `\`
+priv const PC_ESCAPE: u8 = 8
+/// `& * ! | > ' " % @` and the backtick, only special at the start
+priv const PC_FIRST: u8 = 16
+/// fine in a tag, the rest gets a `%`
+priv const PC_TAG: u8 = 32
+
+priv fn print_classes() -> [u8; 256] {
+    let x: [u8; 256] = [0; 256]
+    for i in 0..256u64 { if i < 0x20 || i > 0x7e { x[i] = PC_ODD } }
+    for c in b",?[]{}" { x[c.to_u64()] = PC_FLOW }
+    for c in b":#" { x[c.to_u64()] = PC_NEAR }
+    for c in b"\"\\" { x[c.to_u64()] = PC_ESCAPE }
+    for c in b"&*!|>'\"%@`" { x[c.to_u64()] |= PC_FIRST }
+    for c in b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-;/?:@&=+$,_.~*'()[]" { x[c.to_u64()] |= PC_TAG }
+    x
+}
+
+priv const PRINT_CLASS: [u8; 256] = print_classes()
+
+/// Bytes in the line break at `i`, 0 when there is none.
+@inline
+priv fn print_break(b: [u8], i: u64) -> u64 {
+    let c: u8 = b[i]
+    if c == '\n' || c == '\r' { return 1 }
+    if c == 0xc2 && i + 1 < b.len && b[i + 1] == 0x85 { return 2 }
+    if c == 0xe2 && i + 2 < b.len && b[i + 1] == 0x80 && (b[i + 2] == 0xa8 || b[i + 2] == 0xa9) { return 3 }
+    0
+}
+
+/// Where the next line break starts, or the end.
+priv fn print_line_end(b: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < b.len {
+        let c: u8 = b[i]
+        if (c < 0x20 || c == 0xc2 || c == 0xe2) && print_break(b, i) > 0 { return i }
+        i += 1
+    }
+    i
+}
+
+@inline
+priv fn print_width(c: u8) -> u64 {
+    if c < 0xc0 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }
+}
+
+/// Whether the character at `i` can stand outside of double quotes. Breaks count, tabs don't.
+priv fn print_visible(b: [u8], i: u64) -> bool {
+    let c: u8 = b[i]
+    if c < 0x80 { return c == '\n' || (c >= 0x20 && c != 0x7f) }
+    if i + 1 >= b.len { return false }
+    if c == 0xc2 { return b[i + 1] >= 0xa0 }
+    if c == 0xef {
+        if i + 2 >= b.len { return false }
+        return !(b[i + 1] == 0xbb && b[i + 2] == 0xbf) && !(b[i + 1] == 0xbf && b[i + 2] >= 0xbe)
+    }
+    c > 0xc2 && c < 0xf0
+}
+
+/// The `SCAN_` bits of a value.
+@overflow(wrap)
+priv fn scan_scalar(b: [u8]) -> u8 {
+    let n: u64 = b.len
+    if n == 0 { return SCAN_BLOCK_PLAIN | SCAN_SINGLE }
+    let seen: u8 = 0
+    for i in 0..n { seen |= PRINT_CLASS[b[i].to_u64()] }
+    if seen & PC_ODD != 0 { return scan_odd_scalar(b) }
+    let first: u8 = b[0]
+    let flow: bool = seen & PC_FLOW != 0
+    let block: bool = first == ' ' || b[n - 1] == ' '
+    if first <= '@' || first >= '[' { if scan_first(b, n == 1 || b[1] == ' ') { block = true } }
+    if first == '-' && n == 1 { block = true }
+    if seen & PC_NEAR != 0 {
+        for i in 0..n {
+            let c: u8 = b[i]
+            if c == ':' {
+                flow = true
+                if i + 1 == n || b[i + 1] == ' ' { block = true }
+            } else if c == '#' && (i == 0 || b[i - 1] == ' ') { block = true }
+        }
+    }
+    let r: u8 = SCAN_SINGLE | SCAN_BLOCK
+    if !block { r |= SCAN_BLOCK_PLAIN; if !flow { r |= SCAN_FLOW_PLAIN } }
+    r
+}
+
+/// Whether the first character rules out a plain scalar.
+priv fn scan_first(b: [u8], alone: bool) -> bool {
+    let c: u8 = b[0]
+    if PRINT_CLASS[c.to_u64()] & PC_FIRST != 0 { return true }
+    if c == ',' || c == '[' || c == ']' || c == '{' || c == '}' || c == '#' { return true }
+    if (c == '?' || c == ':' || c == '-') && alone { return true }
+    b.len >= 3 && (c == '-' || c == '.') && b[1] == c && b[2] == c
+}
+
+/// The same for text with tabs, line breaks, control characters or non ascii.
+priv fn scan_odd_scalar(b: [u8]) -> u8 {
+    let n: u64 = b.len
+    let blank: bool = n == 1 || b[1] == ' ' || b[1] == '\t'
+    let block: bool = scan_first(b, blank)
+    let flow: bool = block || b[0] == '?' || b[0] == ':'
+    let multi: bool = false
+    let edge: bool = false
+    let odd: bool = false
+    let tab: bool = false
+    let break_space: bool = false
+    let space_break: bool = false
+    let after_blank: bool = true
+    let after_space: bool = false
+    let after_break: bool = false
+    let i: u64 = 0
+    while i < n {
+        let c: u8 = b[i]
+        let next: u64 = i + print_width(c)
+        if c == ',' || c == '?' || c == '[' || c == ']' || c == '{' || c == '}' { flow = true }
+        else if c == ':' {
+            flow = true
+            if next >= n || b[next] == ' ' || b[next] == '\t' { block = true }
+        } else if c == '#' && after_blank { flow = true; block = true }
+        if c == '\t' { tab = true } else if !print_visible(b, i) { odd = true }
+        let brk: bool = print_break(b, i) > 0
+        if (c == ' ' || brk) && (i == 0 || next >= n) { edge = true }
+        if c == ' ' {
+            if after_break { break_space = true }
+        } else if brk {
+            multi = true
+            if after_space { space_break = true }
+        }
+        after_space = c == ' '
+        after_break = brk
+        after_blank = c == ' ' || c == '\t' || brk || c == 0
+        i = next
+    }
+    let r: u8 = SCAN_ODD
+    if multi { r |= SCAN_MULTI }
+    if !odd { r |= SCAN_BLOCK }
+    if break_space || space_break || tab || odd { return r }
+    r |= SCAN_SINGLE
+    if edge || multi || block { return r }
+    r |= SCAN_BLOCK_PLAIN
+    if !flow { r |= SCAN_FLOW_PLAIN }
+    r
+}
+
+
+
+/// Every `'` twice.
+priv fn push_doubled(b: [u8], mut out: std.bytes.Bytes) {
+    let i: u64 = 0
+    while i < b.len {
+        let end: u64 = std.bytes.find_byte(b, i, b.len, '\'')
+        out.push_bytes(b[i..end])
+        if end < b.len { out.push_str("''") }
+        i = end + 1
+    }
+}
+
+priv fn push_escaped(b: [u8], i: u64, w: u64, mut out: std.bytes.Bytes) {
+    let c: u8 = b[i]
+    let v: u32 = if w == 1 { c.to_u32() } else if w == 2 { (c & 0x1f).to_u32() } else if w == 3 { (c & 0x0f).to_u32() } else { (c & 7).to_u32() }
+    for k in 1..w { v = (v << 6) + (b[i + k] & 0x3f).to_u32() }
+    out.push_byte('\\')
+    let short: u8 = match v {
+        0 => '0', 7 => 'a', 8 => 'b', 9 => 't', 10 => 'n', 11 => 'v', 12 => 'f', 13 => 'r', 0x1b => 'e',
+        0x22 => '"', 0x5c => '\\', 0x85 => 'N', 0xa0 => '_', 0x2028 => 'L', 0x2029 => 'P', _ => 0
+    }
+    if short != 0 { out.push_byte(short); return }
+    let digits: u64 = if v <= 0xff { 2 } else if v <= 0xffff { 4 } else { 8 }
+    out.push_byte(if digits == 2 { 'x' } else if digits == 4 { 'u' } else { 'U' })
+    out.push_hex(v.to_u64(), digits, std.enc.Case.Upper)
+}
+
+/// Where the line break that ends at `end` starts, `end` when there is none.
+priv fn print_break_before(b: [u8], end: u64) -> u64 {
+    if end == 0 { return end }
+    let i: u64 = end - 1
+    while i > 0 && b[i] & 0xc0 == 0x80 { i -= 1 }
+    if print_break(b, i) > 0 { i } else { end }
+}
+
+/// Go's base64, in lines of 70 when it is longer than that.
+priv fn print_base64(b: [u8]) -> std.bytes.Bytes {
+    let len: u64 = std.enc.base64_encoded_len(b.len, .Standard)
+    let flat: std.bytes.Bytes = std.bytes.Bytes.zeroed(len)
+    let _ = std.enc.base64_encode_into(b, .Standard, mut flat.slice_mut(0, len))
+    if len < 70 { return flat }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len + len / 70 + 1)
+    let i: u64 = 0
+    while i < len {
+        out.push_bytes(flat.view_range(i, std.num.min(i + 70, len)))
+        out.push_byte('\n')
+        i += 70
+    }
+    out
+}
+
+
+
+priv const CORE_TAG: str = "tag:yaml.org,2002:"
+
+/// By the `TAG_` constants.
+priv const CORE_NAMES: [str; 11] = ["", "!!null", "!!bool", "!!str", "!!int", "!!float", "!!timestamp", "!!seq", "!!map", "!!binary", "!!merge"]
+
+/// How many bytes of a tag count towards the 128 a short key can have.
+priv fn tag_len(t: Tree, src: [u8], tag: u16) -> u64 {
+    if tag < TAG_OTHER { return CORE_NAMES[tag.to_u64()].len() }
+    let b: [u8] = t.bytes(src, t.tags[tag - TAG_OTHER])
+    if b.starts_with(CORE_TAG) { b.len - CORE_TAG.len + 2 } else { b.len }
+}
+
+/// Tags are kept in the short form, like `!!str`.
+priv fn push_tag(t: Tree, src: [u8], tag: u16, mut out: std.bytes.Bytes) {
+    if tag < TAG_OTHER {
+        out.push_str(CORE_NAMES[tag.to_u64()])
+        return
+    }
+    let b: [u8] = t.bytes(src, t.tags[tag - TAG_OTHER])
+    if b.starts_with("!!") {
+        out.push_str("!!")
+        push_tag_text(b[2..], mut out)
+    } else if b.starts_with("!") {
+        out.push_byte('!')
+        push_tag_text(b[1..], mut out)
+    } else if b.starts_with(CORE_TAG) {
+        out.push_str("!!")
+        push_tag_text(b[CORE_TAG.len..], mut out)
+    } else {
+        out.push_str("!<")
+        push_tag_text(b, mut out)
+        out.push_byte('>')
+    }
+}
+
+priv fn push_tag_text(b: [u8], mut out: std.bytes.Bytes) {
+    for c in b {
+        if PRINT_CLASS[c.to_u64()] & PC_TAG != 0 { out.push_byte(c); continue }
+        out.push_byte('%')
+        out.push_hex(c.to_u64(), 2, std.enc.Case.Upper)
+    }
+}

@@ -1,0 +1,682 @@
+/// Text to `Tree`, one document at a time. Ported from go-yaml v4.0.0 (parser.go, composer.go).
+namespace byq.yaml
+
+@derive(Copy, Eq)
+priv enum State {
+    StreamStart, ImplicitDoc, Doc, DocContent, DocEnd, End, BlockNode,
+    SeqFirst, SeqEntry, IndentlessEntry, MapFirst, MapKey, MapValue,
+    FlowSeqFirst, FlowSeqEntry, PairKey, PairValue, PairEnd,
+    FlowMapFirst, FlowMapKey, FlowMapValue,
+}
+
+/// A collection that is not finished.
+@derive(Copy)
+priv struct Frame {
+    priv node: u32
+    priv map: bool
+    priv block: bool
+    /// children so far
+    priv n: u64 = 0
+    priv last: u32 = 0
+    /// the last two keys
+    priv key: u32 = 0
+    priv old_key: u32 = 0
+}
+
+/// Tag and anchor in front of a node.
+@derive(Copy)
+priv struct Props {
+    priv start: Mark
+    priv anchor: Text = Text {}
+    priv tag: u16 = 0
+    priv tagged: bool = false
+}
+
+/// Starts at byte `from` of the input, which counts as column 1 of line `line`.
+pub fn Parser.new(from: u64, line: u64) -> Parser {
+    Parser {
+        pos: from
+        line: line.to_u32()
+        base: from
+        newlines: line.to_u32() - 1
+        buf: std.bytes.Bytes.new()
+        breaks: std.bytes.Bytes.new()
+        anchors: Map.new()
+    }
+}
+
+/// For input that yq doesn't check for leading comments first.
+pub fn Parser.whole() -> Parser {
+    let p: Parser = Parser.new(0, 1)
+    p.whole = true
+    p
+}
+
+/// Adds the next document to the tree and returns its root, `.None` at the end of the input.
+/// Anchors stay known in later documents, but an alias to one from before has no `child`.
+pub fn Parser.next(mut p: Parser, src: [u8], mut t: Tree) -> Option<u32> fails { byq.Bad, byq.Unsupported } {
+    if !p.begun { p.begin(src)? }
+    p.tidy(src)
+    p.doc += 1
+    p.root = 0
+    let head: Text = Text {}
+    loop {
+        match p.state {
+            .StreamStart => { p.peek(src)?; p.drop_token(); p.state = .ImplicitDoc }
+            .ImplicitDoc => { if !p.start_doc(src, true, mut head)? { return .None } }
+            .Doc => { if !p.start_doc(src, false, mut head)? { return .None } }
+            .DocContent => {
+                let k: Tk = p.peek(src)?
+                if k == Tk.Version || k == Tk.TagDirective || k == Tk.DocStart || k == Tk.DocEnd || k == Tk.StreamEnd {
+                    p.pop_state()
+                    p.empty_here(mut t)
+                } else { p.node(src, mut t, true, false)? }
+            }
+            .DocEnd => {
+                let foot: Text = p.end_doc(src)?
+                p.wrap(src, mut t, head, foot)
+                return .Some(p.root)
+            }
+            .End => return .None
+            .BlockNode => p.node(src, mut t, true, false)?
+            .SeqFirst => { p.peek(src)?; p.drop_token(); p.seq_entry(src, mut t)? }
+            .SeqEntry => p.seq_entry(src, mut t)?
+            .IndentlessEntry => p.indentless_entry(src, mut t)?
+            .MapFirst => { p.peek(src)?; p.drop_token(); p.map_key(src, mut t)? }
+            .MapKey => p.map_key(src, mut t)?
+            .MapValue => p.map_value(src, mut t)?
+            .FlowSeqFirst => { p.peek(src)?; p.drop_token(); p.flow_seq_entry(src, mut t, true)? }
+            .FlowSeqEntry => p.flow_seq_entry(src, mut t, false)?
+            .PairKey => p.pair_key(src, mut t)?
+            .PairValue => p.pair_value(src, mut t)?
+            .PairEnd => { p.peek(src)?; p.state = .FlowSeqEntry; p.close(mut t, Text {}, Text {}) }
+            .FlowMapFirst => { p.peek(src)?; p.drop_token(); p.flow_map_key(src, mut t, true)? }
+            .FlowMapKey => p.flow_map_key(src, mut t, false)?
+            .FlowMapValue => p.flow_map_value(src, mut t)?
+        }
+    }
+}
+
+priv fn Parser.pop_state(mut p: Parser) {
+    let i: u64 = p.states.len() - 1
+    p.state = p.states[i]
+    p.states.truncate(i)
+}
+
+/// start of the next token
+@inline
+priv fn Parser.here(p: Parser) -> u32 { p.tokens[p.head].start.pos }
+
+/// Drops text of old tokens from `p.buf`.
+priv fn Parser.tidy(mut p: Parser, src: [u8]) {
+    if p.buf.len() == 0 { return }
+    let old: std.bytes.Bytes = std.mem.replace(mut p.buf, std.bytes.Bytes.new())
+    for i in p.head..p.tokens.len() {
+        let tok: Token = p.tokens[i]
+        if tok.kind == Tk.Version { continue }
+        tok.text = keep_text(mut p.buf, old, tok.text)
+        tok.more = keep_text(mut p.buf, old, tok.more)
+        p.tokens[i] = tok
+    }
+    for i in p.note_head..p.notes.len() { p.notes[i].text = keep_text(mut p.buf, old, p.notes[i].text) }
+    p.head_note = keep_text(mut p.buf, old, p.head_note)
+    p.line_note = keep_text(mut p.buf, old, p.line_note)
+    p.foot_note = keep_text(mut p.buf, old, p.foot_note)
+    p.stem_note = keep_text(mut p.buf, old, p.stem_note)
+}
+
+priv fn keep_text(mut to: std.bytes.Bytes, old: std.bytes.Bytes, x: Text) -> Text {
+    if x.at & SIDE == 0 { return x }
+    let from: u64 = (x.at & 0x7fff_ffff).to_u64()
+    let now: u32 = to.len().to_u32()
+    to.push_bytes(old.view_range(from, from + x.len.to_u64()))
+    Text { at: now | SIDE, len: x.len }
+}
+
+// Nodes.
+
+/// `x` as text of the tree
+@inline
+priv fn Parser.own(p: Parser, mut t: Tree, x: Text) -> Text {
+    if x.at & SIDE == 0 { return x }
+    let from: u64 = (x.at & 0x7fff_ffff).to_u64()
+    t.keep(p.buf.view_range(from, from + x.len.to_u64()))
+}
+
+/// Adds a node with the comments that wait, or only with `head`, and hooks it up to the open collection.
+pub fn Parser.add(mut p: Parser, src: [u8], mut t: Tree, n: Node, anchor: Text, all: bool) -> u32 {
+    let id: u32 = t.add(n)
+    if (anchor.len | p.head_note.len | p.line_note.len | p.foot_note.len | p.stem_note.len) == 0 { p.hook(mut t, id); return id }
+    let x: Extra = Extra { anchor: anchor }
+    if all {
+        if p.head_note.len > 0 { x.head = p.own(mut t, p.head_note) }
+        if p.line_note.len > 0 { x.line = p.own(mut t, p.line_note) }
+        if p.foot_note.len > 0 { x.foot = p.own(mut t, p.foot_note) }
+        p.clear_notes()
+    } else if p.stem_note.len > 0 {
+        x.head = p.own(mut t, p.stem_note)
+        p.stem_note = Text {}
+    }
+    if anchor.len > 0 {
+        let from: u64 = anchor.at.to_u64()
+        let name: str = std.text.from_utf8_lossy(src[from..from + anchor.len.to_u64()])
+        p.anchors.insert(name, AnchorAt { node: id, doc: p.doc })
+    }
+    t.set_extra(id, x)
+    p.hook(mut t, id)
+    id
+}
+
+/// An empty scalar, it leaves the comments to others.
+priv fn Parser.empty(mut p: Parser, mut t: Tree, pos: u32) {
+    let id: u32 = t.add(Node { pos: pos })
+    p.hook(mut t, id)
+    p.done(mut t, id)
+}
+
+priv fn Parser.empty_here(mut p: Parser, mut t: Tree) {
+    let pos: u32 = p.here()
+    p.empty(mut t, pos)
+}
+
+@inline
+priv fn Parser.hook(mut p: Parser, mut t: Tree, id: u32) {
+    let i: u64 = p.frames.len()
+    if i == 0 { p.root = id; return }
+    let f: Frame = p.frames[i - 1]
+    if f.last == 0 { t.nodes[f.node].child = id } else { t.nodes[f.last].next = id }
+    f.last = id
+    if f.map && f.n % 2 == 0 { f.old_key = f.key; f.key = id }
+    f.n += 1
+    p.frames[i - 1] = f
+}
+
+priv fn foot_of(t: Tree, id: u32) -> Text { t.extras[t.nodes[id].extra].foot }
+
+priv fn set_foot(mut t: Tree, id: u32, x: Text) {
+    let e: Extra = t.extra(id)
+    e.foot = x
+    t.set_extra(id, e)
+}
+
+/// A child is complete. In a map the foot comment of a value moves to its key,
+/// that of a key to the key before.
+@inline
+priv fn Parser.done(mut p: Parser, mut t: Tree, id: u32) {
+    let i: u64 = p.frames.len()
+    if i == 0 || !p.frames[i - 1].map || t.nodes[id].extra == 0 { return }
+    let foot: Text = foot_of(t, id)
+    if foot.len == 0 { return }
+    let f: Frame = p.frames[i - 1]
+    if f.n % 2 == 1 {
+        if f.block && f.old_key != 0 {
+            set_foot(mut t, f.old_key, foot)
+            set_foot(mut t, id, Text {})
+        }
+    } else if foot_of(t, f.key).len == 0 {
+        set_foot(mut t, f.key, foot)
+        set_foot(mut t, id, Text {})
+    }
+}
+
+priv fn Parser.open(mut p: Parser, src: [u8], mut t: Tree, kind: Kind, flow: bool, x: Props) {
+    let all: bool = flow
+    let style: u8 = (if flow { FLOW } else { 0u8 }) | (if x.tagged { TAGGED } else { 0u8 })
+    let tag: u16 = if x.tag != 0 { x.tag } else if kind == Kind.Seq { TAG_SEQ } else { TAG_MAP }
+    let id: u32 = p.add(src, mut t, Node { kind: kind, style: style, tag: tag, pos: x.start.pos }, x.anchor, all)
+    p.frames.push(Frame { node: id, map: kind == Kind.Map, block: !flow })
+}
+
+/// Ends the open collection. Its line and foot comments are those at its end.
+priv fn Parser.close(mut p: Parser, mut t: Tree, line: Text, foot: Text) {
+    let i: u64 = p.frames.len() - 1
+    let f: Frame = p.frames[i]
+    p.frames.truncate(i)
+    let last: Text = foot
+    if f.map && f.block && foot.len > 0 && f.key != 0 {
+        set_foot(mut t, f.key, foot)
+        last = Text {}
+    }
+    if t.nodes[f.node].extra != 0 || line.len > 0 || last.len > 0 {
+        let e: Extra = t.extra(f.node)
+        e.line = line
+        e.foot = last
+        t.set_extra(f.node, e)
+    }
+    p.done(mut t, f.node)
+}
+
+/// Ends the open collection with the comments that wait.
+priv fn Parser.close_noted(mut p: Parser, mut t: Tree) {
+    let line: Text = p.own(mut t, p.line_note)
+    let foot: Text = p.own(mut t, p.foot_note)
+    p.clear_notes()
+    p.close(mut t, line, foot)
+}
+
+/// Puts the comments of the document around those of its root.
+priv fn Parser.wrap(mut p: Parser, src: [u8], mut t: Tree, head: Text, foot: Text) {
+    if head.len == 0 && foot.len == 0 { return }
+    let e: Extra = t.extra(p.root)
+    e.head = p.glue(src, mut t, head, e.head)
+    e.foot = p.glue(src, mut t, foot, e.foot)
+    t.set_extra(p.root, e)
+}
+
+priv fn Parser.glue(p: Parser, src: [u8], mut t: Tree, a: Text, b: Text) -> Text {
+    if a.len == 0 { return b }
+    if b.len == 0 { return p.own(mut t, a) }
+    let both: std.bytes.Bytes = std.bytes.Bytes.new()
+    both.push_bytes(p.bytes(src, a))
+    both.push_bytes(t.bytes(src, b))
+    t.keep(both.view_of())
+}
+
+// Documents.
+
+/// False at the end of the input.
+priv fn Parser.start_doc(mut p: Parser, src: [u8], implicit: bool, mut head: Text) -> bool fails { byq.Bad } {
+    let k: Tk = p.peek(src)?
+    while k == Tk.DocEnd { p.drop_token(); k = p.peek(src)? }
+    if k == Tk.StreamEnd { p.state = .End; return false }
+    if implicit && k != Tk.Version && k != Tk.TagDirective && k != Tk.DocStart {
+        p.states.push(.DocEnd)
+        p.state = .BlockNode
+        head = p.split_head(src)
+        return true
+    }
+    let version: bool = false
+    while k == Tk.Version || k == Tk.TagDirective {
+        let tok: Token = p.tokens[p.head]
+        if k == Tk.Version {
+            if version { fail bad_at(tok.start, "found duplicate %YAML directive") }
+            if tok.text.at != 1 || tok.text.len != 1 { fail bad_at(tok.start, "found incompatible YAML document") }
+            version = true
+        } else {
+            if p.find_directive(src, p.bytes(src, tok.text)) is .Some(_) { fail bad_at(tok.start, "found duplicate %TAG directive") }
+            p.directives.push(Directive { handle: tok.text, prefix: tok.more })
+        }
+        p.drop_token()
+        k = p.peek(src)?
+    }
+    if k != Tk.DocStart { fail bad_at(p.tokens[p.head].start, "did not find expected <document start>") }
+    p.states.push(.DocEnd)
+    p.state = .DocContent
+    p.drop_token()
+    true
+}
+
+/// The part of the first comment that belongs to the document: all before the last empty line.
+priv fn Parser.split_head(mut p: Parser, src: [u8]) -> Text {
+    let x: Text = p.head_note
+    if x.len == 0 { return x }
+    let b: [u8] = p.bytes(src, x)
+    let i: u64 = b.len - 1
+    let cut: u64 = 0
+    while i > 0 {
+        if b[i] == '\n' {
+            if i == b.len - 1 { cut = i; break }
+            if b[i - 1] == '\n' { cut = i - 1; break }
+        }
+        i -= 1
+    }
+    if i == 0 { return Text {} }
+    let used: u32 = i.to_u32() + 1
+    p.head_note = if used == x.len { Text {} } else { Text { at: x.at + used, len: x.len - used } }
+    if cut == 0 { Text {} } else { Text { at: x.at, len: cut.to_u32() } }
+}
+
+/// Gives the foot comment of the document.
+priv fn Parser.end_doc(mut p: Parser, src: [u8]) -> Text fails { byq.Bad } {
+    let k: Tk = p.peek(src)?
+    p.state = .Doc
+    if k == Tk.DocEnd { p.drop_token(); p.state = .ImplicitDoc }
+    else if k == Tk.Version || k == Tk.TagDirective {
+        fail bad_at(p.tokens[p.head].start, "did not find expected <document end> before directive")
+    } else if k != Tk.DocStart && k != Tk.StreamEnd {
+        fail bad_at(p.tokens[p.head].start, "did not find expected <document start>")
+    }
+    p.directives.clear()
+    let foot: Text = if p.foot_note.len > 0 { p.foot_note } else { p.head_note }
+    p.clear_notes()
+    foot
+}
+
+priv fn Parser.find_directive(p: Parser, src: [u8], handle: [u8]) -> Option<Directive> {
+    for i in 0..p.directives.len() {
+        let d: Directive = p.directives[i]
+        if p.bytes(src, d.handle).eq(handle) { return .Some(d) }
+    }
+    .None
+}
+
+// Nodes in the input.
+
+priv fn Parser.node(mut p: Parser, src: [u8], mut t: Tree, block: bool, indentless: bool) fails { byq.Bad, byq.Unsupported } {
+    let k: Tk = p.peek(src)?
+    let x: Props = Props { start: p.tokens[p.head].start }
+    if k == Tk.Alias { p.alias(src, mut t)?; return }
+    if k == Tk.Anchor || k == Tk.Tag {
+        for _ in 0..2 {
+            if k == Tk.Anchor && x.anchor.len == 0 { x.anchor = p.tokens[p.head].text }
+            else if k == Tk.Tag && x.tag == 0 { p.read_tag(src, mut t, mut x)? }
+            else { break }
+            p.drop_token()
+            k = p.peek(src)?
+        }
+    }
+    if k == Tk.Scalar {
+        p.pop_state()
+        let tok: Token = p.tokens[p.head]
+        let tag: u16 = if x.tag != 0 { x.tag } else if tok.style != 0 { TAG_STR } else { TAG_AUTO }
+        let n: Node = Node {
+            text: p.own(mut t, tok.text)
+            pos: x.start.pos
+            tag: tag
+            style: if x.tagged { tok.style | TAGGED } else { tok.style }
+        }
+        let id: u32 = p.add(src, mut t, n, x.anchor, true)
+        p.done(mut t, id)
+        p.drop_token()
+        return
+    }
+    if indentless && k == Tk.Entry { p.state = .IndentlessEntry; p.open_plain(src, mut t, .Seq, x); return }
+    if k == Tk.FlowSeqStart { p.state = .FlowSeqFirst; p.open(src, mut t, .Seq, true, x); return }
+    if k == Tk.FlowMapStart { p.state = .FlowMapFirst; p.open(src, mut t, .Map, true, x); return }
+    if block && k == Tk.SeqStart { p.state = .SeqFirst; p.open(src, mut t, .Seq, false, x); return }
+    if block && k == Tk.MapStart { p.state = .MapFirst; p.open(src, mut t, .Map, false, x); return }
+    if x.anchor.len > 0 || x.tag != 0 {
+        p.pop_state()
+        let stem: Text = p.stem_note
+        p.stem_note = Text {}
+        let style: u8 = if x.tagged { TAGGED } else { 0 }
+        let id: u32 = p.add(src, mut t, Node { pos: x.start.pos, tag: x.tag, style: style }, x.anchor, false)
+        p.stem_note = stem
+        p.done(mut t, id)
+        return
+    }
+    fail bad_at(p.tokens[p.head].start, "did not find expected node content")
+}
+
+/// A sequence that is not indented below its key. A comment for a nested collection stays where it is.
+priv fn Parser.open_plain(mut p: Parser, src: [u8], mut t: Tree, kind: Kind, x: Props) {
+    let stem: Text = p.stem_note
+    p.stem_note = Text {}
+    p.open(src, mut t, kind, false, x)
+    p.stem_note = stem
+}
+
+priv fn Parser.alias(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad } {
+    let tok: Token = p.tokens[p.head]
+    let from: u64 = tok.text.at.to_u64()
+    let name: [u8] = src[from..from + tok.text.len.to_u64()]
+    let .Some(a) = p.anchors.lookup_bytes(name) else {
+        let s: str = std.text.from_utf8_lossy(name)
+        fail bad_at(tok.start, "unknown anchor '$s' referenced")
+    }
+    let target: u32 = if a.doc == p.doc { a.node } else { 0 }
+    p.pop_state()
+    let id: u32 = p.add(src, mut t, Node { kind: .Alias, text: tok.text, child: target, pos: tok.start.pos }, Text {}, true)
+    p.done(mut t, id)
+    p.drop_token()
+}
+
+priv const LONG: str = "tag:yaml.org,2002:"
+
+/// Works out the tag at the head of the queue, in short form.
+priv fn Parser.read_tag(p: Parser, src: [u8], mut t: Tree, mut x: Props) fails { byq.Bad, byq.Unsupported } {
+    let tok: Token = p.tokens[p.head]
+    let handle: [u8] = p.bytes(src, tok.text)
+    let name: [u8] = p.bytes(src, tok.more)
+    x.tagged = true
+    if handle.len == 0 {
+        if name.eq("!") { x.tagged = false }
+        x.tag = if name.starts_with(LONG) { t.short_tag(src, name[LONG.len()..name.len])? } else { t.tag_id(src, name, tok.more)? }
+        return
+    }
+    if p.find_directive(src, handle) is .Some(d) {
+        let whole: std.bytes.Bytes = std.bytes.Bytes.new()
+        whole.push_bytes(p.bytes(src, d.prefix))
+        whole.push_bytes(name)
+        let b: [u8] = whole.view_of()
+        x.tag = if b.starts_with(LONG) { t.short_tag(src, b[LONG.len()..b.len])? } else { t.tag_id(src, b, Text { at: SIDE })? }
+        return
+    }
+    if handle.eq("!!") { x.tag = t.short_tag(src, name)?; return }
+    if handle.len > 1 { fail bad_at(tok.start, "found undefined tag handle") }
+    if tok.more.at & SIDE == 0 {
+        // `!name` as it is in the input
+        let from: u64 = tok.text.at.to_u64()
+        let len: u32 = tok.more.len + 1
+        x.tag = t.tag_id(src, src[from..from + len.to_u64()], Text { at: tok.text.at, len: len })?
+        return
+    }
+    let whole: std.bytes.Bytes = std.bytes.Bytes.new()
+    whole.push_byte('!')
+    whole.push_bytes(name)
+    x.tag = t.tag_id(src, whole.view_of(), Text { at: SIDE })?
+}
+
+/// The number of `!!name`.
+priv fn Tree.short_tag(mut t: Tree, src: [u8], name: [u8]) -> u16 fails { byq.Unsupported } {
+    if known_tag(name) is .Some(id) { return id }
+    let whole: std.bytes.Bytes = std.bytes.Bytes.new()
+    whole.push_str("!!")
+    whole.push_bytes(name)
+    t.tag_id(src, whole.view_of(), Text { at: SIDE })?
+}
+
+priv fn known_tag(b: [u8]) -> Option<u16> {
+    let id: u16 = if b.eq("null") { TAG_NULL } else if b.eq("bool") { TAG_BOOL } else if b.eq("str") { TAG_STR }
+        else if b.eq("int") { TAG_INT } else if b.eq("float") { TAG_FLOAT } else if b.eq("timestamp") { TAG_TIMESTAMP }
+        else if b.eq("seq") { TAG_SEQ } else if b.eq("map") { TAG_MAP } else if b.eq("binary") { TAG_BINARY }
+        else if b.eq("merge") { TAG_MERGE } else { 0 }
+    if id == 0 { .None } else { .Some(id) }
+}
+
+/// The number of tag `b`. `place` says where it is in the input, or that it has to be copied.
+priv fn Tree.tag_id(mut t: Tree, src: [u8], b: [u8], place: Text) -> u16 fails { byq.Unsupported } {
+    if b.len > 2 && b[0] == '!' && b[1] == '!' { if known_tag(b[2..b.len]) is .Some(id) { return id } }
+    for i in 0..t.tags.len() { if t.bytes(src, t.tags[i]).eq(b) { return TAG_OTHER + i.to_u16() } }
+    if t.tags.len() >= 0xffff - TAG_OTHER.to_u64() { fail byq.Unsupported { what: "more than 65,000 different tags" } }
+    let id: u16 = TAG_OTHER + t.tags.len().to_u16()
+    let x: Text = if place.at & SIDE == 0 { place } else { t.keep(b) }
+    t.tags.push(x)
+    id
+}
+
+// Block collections.
+
+/// Moves the comment before a `-` to the collection that starts right after it.
+priv fn Parser.split_stem(mut p: Parser, src: [u8], len: u32) fails { byq.Bad } {
+    if len == 0 { return }
+    let k: Tk = p.peek(src)?
+    if k != Tk.SeqStart && k != Tk.MapStart { return }
+    let x: Text = p.head_note
+    p.stem_note = Text { at: x.at, len: len }
+    p.head_note = if x.len == len { Text {} } else { Text { at: x.at + len + 1, len: x.len - len - 1 } }
+}
+
+priv fn Parser.seq_entry(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+    let k: Tk = p.peek(src)?
+    if k == Tk.Entry {
+        let end: u32 = p.tokens[p.head].end
+        let len: u32 = p.head_note.len
+        p.drop_token()
+        p.split_stem(src, len)?
+        k = p.peek(src)?
+        if k != Tk.Entry && k != Tk.BlockEnd {
+            p.states.push(.SeqEntry)
+            p.node(src, mut t, true, false)?
+        } else {
+            p.state = .SeqEntry
+            p.empty(mut t, end)
+        }
+        return
+    }
+    if k != Tk.BlockEnd { fail bad_at(p.tokens[p.head].start, "did not find expected '-' indicator") }
+    p.pop_state()
+    p.close(mut t, Text {}, Text {})
+    p.drop_token()
+}
+
+priv fn Parser.indentless_entry(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+    let k: Tk = p.peek(src)?
+    if k != Tk.Entry { p.pop_state(); p.close(mut t, Text {}, Text {}); return }
+    let end: u32 = p.tokens[p.head].end
+    let len: u32 = p.head_note.len
+    p.drop_token()
+    p.split_stem(src, len)?
+    k = p.peek(src)?
+    if k != Tk.Entry && k != Tk.Key && k != Tk.Value && k != Tk.BlockEnd {
+        p.states.push(.IndentlessEntry)
+        p.node(src, mut t, true, false)?
+    } else {
+        p.state = .IndentlessEntry
+        p.empty(mut t, end)
+    }
+}
+
+priv fn Parser.map_key(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+    let k: Tk = p.peek(src)?
+    if k == Tk.Key {
+        let end: u32 = p.tokens[p.head].end
+        p.drop_token()
+        p.map_part(src, mut t, end, .MapValue)?
+    } else if k == Tk.Value {
+        p.state = .MapValue
+        p.empty_here(mut t)
+    } else if k == Tk.BlockEnd {
+        p.pop_state()
+        p.close_noted(mut t)
+        p.drop_token()
+    } else { fail bad_at(p.tokens[p.head].start, "did not find expected key") }
+}
+
+/// The node after `?` or `:`, `end` is where that one ends.
+priv fn Parser.map_part(mut p: Parser, src: [u8], mut t: Tree, end: u32, then: State) fails { byq.Bad, byq.Unsupported } {
+    let k: Tk = p.peek(src)?
+    if k != Tk.Key && k != Tk.Value && k != Tk.BlockEnd {
+        p.states.push(then)
+        p.node(src, mut t, true, true)?
+    } else {
+        p.state = then
+        p.empty(mut t, end)
+    }
+}
+
+priv fn Parser.map_value(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+    if p.peek(src)? == Tk.Value {
+        let end: u32 = p.tokens[p.head].end
+        p.drop_token()
+        p.map_part(src, mut t, end, .MapKey)?
+    } else {
+        let tok: Token = p.tokens[p.head]
+        p.state = .MapKey
+        p.empty(mut t, if tok.kind == Tk.BlockEnd { tok.end } else { tok.start.pos })
+    }
+}
+
+// Flow collections.
+
+priv fn Parser.flow_seq_entry(mut p: Parser, src: [u8], mut t: Tree, first: bool) fails { byq.Bad, byq.Unsupported } {
+    let k: Tk = p.peek(src)?
+    if k != Tk.FlowSeqEnd {
+        if !first {
+            if k != Tk.FlowEntry { fail bad_at(p.tokens[p.head].start, "did not find expected ',' or ']'") }
+            p.drop_token()
+            k = p.peek(src)?
+        }
+        if k == Tk.Key || k == Tk.Value {
+            // `[a: b]` has a map with one pair
+            p.state = .PairKey
+            let id: u32 = t.add(Node { kind: .Map, style: FLOW, tag: TAG_MAP, pos: p.here() })
+            p.hook(mut t, id)
+            p.frames.push(Frame { node: id, map: true, block: false })
+            if k == Tk.Key { p.drop_token() }
+            return
+        }
+        if k != Tk.FlowSeqEnd {
+            p.states.push(.FlowSeqEntry)
+            p.node(src, mut t, false, false)?
+            return
+        }
+    }
+    p.pop_state()
+    p.close_noted(mut t)
+    p.drop_token()
+}
+
+priv fn Parser.pair_key(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+    let k: Tk = p.peek(src)?
+    if k != Tk.Value && k != Tk.FlowEntry && k != Tk.FlowSeqEnd {
+        p.states.push(.PairValue)
+        p.node(src, mut t, false, false)?
+    } else {
+        p.state = .PairValue
+        p.empty_here(mut t)
+    }
+}
+
+priv fn Parser.pair_value(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+    let pos: u32 = 0
+    if p.peek(src)? == Tk.Value {
+        pos = p.here()
+        p.drop_token()
+        let k: Tk = p.peek(src)?
+        if k != Tk.FlowEntry && k != Tk.FlowSeqEnd {
+            p.states.push(.PairEnd)
+            p.node(src, mut t, false, false)?
+            return
+        }
+    } else { pos = p.here() }
+    p.state = .PairEnd
+    p.empty(mut t, pos)
+}
+
+priv fn Parser.flow_map_key(mut p: Parser, src: [u8], mut t: Tree, first: bool) fails { byq.Bad, byq.Unsupported } {
+    let k: Tk = p.peek(src)?
+    if k != Tk.FlowMapEnd {
+        if !first {
+            if k != Tk.FlowEntry { fail bad_at(p.tokens[p.head].start, "did not find expected ',' or '}'") }
+            p.drop_token()
+            k = p.peek(src)?
+        }
+        if k == Tk.Value { p.state = .FlowMapValue; p.empty_here(mut t); return }
+        if k == Tk.Key {
+            p.drop_token()
+            k = p.peek(src)?
+            if k != Tk.Value && k != Tk.FlowEntry && k != Tk.FlowMapEnd {
+                p.states.push(.FlowMapValue)
+                p.node(src, mut t, false, false)?
+            } else {
+                p.state = .FlowMapValue
+                p.empty_here(mut t)
+            }
+            return
+        }
+        if k != Tk.FlowMapEnd {
+            p.states.push(.FlowMapValue)
+            p.node(src, mut t, false, false)?
+            return
+        }
+    }
+    p.pop_state()
+    p.close_noted(mut t)
+    p.drop_token()
+}
+
+priv fn Parser.flow_map_value(mut p: Parser, src: [u8], mut t: Tree) fails { byq.Bad, byq.Unsupported } {
+    let k: Tk = p.peek(src)?
+    if k == Tk.Value {
+        p.drop_token()
+        k = p.peek(src)?
+        if k != Tk.FlowEntry && k != Tk.FlowMapEnd {
+            p.states.push(.FlowMapKey)
+            p.node(src, mut t, false, false)?
+            return
+        }
+    }
+    p.state = .FlowMapKey
+    p.empty_here(mut t)
+}

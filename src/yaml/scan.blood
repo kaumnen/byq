@@ -1,0 +1,584 @@
+/// Tokens, ported from go-yaml v4.0.0 (scanner.go).
+namespace byq.yaml
+
+/// `pos` counts bytes, `line` and `col` start at 1, `col` counts characters.
+@derive(Copy)
+priv struct Mark {
+    priv pos: u32 = 0
+    priv line: u32 = 0
+    priv col: i32 = 0
+}
+
+@derive(Copy, Eq)
+priv enum Tk {
+    StreamStart, StreamEnd, Version, TagDirective, DocStart, DocEnd,
+    SeqStart, MapStart, BlockEnd,
+    FlowSeqStart, FlowSeqEnd, FlowMapStart, FlowMapEnd,
+    Entry, FlowEntry, Key, Value, Alias, Anchor, Tag, Scalar,
+}
+
+@derive(Copy)
+priv struct Token {
+    priv kind: Tk
+    priv style: u8 = 0
+    priv start: Mark
+    priv end: u32
+    priv end_line: u32
+    /// value, name, tag handle or version
+    priv text: Text = Text {}
+    /// tag suffix or prefix
+    priv more: Text = Text {}
+}
+
+/// A place where a `key:` may have started.
+@derive(Copy)
+priv struct SimpleKey {
+    priv required: bool = false
+    priv flow: u32 = 0
+    priv number: u64 = 0
+    priv mark: Mark = Mark {}
+}
+
+@derive(Copy)
+priv struct Directive {
+    priv handle: Text
+    priv prefix: Text
+}
+
+@derive(Copy)
+priv struct AnchorAt {
+    priv node: u32
+    priv doc: u32
+}
+
+pub struct Parser {
+    priv pos: u64
+    priv line: u32
+    /// column 1 is here, moved right by every byte that only continues a character
+    priv base: u64
+    priv wide: u64 = 0
+    /// line breaks since the last character that is not blank
+    priv newlines: u32
+    priv begun: bool = false
+    /// the input has bytes that make go-yaml's read buffer matter
+    priv slow: bool = false
+    priv line_end: u64 = 0
+    /// yq passes the input on without looking at its first lines
+    priv whole: bool = false
+    priv raw: u64 = 0
+    priv raw_end: u64 = 0
+    priv got: u64 = 0
+    priv buf_at: u64 = 0
+    priv eof: bool = false
+
+    /// text that is not a range of the input
+    priv buf: std.bytes.Bytes
+    priv acc: Text = Text {}
+    priv breaks: std.bytes.Bytes
+
+    priv tokens: Vec<Token> = []
+    priv head: u64 = 0
+    priv parsed: u64 = 0
+    priv ready: bool = false
+    priv streaming: bool = false
+    priv ended: bool = false
+
+    priv key_ok: bool = true
+    priv key_maybe: bool = false
+    priv key: SimpleKey = SimpleKey {}
+    priv keys: Vec<SimpleKey> = []
+    priv flow: u32 = 0
+    priv indent: i32 = -1
+    priv indents: Vec<i32> = []
+    /// first tab before what may be a block collection
+    priv tab: Mark = Mark {}
+
+    priv notes: Vec<Note> = []
+    priv note_head: u64 = 0
+    priv head_note: Text = Text {}
+    priv line_note: Text = Text {}
+    priv foot_note: Text = Text {}
+    priv stem_note: Text = Text {}
+
+    priv state: State = .StreamStart
+    priv states: Vec<State> = []
+    priv frames: Vec<Frame> = []
+    priv root: u32 = 0
+    priv directives: Vec<Directive> = []
+    priv anchors: Map<str, AnchorAt>
+    priv doc: u32 = 0
+}
+
+@cold
+priv fn bad_at(m: Mark, what: str) -> byq.Bad {
+    let line: u32 = m.line
+    let col: i32 = m.col
+    byq.Bad { msg: "L$line.C$col: $what" }
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn Parser.col(p: Parser) -> i32 { (p.pos - p.base).to_i32() + 1 }
+
+@inline(always)
+pub fn Parser.mark(p: Parser) -> Mark { Mark { pos: p.pos.to_u32(), line: p.line, col: p.col() } }
+
+/// Makes sure `n` characters are read. Only matters when `slow`.
+@inline(always)
+pub fn Parser.need(mut p: Parser, src: [u8], n: u64) fails { byq.Bad } {
+    if p.slow { p.read_more(src, n)? }
+}
+
+/// Steps over one character that is no line break.
+@inline
+pub fn Parser.skip(mut p: Parser, src: [u8]) {
+    let c: u8 = at(src, p.pos)
+    if !is_blank(c) { p.newlines = 0 }
+    p.step(c)
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn Parser.step(mut p: Parser, c: u8) {
+    if c < 0x80 { p.pos += 1; return }
+    let w: u64 = std.num.max(width(c), 1)
+    p.pos += w
+    p.base += w - 1
+    p.wide += w - 1
+}
+
+/// Steps over a line break. Gives what go-yaml keeps of it: a newline, or the last byte of LS and PS.
+pub fn Parser.skip_break(mut p: Parser, src: [u8]) -> u8 {
+    let c: u8 = at(src, p.pos)
+    let kept: u8 = '\n'
+    if c == '\r' && at(src, p.pos + 1) == '\n' { p.pos += 2 }
+    else if c < 0x80 { p.pos += 1 }
+    else {
+        if c == 0xe2 { kept = at(src, p.pos + 2) }
+        p.step(c)
+    }
+    p.line += 1
+    p.base = p.pos
+    p.newlines += 1
+    kept
+}
+
+priv fn push_break(mut out: std.bytes.Bytes, kept: u8) {
+    if kept == '\n' { out.push_byte('\n') } else { out.push_byte(0xe2); out.push_byte(0x80); out.push_byte(kept) }
+}
+
+// The text being collected. It stays a range of the input for as long as it can.
+
+@inline(always)
+pub fn Parser.start_text(mut p: Parser) { p.acc = Text {} }
+
+pub fn Parser.spill(mut p: Parser, src: [u8]) {
+    if p.acc.at & SIDE != 0 { return }
+    let from: u64 = p.acc.at.to_u64()
+    let now: u32 = p.buf.len().to_u32()
+    p.buf.push_bytes(src[from..from + p.acc.len.to_u64()])
+    p.acc.at = now | SIDE
+}
+
+@inline
+pub fn Parser.add_range(mut p: Parser, src: [u8], from: u64, to: u64) {
+    if to <= from { return }
+    let len: u32 = (to - from).to_u32()
+    if p.acc.at & SIDE == 0 {
+        if p.acc.len == 0 { p.acc = Text { at: from.to_u32(), len: len }; return }
+        if (p.acc.at + p.acc.len).to_u64() == from { p.acc.len += len; return }
+        p.spill(src)
+    }
+    p.buf.push_bytes(src[from..to])
+    p.acc.len += len
+}
+
+pub fn Parser.add_byte(mut p: Parser, src: [u8], b: u8) {
+    if p.acc.at & SIDE == 0 {
+        let end: u64 = (p.acc.at + p.acc.len).to_u64()
+        if p.acc.len > 0 && at(src, end) == b { p.acc.len += 1; return }
+        p.spill(src)
+    }
+    p.buf.push_byte(b)
+    p.acc.len += 1
+}
+
+pub fn Parser.add_break(mut p: Parser, src: [u8], kept: u8) {
+    if kept == '\n' { p.add_byte(src, kept); return }
+    p.add_byte(src, 0xe2)
+    p.add_byte(src, 0x80)
+    p.add_byte(src, kept)
+}
+
+pub fn Parser.add_breaks(mut p: Parser, src: [u8]) {
+    for i in 0..p.breaks.len() { let b: u8 = p.breaks.byte(i); p.add_byte(src, b) }
+    p.breaks.clear()
+}
+
+/// A line break between two lines of a scalar: a space, or the breaks after the first.
+pub fn Parser.fold(mut p: Parser, src: [u8], lead: u8) {
+    if lead == '\n' && p.breaks.len() == 0 { p.add_byte(src, ' '); return }
+    if lead != 0 && lead != '\n' { p.add_break(src, lead) }
+    p.add_breaks(src)
+}
+
+@inline
+pub fn Parser.text(p: Parser) -> Text { if p.acc.len == 0 { Text {} } else { p.acc } }
+
+/// `x` as bytes, from the input or `p.buf`
+pub fn Parser.bytes(p: Parser, src: [u8], x: Text) -> [u8] from { p, src } {
+    let len: u64 = x.len.to_u64()
+    if x.at & SIDE == 0 {
+        let from: u64 = x.at.to_u64()
+        return src[from..from + len]
+    }
+    let from: u64 = (x.at & 0x7fff_ffff).to_u64()
+    p.buf.view_range(from, from + len)
+}
+
+// The queue.
+
+@inline
+pub fn Parser.last(p: Parser) -> Token { p.tokens[p.tokens.len() - 1] }
+
+pub fn Parser.push_token(mut p: Parser, tok: Token) {
+    // room at the front, 2 tokens or more are always left
+    let from: u64 = p.head
+    let left: u64 = p.tokens.len() - from
+    if from >= left && from >= 256 {
+        p.tokens.copy_within(0, from, left)
+        p.tokens.truncate(left)
+        p.head = 0
+    }
+    p.tokens.push(tok)
+}
+
+/// Puts a token in front of the token with this number.
+priv fn Parser.insert_token(mut p: Parser, number: u64, tok: Token) {
+    p.push_token(tok)
+    let to: u64 = p.head + (number - p.parsed)
+    let i: u64 = p.tokens.len() - 1
+    while i > to {
+        let t: Token = p.tokens[i - 1]
+        p.tokens[i] = t
+        i -= 1
+    }
+    p.tokens[to] = tok
+}
+
+/// A token without text at the current place, `n` characters long.
+priv fn Parser.push_sign(mut p: Parser, src: [u8], kind: Tk, n: u64) {
+    let start: Mark = p.mark()
+    for _ in 0..n { p.skip(src) }
+    p.push_token(Token { kind: kind, start: start, end: p.pos.to_u32(), end_line: p.line })
+}
+
+@inline
+pub fn Parser.peek(mut p: Parser, src: [u8]) -> Tk fails { byq.Bad } {
+    if !p.ready { p.fetch_more(src)? }
+    if p.note_head < p.notes.len() { p.unfold(src) }
+    p.tokens[p.head].kind
+}
+
+@inline
+pub fn Parser.drop_token(mut p: Parser) {
+    p.ready = false
+    p.parsed += 1
+    p.head += 1
+}
+
+priv fn Parser.fetch_more(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    loop {
+        // comments need two tokens to look at behind the next one
+        if p.head + 2 < p.tokens.len() {
+            if p.keys.len() > 0 { if p.parsed != p.keys[0].number { break } }
+            else if !p.key_maybe || p.parsed != p.key.number { break }
+        }
+        p.fetch(src)?
+    }
+    p.ready = true
+}
+
+priv fn Parser.fetch(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    p.need(src, 1)?
+    if !p.streaming {
+        p.streaming = true
+        p.push_token(Token { kind: .StreamStart, start: Mark { pos: p.pos.to_u32(), line: 1, col: 1 }, end: p.pos.to_u32(), end_line: 1 })
+        return
+    }
+    let scan: Mark = p.mark()
+    p.to_next_token(src, scan)?
+    if p.indent > p.col() { let col: i32 = p.col(); p.unroll(src, col, scan) }
+    p.need(src, 4)?
+    let i: u64 = p.pos
+    let c: u8 = at(src, i)
+    if c == 0 { p.fetch_stream_end(src)?; return }
+    if p.col() == 1 {
+        if c == '%' { p.fetch_directive(src)?; return }
+        if c == '-' && is_doc_mark(src, i, '-') { p.fetch_doc_mark(src, .DocStart)?; return }
+        if c == '.' && is_doc_mark(src, i, '.') { p.fetch_doc_mark(src, .DocEnd)?; return }
+    }
+    let note_at: u32 = i.to_u32()
+    // a comment after `:` or `,` belongs to what is before it
+    if p.flow == 0 && c == ':' || p.flow > 0 && c == ',' { note_at = p.last().start.pos }
+    p.fetch_token(src, c)?
+    if p.newlines > 0 { return }
+    p.need(src, 1)?
+    if !p.slow {
+        // most tokens have no comment
+        let d: u8 = at(src, p.pos)
+        if d == ' ' { d = at(src, p.pos + 1) }
+        if d != '#' && !is_blank(d) { return }
+    }
+    let tail: Token = p.last()
+    if at(src, p.pos) == '#' && tail.end.to_u64() == p.pos {
+        fail bad_at(p.mark(), "found a comment without preceding whitespace")
+    }
+    // after `- ` it is the head comment of what follows
+    if tail.kind == Tk.Entry { return }
+    p.scan_line_note(src, note_at)?
+}
+
+priv fn Parser.fetch_token(mut p: Parser, src: [u8], c: u8) fails { byq.Bad } {
+    if c == '[' { p.fetch_flow_start(src, .FlowSeqStart)?; return }
+    if c == '{' { p.fetch_flow_start(src, .FlowMapStart)?; return }
+    if c == ']' { p.fetch_flow_end(src, .FlowSeqEnd)?; return }
+    if c == '}' { p.fetch_flow_end(src, .FlowMapEnd)?; return }
+    let next: u64 = p.pos + 1
+    if c == ',' {
+        p.drop_key()?
+        p.key_ok = true
+        p.push_sign(src, .FlowEntry, 1)
+        return
+    }
+    if c == '-' && is_blank0(src, next) { p.fetch_entry(src)?; return }
+    if c == '?' && is_blank0(src, next) { p.fetch_key(src)?; return }
+    if c == ':' {
+        if is_blank0(src, next) { p.fetch_value(src)?; return }
+        if p.flow > 0 {
+            let k: Tk = p.last().kind
+            let plain: bool = (k == Tk.Value || k == Tk.Key || k == Tk.FlowMapStart) && !is_flow_mark(at(src, next))
+            if k != Tk.FlowEntry && k != Tk.FlowSeqStart && !plain { p.fetch_value(src)?; return }
+        }
+    }
+    if c == '|' || c == '>' {
+        if p.flow == 0 {
+            p.drop_key()?
+            p.key_ok = true
+            p.scan_block(src, c == '|')?
+            return
+        }
+    } else if c == '*' || c == '&' || c == '!' || c == '\'' || c == '"' {
+        p.save_key()?
+        p.key_ok = false
+        if c == '*' { p.scan_anchor(src, .Alias)? }
+        else if c == '&' { p.scan_anchor(src, .Anchor)? }
+        else if c == '!' { p.scan_tag(src)? }
+        else { p.scan_quoted(src, c)? }
+        return
+    }
+    let plain: bool = if c == '-' { !is_blank0(src, next) && (p.flow == 0 || !is_flow_mark(at(src, next))) }
+        else if c == '?' || c == ':' { !is_blank0(src, next) }
+        else { !(is_blank0(src, p.pos) || c == '#' || c == '|' || c == '>' || c == '%' || c == '@' || c == '`') }
+    if !plain { fail bad_at(p.mark(), "found character that cannot start any token") }
+    p.save_key()?
+    p.key_ok = false
+    p.scan_plain(src)?
+}
+
+priv fn Parser.fetch_stream_end(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    // the position after the end stands for the line after the last one
+    let after: u32 = 0
+    if p.col() != 1 { p.base = p.pos; p.line += 1; after = 1 }
+    let m: Mark = Mark { pos: p.pos.to_u32() + after, ..p.mark() }
+    p.unroll(src, -1, m)
+    p.drop_key()?
+    p.key = SimpleKey {}
+    p.keys.clear()
+    p.key_ok = false
+    p.push_token(Token { kind: .StreamEnd, start: m, end: m.pos, end_line: m.line })
+}
+
+priv fn Parser.fetch_doc_mark(mut p: Parser, src: [u8], kind: Tk) fails { byq.Bad } {
+    p.unroll(src, -1, p.mark())
+    p.drop_key()?
+    p.key_ok = false
+    let start: Mark = p.mark()
+    for _ in 0..3 { p.skip(src) }
+    let end: Mark = p.mark()
+    if kind == Tk.DocEnd {
+        p.need(src, 1)?
+        while is_blank(at(src, p.pos)) { p.skip(src); p.need(src, 1)? }
+        if !is_break0(src, p.pos) && at(src, p.pos) != '#' {
+            fail bad_at(p.mark(), "found unexpected content after document-end marker")
+        }
+    }
+    p.push_token(Token { kind: kind, start: start, end: end.pos, end_line: end.line })
+}
+
+priv fn Parser.fetch_flow_start(mut p: Parser, src: [u8], kind: Tk) fails { byq.Bad } {
+    p.save_key()?
+    p.flow += 1
+    if p.flow > MAX_DEPTH { fail bad_at(p.mark(), "exceeded max depth of 10000") }
+    if p.key_maybe { p.keys.push(p.key) }
+    p.key = SimpleKey {}
+    p.key_ok = true
+    p.push_sign(src, kind, 1)
+}
+
+priv const MAX_DEPTH: u32 = 10000
+
+priv fn Parser.fetch_flow_end(mut p: Parser, src: [u8], kind: Tk) fails { byq.Bad } {
+    p.drop_key()?
+    if p.flow > 0 {
+        p.flow -= 1
+        let n: u64 = p.keys.len()
+        if n > 0 && p.keys[n - 1].flow == p.flow {
+            p.key = p.keys[n - 1]
+            p.keys.truncate(n - 1)
+            p.key_maybe = true
+        }
+    }
+    p.key_ok = false
+    p.push_sign(src, kind, 1)
+}
+
+priv fn Parser.fetch_entry(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    if p.flow == 0 {
+        if !p.key_ok { fail bad_at(p.mark(), "block sequence entries are not allowed in this context") }
+        p.roll(p.mark(), .None, .SeqStart)?
+    }
+    p.drop_key()?
+    p.key_ok = true
+    p.push_sign(src, .Entry, 1)
+}
+
+priv fn Parser.fetch_key(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    if p.flow == 0 {
+        if !p.key_ok { fail bad_at(p.mark(), "mapping keys are not allowed in this context") }
+        p.roll(p.mark(), .None, .MapStart)?
+    }
+    p.drop_key()?
+    p.key_ok = p.flow == 0
+    p.push_sign(src, .Key, 1)
+}
+
+priv fn Parser.fetch_value(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    if p.flow > 0 && p.col() <= p.indent { fail bad_at(p.mark(), "mapping values are not allowed in this context") }
+    if p.key_maybe && p.key.mark.line == p.line {
+        let m: Mark = p.key.mark
+        let number: u64 = p.key.number
+        p.insert_token(number, Token { kind: .Key, start: m, end: m.pos, end_line: m.line })
+        p.roll(m, .Some(number), .MapStart)?
+        p.key_maybe = false
+        p.key.required = false
+        p.key_ok = false
+    } else {
+        if p.flow == 0 {
+            if !p.key_ok { fail bad_at(p.mark(), "mapping values are not allowed in this context") }
+            p.roll(p.mark(), .None, .MapStart)?
+        }
+        p.key_ok = p.flow == 0
+    }
+    p.push_sign(src, .Value, 1)
+}
+
+@inline
+priv fn Parser.save_key(mut p: Parser) fails { byq.Bad } {
+    if !p.key_ok { return }
+    p.drop_key()?
+    p.key_maybe = true
+    let m: Mark = p.mark()
+    p.key = SimpleKey {
+        required: p.flow == 0 && p.indent == m.col
+        flow: p.flow
+        number: p.parsed + (p.tokens.len() - p.head)
+        mark: m
+    }
+}
+
+@inline
+pub fn Parser.drop_key(mut p: Parser) fails { byq.Bad } {
+    if p.key.required { fail bad_at(p.mark(), "could not find expected ':'") }
+    p.key_maybe = false
+}
+
+/// Starts a block collection when `m` is deeper than the current one.
+priv fn Parser.roll(mut p: Parser, m: Mark, number: Option<u64>, kind: Tk) fails { byq.Bad } {
+    if p.flow > 0 || p.indent >= m.col { return }
+    if p.tab.line != 0 && p.tab.line == m.line {
+        fail bad_at(p.tab, "found a tab character where an indentation space is expected")
+    }
+    p.indents.push(p.indent)
+    p.indent = m.col
+    if p.indents.len() > MAX_DEPTH.to_u64() { fail bad_at(p.mark(), "exceeded max depth of 10000") }
+    let tok: Token = Token { kind: kind, start: m, end: m.pos, end_line: m.line }
+    if number is .Some(n) { p.insert_token(n, tok) } else { p.push_token(tok) }
+}
+
+/// Ends the block collections that are deeper than `column`. go-yaml starts such an end one character
+/// early but with the line and column of `scan`, so `end` is the place these two point at.
+pub fn Parser.unroll(mut p: Parser, src: [u8], column: i32, scan: Mark) {
+    if p.flow > 0 { return }
+    let m: Mark = scan
+    let place: u32 = scan.pos
+    m.pos = prev_char(src, std.num.min(scan.pos.to_u64(), src.len)).to_u32()
+    while p.indent > column {
+        // the end goes in front of comments that belong to the parent
+        let stop: u32 = m.pos
+        let i: u64 = p.notes.len()
+        while i > p.note_head {
+            i -= 1
+            let n: Note = p.notes[i]
+            if n.end < stop { break }
+            if n.start.col == p.indent + 1 { m = n.start; place = n.place }
+            stop = n.scan
+        }
+        p.push_token(Token { kind: .BlockEnd, start: m, end: place, end_line: m.line })
+        let last: u64 = p.indents.len() - 1
+        p.indent = p.indents[last]
+        p.indents.truncate(last)
+    }
+}
+
+/// Steps over blanks, line breaks and comments.
+priv fn Parser.to_next_token(mut p: Parser, src: [u8], scan: Mark) fails { byq.Bad } {
+    loop {
+        p.need(src, 1)?
+        if p.slow && p.col() == 1 && is_bom(src, p.buf_at) { p.skip(src) }
+        p.need(src, 1)?
+        if !p.slow {
+            let i: u64 = p.pos
+            while i < src.len && src[i] == ' ' { i += 1 }
+            p.pos = i
+        }
+        let c: u8 = at(src, p.pos)
+        while c == ' ' || c == '\t' && (p.flow > 0 || !p.key_ok) {
+            p.pos += 1
+            p.need(src, 1)?
+            c = at(src, p.pos)
+        }
+        if c == '\t' && p.flow == 0 { p.skip_tabs(src)?; c = at(src, p.pos) }
+        if p.note_head < p.notes.len() { p.fix_entry_note(src) }
+        if c == '#' { p.scan_notes(src, scan)? }
+        if !is_break(src, p.pos) { break }
+        p.need(src, 2)?
+        p.skip_break(src)
+        if p.flow == 0 { p.key_ok = true }
+    }
+}
+
+/// A tab in block context: fine after `- ` and past the indentation, or on a line without content.
+priv fn Parser.skip_tabs(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    let prev: Token = p.last()
+    if prev.kind == Tk.Entry && prev.end_line == p.line || p.line > prev.end_line && p.col() > p.indent {
+        p.tab = p.mark()
+        while is_blank(at(src, p.pos)) { p.pos += 1; p.need(src, 1)? }
+    }
+    if at(src, p.pos) != '\t' { return }
+    let tab: Mark = p.mark()
+    while is_blank(at(src, p.pos)) { p.pos += 1; p.need(src, 1)? }
+    let c: u8 = at(src, p.pos)
+    if p.indent < 0 && (c == '[' || c == '{') { p.tab = tab; return }
+    if !is_break0(src, p.pos) && c != '#' { fail bad_at(tab, "found character that cannot start any token") }
+}

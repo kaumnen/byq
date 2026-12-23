@@ -1,0 +1,185 @@
+/// The type of a plain scalar, by go-yaml's rules.
+namespace byq.yaml
+
+@inline(always)
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+@inline(always)
+priv fn is_sign(c: u8) -> bool { c == '+' || c == '-' }
+
+/// One of the `TAG_` constants up to `TAG_TIMESTAMP`, or `TAG_MERGE`.
+pub fn resolve(b: [u8]) -> u16 {
+    if b.len == 0 { return TAG_NULL }
+    let c: u8 = b[0]
+    if is_digit(c) || is_sign(c) { return resolve_number(b) }
+    if c == '.' {
+        if is_special(b, "nan", "NaN", "NAN") || is_special(b, "inf", "Inf", "INF") { return TAG_FLOAT }
+        return if is_dot_float(b) { TAG_FLOAT } else { TAG_STR }
+    }
+    if b.len > 5 { return TAG_STR }
+    if c == 't' || c == 'T' {
+        if b.eq("true") || b.eq("True") || b.eq("TRUE") { return TAG_BOOL }
+    } else if c == 'f' || c == 'F' {
+        if b.eq("false") || b.eq("False") || b.eq("FALSE") { return TAG_BOOL }
+    } else if c == 'n' || c == 'N' {
+        if b.eq("null") || b.eq("Null") || b.eq("NULL") { return TAG_NULL }
+    } else if c == '~' {
+        if b.len == 1 { return TAG_NULL }
+    } else if c == '<' {
+        if b.eq("<<") { return TAG_MERGE }
+    }
+    TAG_STR
+}
+
+/// `.nan` and friends, `b` starts with the dot
+priv fn is_special(b: [u8], x: [u8], y: [u8], z: [u8]) -> bool {
+    if b.len != 4 { return false }
+    let r: [u8] = b[1..4]
+    r.eq(x) || r.eq(y) || r.eq(z)
+}
+
+priv fn resolve_number(b: [u8]) -> u16 {
+    if is_sign(b[0]) && b.len == 5 && b[1] == '.' && is_special(b[1..5], "inf", "Inf", "INF") { return TAG_FLOAT }
+    if b.eq("-0") || b.eq("-0.0") { return TAG_FLOAT }
+    if b.len > 4 && b[4] == '-' && is_timestamp(b) { return TAG_TIMESTAMP }
+    if std.bytes.find_byte(b, 0, b.len, '_') < b.len {
+        let plain: std.bytes.Bytes = strip_underscores(b)
+        return resolve_plain_number(plain.view_of())
+    }
+    resolve_plain_number(b)
+}
+
+priv fn resolve_plain_number(b: [u8]) -> u16 {
+    if is_int(b) { return TAG_INT }
+    if is_float(b) && is_finite(b) { TAG_FLOAT } else { TAG_STR }
+}
+
+/// Go's `ParseInt(s, 0, 64)`, then `ParseUint` without the plus.
+priv fn is_int(b: [u8]) -> bool {
+    let i: u64 = 0
+    let neg: bool = false
+    if b.len > 0 && is_sign(b[0]) { neg = b[0] == '-'; i = 1 }
+    if i >= b.len { return false }
+    let base: u64 = 10
+    if b[i] == '0' && i + 1 < b.len {
+        let x: u8 = b[i + 1] | 0x20
+        if x == 'x' { base = 16; i += 2 }
+        else if x == 'o' { base = 8; i += 2 }
+        else if x == 'b' { base = 2; i += 2 }
+        else { base = 8; i += 1 }
+    }
+    if i >= b.len { return false }
+    let max: u64 = if neg { 1u64 << 63 } else { 0xffff_ffff_ffff_ffff }
+    let v: u64 = 0
+    let big: bool = false
+    while i < b.len {
+        let c: u8 = b[i]
+        let d: u64 = 99
+        if is_digit(c) { d = (c - '0').to_u64() }
+        else if (c | 0x20) >= 'a' && (c | 0x20) <= 'f' { d = ((c | 0x20) - 'a').to_u64() + 10 }
+        if d >= base { return false }
+        if v > (max - d) / base { big = true } else { v = v * base + d }
+        i += 1
+    }
+    !big
+}
+
+/// `[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?`
+priv fn is_float(b: [u8]) -> bool {
+    let i: u64 = 0
+    if b.len > 0 && is_sign(b[0]) { i = 1 }
+    let from: u64 = i
+    while i < b.len && is_digit(b[i]) { i += 1 }
+    let whole: u64 = i - from
+    if i < b.len && b[i] == '.' {
+        i += 1
+        let at: u64 = i
+        while i < b.len && is_digit(b[i]) { i += 1 }
+        if whole == 0 && i == at { return false }
+    } else if whole == 0 { return false }
+    if i < b.len && (b[i] == 'e' || b[i] == 'E') {
+        i += 1
+        if i < b.len && is_sign(b[i]) { i += 1 }
+        let at: u64 = i
+        while i < b.len && is_digit(b[i]) { i += 1 }
+        if i == at { return false }
+    }
+    i == b.len
+}
+
+/// A float that starts with a dot. Here an underscore has to be between two digits.
+priv fn is_dot_float(b: [u8]) -> bool {
+    if std.bytes.find_byte(b, 0, b.len, '_') == b.len { return is_float(b) && is_finite(b) }
+    for i in 0..b.len {
+        if b[i] == '_' && (!is_digit(b[i - 1]) || i + 1 == b.len || !is_digit(b[i + 1])) { return false }
+    }
+    let plain: std.bytes.Bytes = strip_underscores(b)
+    let p: [u8] = plain.view_of()
+    is_float(p) && is_finite(p)
+}
+
+priv fn strip_underscores(b: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len)
+    for i in 0..b.len { if b[i] != '_' { out.push_byte(b[i]) } }
+    out
+}
+
+priv fn is_finite(b: [u8]) -> bool {
+    if b.len < 300 && std.bytes.find_byte(b, 0, b.len, 'e') == b.len && std.bytes.find_byte(b, 0, b.len, 'E') == b.len { return true }
+    let v: f64 = std.num.parse_f64_bytes(b) catch { std.Malformed { .. } => return false }
+    v.abs().to_bits() < std.f64.INF
+}
+
+/// Reads one or two digits, 99 when there are none.
+priv fn short_num(b: [u8], mut at: u64) -> u64 {
+    if at >= b.len || !is_digit(b[at]) { return 99 }
+    let v: u64 = (b[at] - '0').to_u64()
+    at += 1
+    if at < b.len && is_digit(b[at]) {
+        v = v * 10 + (b[at] - '0').to_u64()
+        at += 1
+    }
+    v
+}
+
+@inline
+priv fn has(b: [u8], at: u64, c: u8) -> bool { at < b.len && b[at] == c }
+
+/// The four layouts go-yaml gives to Go's `time.Parse`.
+priv fn is_timestamp(b: [u8]) -> bool {
+    for k in 0..4 { if !is_digit(b[k]) { return false } }
+    let i: u64 = 5
+    let month: u64 = short_num(b, mut i)
+    if month < 1 || month > 12 || !has(b, i, '-') { return false }
+    i += 1
+    let day: u64 = short_num(b, mut i)
+    if day < 1 || day > 31 { return false }
+    let year: u64 = 0
+    for k in 0..4 { year = year * 10 + (b[k] - '0').to_u64() }
+    if day == 31 && (month == 4 || month == 6 || month == 9 || month == 11) { return false }
+    if month == 2 {
+        let leap: bool = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        if day > (if leap { 29u64 } else { 28u64 }) { return false }
+    }
+    if i == b.len { return true }
+    let zone: bool = b[i] == 'T' || b[i] == 't'
+    if zone { i += 1 }
+    else if b[i] == ' ' { while has(b, i, ' ') { i += 1 } }
+    else { return false }
+    if short_num(b, mut i) > 23 || !has(b, i, ':') { return false }
+    i += 1
+    if short_num(b, mut i) > 59 || !has(b, i, ':') { return false }
+    i += 1
+    if short_num(b, mut i) > 59 { return false }
+    if i + 1 < b.len && (b[i] == '.' || b[i] == ',') && is_digit(b[i + 1]) {
+        i += 1
+        while i < b.len && is_digit(b[i]) { i += 1 }
+    }
+    if !zone { return i == b.len }
+    if has(b, i, 'Z') { return i + 1 == b.len }
+    if b.len != i + 6 || !is_sign(b[i]) || b[i + 3] != ':' { return false }
+    for k in [1u64, 2, 4, 5] { if !is_digit(b[i + k]) { return false } }
+    let hour: u64 = (b[i + 1] - '0').to_u64() * 10 + (b[i + 2] - '0').to_u64()
+    let min: u64 = (b[i + 4] - '0').to_u64() * 10 + (b[i + 5] - '0').to_u64()
+    hour <= 24 && min <= 60
+}

@@ -1,0 +1,16 @@
+namespace byq.yaml
+
+priv fn all_are(tag: u16, values: Vec<str>) -> bool {
+    for v in values { if resolve(v) != tag { return false } }
+    true
+}
+
+test "types of plain scalars" {
+    assert all_are(TAG_NULL, ["", "~", "null", "Null", "NULL"])
+    assert all_are(TAG_BOOL, ["true", "True", "FALSE"])
+    assert all_are(TAG_INT, ["0", "-7", "+7", "0x1F", "0o17", "017", "0b11", "1_000", "18446744073709551615", "-9223372036854775808"])
+    assert all_are(TAG_FLOAT, ["1.5", ".5", "5.", "1e3", "-0", "08", ".1_2", "18446744073709551616", "-.INF", ".nan"])
+    assert all_are(TAG_TIMESTAMP, ["2001-12-14", "2000-2-29", "2001-12-14T21:59:43.1Z", "2001-12-14   1:2:3", "2001-1-1t1:2:3-05:00"])
+    assert all_are(TAG_STR, ["yes", "no", "nULL", "1.2.3", "1:30", "0x", "1e999", "2001-2-29", "2001-13-1", "-", ".", ".1_"])
+    assert resolve("<<") == TAG_MERGE
+}

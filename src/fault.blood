@@ -1,0 +1,7 @@
+namespace byq
+
+/// yq fails here too, exit 1
+pub struct Bad { pub msg: str }
+
+/// yq can do this and byq can't yet, exit 3
+pub struct Unsupported { pub what: str }

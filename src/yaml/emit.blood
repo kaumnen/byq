@@ -1,0 +1,659 @@
+/// `Tree` to text. Ported from go-yaml v4.0.0, its desolver, serializer and emitter in one walk.
+namespace byq.yaml
+
+@derive(Copy)
+pub struct Look {
+    pub indent: u32 = 2
+    /// `- ` counts as indentation
+    pub compact: bool = false
+}
+
+/// Prints one node and all below it, but not its foot comment: yq prints that one itself.
+/// Leaves `out` as it was when it fails.
+pub fn emit(t: Tree, src: [u8], root: u32, look: Look, mut out: std.bytes.Bytes) fails { byq.Bad } {
+    let from: u64 = out.len()
+    let p: Printer = Printer {
+        step: std.num.min(std.num.max(look.indent, 2), 9).to_i64(),
+        compact: look.compact,
+        line: from,
+        stack: [PrintLevel {}],
+    }
+    try { p.walk(t, src, root, mut out)? } catch {
+        byq.Bad { msg } => {
+            out.truncate(from)
+            fail byq.Bad { msg }
+        }
+    }
+}
+
+/// Where we are in a collection.
+@derive(Copy, Eq)
+priv enum PrintPlace {
+    /// the root node comes next
+    Doc
+    Items
+    Key
+    /// the value of a key without `?`
+    Value
+    /// the value of a key with `?`
+    LongValue
+}
+
+@derive(Copy)
+priv struct PrintLevel {
+    priv node: u32 = 0
+    /// next child
+    priv next: u32 = 0
+    /// indentation around it
+    priv outer: i32 = 0
+    /// foot comment of the last key, printed before the next one
+    priv tail: Text = Text {}
+    priv place: PrintPlace = .Doc
+    priv flow: bool = false
+    /// nothing printed yet, not even the bracket
+    priv first: bool = true
+    /// the comma is already there
+    priv comma: bool = false
+    /// its foot comment belongs to someone else
+    priv no_foot: bool = false
+}
+
+/// go-yaml keeps comments until some later step prints them, so they live here and not in the nodes.
+priv struct Printer {
+    priv step: i64
+    priv compact: bool
+    /// where the current line starts in the output
+    priv line: u64
+    priv stack: Vec<PrintLevel>
+    priv indent: i64 = -1
+    /// flow collections around us
+    priv flow: u32 = 0
+    /// the last character was a space, or a line starts
+    priv spaced: bool = true
+    /// nothing but indentation and `-`, `?`, `:` on this line
+    priv indention: bool = true
+    /// indentation of the foot comment just above, -1 for none
+    priv foot_at: i64 = -1
+    /// the node is in a map
+    priv in_map: bool = false
+
+    priv head: Text = Text {}
+    priv trail: Text = Text {}
+    priv foot: Text = Text {}
+    priv tail: Text = Text {}
+    priv key_trail: Text = Text {}
+
+    // the current node
+    priv anchor: Text = Text {}
+    priv tag: u16 = 0
+    priv style: u8 = 0
+    priv scan: u8 = 0
+}
+
+@inline
+priv fn Printer.end_line(mut p: Printer, mut out: std.bytes.Bytes) {
+    out.push_byte('\n')
+    p.line = out.len()
+    p.indention = true
+}
+
+/// Starts a new line unless this one is still free, and goes to the current indentation.
+priv fn Printer.go_to_indent(mut p: Printer, mut out: std.bytes.Bytes) {
+    let want: i64 = if p.indent < 0 { 0 } else { p.indent }
+    let at: i64 = (out.len() - p.line).to_i64()
+    if !p.indention || at > want || (at == want && !p.spaced) {
+        p.end_line(mut out)
+        at = 0
+    }
+    if p.foot_at == want {
+        p.end_line(mut out)
+        at = 0
+    }
+    while at < want {
+        out.push_byte(' ')
+        at += 1
+    }
+    p.spaced = true
+    p.foot_at = -1
+}
+
+/// Quotes, brackets, commas and so on.
+@inline
+priv fn Printer.sign(mut p: Printer, c: u8, apart: bool, mut out: std.bytes.Bytes) {
+    if apart && !p.spaced { out.push_byte(' ') }
+    out.push_byte(c)
+    p.spaced = false
+    p.indention = false
+}
+
+/// `-`, `?` and `:` that may start a line.
+@inline
+priv fn Printer.lead(mut p: Printer, c: u8, mut out: std.bytes.Bytes) {
+    if !p.spaced { out.push_byte(' ') }
+    out.push_byte(c)
+    p.spaced = false
+}
+
+priv fn Printer.head_comment(mut p: Printer, t: Tree, src: [u8], mut out: std.bytes.Bytes) {
+    if p.tail.len > 0 {
+        p.go_to_indent(mut out)
+        p.comment(t.bytes(src, p.tail), mut out)
+        p.tail = Text {}
+        p.foot_at = std.num.max(p.indent, 0)
+    }
+    if p.head.len > 0 {
+        p.go_to_indent(mut out)
+        p.comment(t.bytes(src, p.head), mut out)
+        p.head = Text {}
+    }
+}
+
+priv fn Printer.line_comment(mut p: Printer, t: Tree, src: [u8], end: bool, mut out: std.bytes.Bytes) {
+    if p.trail.len == 0 {
+        if end { p.end_line(mut out) }
+        return
+    }
+    if !p.spaced { out.push_byte(' ') }
+    p.comment(t.bytes(src, p.trail), mut out)
+    p.trail = Text {}
+}
+
+priv fn Printer.foot_comment(mut p: Printer, t: Tree, src: [u8], mut out: std.bytes.Bytes) {
+    if p.foot.len == 0 { return }
+    p.go_to_indent(mut out)
+    p.comment(t.bytes(src, p.foot), mut out)
+    p.foot = Text {}
+    p.foot_at = std.num.max(p.indent, 0)
+}
+
+@inline
+priv fn Printer.after_node(mut p: Printer, t: Tree, src: [u8], mut out: std.bytes.Bytes) {
+    if p.trail.len > 0 { p.line_comment(t, src, false, mut out) }
+    if p.foot.len > 0 { p.foot_comment(t, src, mut out) }
+}
+
+@inline
+priv fn Printer.waiting(p: Printer) -> bool { p.trail.len > 0 || p.foot.len > 0 || p.tail.len > 0 }
+
+/// One level deeper, `in_items` is for what follows a `- `.
+priv fn Printer.deeper(mut p: Printer, flow: bool, in_items: bool, compact: bool) {
+    if p.indent < 0 { p.indent = if flow { p.step } else { 0 } }
+    else if in_items { p.indent += 2 }
+    else {
+        p.indent = p.step * ((p.indent + p.step) / p.step)
+        if compact { p.indent -= 2 }
+    }
+}
+
+priv fn Printer.walk(mut p: Printer, t: Tree, src: [u8], root: u32, mut out: std.bytes.Bytes) fails { byq.Bad } {
+    let id: u32 = root
+    loop {
+        p.node(t, src, id, mut out)?
+        // the next node, closing what is done
+        loop {
+            let top: u64 = p.stack.len() - 1
+            let f: PrintLevel = p.stack[top]
+            if f.place is .Doc {
+                p.foot_at = 0
+                p.foot_comment(t, src, mut out)
+                p.foot_at = -1
+                p.go_to_indent(mut out)
+                return
+            }
+            if f.next != 0 && !(f.place is .Key && t.nodes[f.next].next == 0) {
+                id = f.next
+                p.stack[top].next = t.nodes[id].next
+                break
+            }
+            p.close(t, src, f, mut out)
+            p.stack.truncate(top)
+        }
+    }
+}
+
+/// No children, or a key without a value.
+@inline
+priv fn is_hollow(t: Tree, n: Node) -> bool {
+    n.child == 0 || (n.kind is .Map && t.nodes[n.child].next == 0)
+}
+
+priv fn Printer.node(mut p: Printer, t: Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) fails { byq.Bad } {
+    let n: Node = t.nodes[id]
+    let top: u64 = p.stack.len() - 1
+    let is_key: bool = p.stack[top].place is .Key
+    let no_foot: bool = is_key || p.stack[top].place is .Doc
+    let leaf: bool = n.kind is .Scalar || n.kind is .Alias
+    p.anchor = Text {}
+    let foot: Text = Text {}
+    if n.extra != 0 {
+        let x: Extra = t.extras[n.extra]
+        p.anchor = x.anchor
+        if x.head.len > 0 { p.head = x.head }
+        if leaf {
+            if x.line.len > 0 { p.trail = x.line }
+            if x.foot.len > 0 && !no_foot { p.foot = x.foot }
+        }
+        if is_key { foot = x.foot }
+    }
+    if is_key {
+        // the foot of a key comes after its value, so the next key brings it along
+        let tail: Text = p.stack[top].tail
+        if tail.len > 0 && (n.kind is .Scalar || n.kind is .Map) { p.tail = tail }
+        p.stack[top].tail = foot
+    }
+    if n.kind is .Scalar {
+        let v: [u8] = t.bytes(src, n.text)
+        p.scan = scan_scalar(v)
+        p.desolve(v, n)
+        check_anchor(t, src, p.anchor)?
+        if p.scan & SCAN_ODD != 0 && !v.is_valid_utf8() { return p.binary(t, src, n, v, mut out)? }
+        p.place_node(t, src, n, v, mut out)
+        return
+    }
+    p.tag = TAG_AUTO
+    if n.kind is .Alias {
+        p.anchor = n.text
+        if n.text.len == 0 { fail byq.Bad { msg: "alias value must not be empty" } }
+        check_anchor(t, src, n.text)?
+        p.place_node(t, src, n, "", mut out)
+        return
+    }
+    check_anchor(t, src, p.anchor)?
+    let usual: u16 = if n.kind is .Map { TAG_MAP } else { TAG_SEQ }
+    if n.style & TAGGED != 0 || n.tag != usual { p.tag = n.tag }
+    p.place_node(t, src, n, "", mut out)
+    let next: u32 = if is_hollow(t, n) { 0 } else { n.child }
+    let flow: bool = p.flow > 0 || n.style & FLOW != 0 || next == 0
+    p.stack.push(PrintLevel { node: id, next, flow, no_foot, place: if n.kind is .Map { .Key } else { .Items } })
+}
+
+/// Text that is not utf-8 goes out as base64.
+@cold
+priv fn Printer.binary(mut p: Printer, t: Tree, src: [u8], n: Node, v: [u8], mut out: std.bytes.Bytes) fails { byq.Bad } {
+    if p.tag == TAG_BINARY { fail byq.Bad { msg: "explicitly tagged !!binary data must be base64-encoded" } }
+    if p.tag != TAG_AUTO { fail byq.Bad { msg: "cannot marshal invalid UTF-8 data with a tag" } }
+    let text: std.bytes.Bytes = print_base64(v)
+    let b: [u8] = text.view_of()
+    p.tag = TAG_BINARY
+    p.scan = scan_scalar(b)
+    if p.style == 0 && p.scan & SCAN_MULTI != 0 { p.style = LITERAL }
+    p.place_node(t, src, n, b, mut out)
+}
+
+/// Drops the tag of a scalar when reading it back gives the same one, and picks the style to start with.
+@inline
+priv fn Printer.desolve(mut p: Printer, v: [u8], n: Node) {
+    let tag: u16 = n.tag
+    let style: u8 = n.style
+    if style & TAGGED != 0 {
+        if tag == TAG_AUTO { tag = resolve(v) }
+    } else if tag == TAG_STR {
+        if style & QUOTED == 0 && resolve(v) != TAG_STR { style = DOUBLE }
+        tag = TAG_AUTO
+    } else if tag == TAG_INT || tag == TAG_FLOAT { tag = TAG_AUTO }
+    else if tag == TAG_NULL || tag == TAG_BOOL || tag == TAG_TIMESTAMP || tag == TAG_MERGE {
+        if resolve(v) == tag { tag = TAG_AUTO }
+    }
+    p.tag = tag
+    p.style = if style & QUOTED == 0 { if p.scan & SCAN_MULTI != 0 && v.find_byte(0, v.len, '\n') < v.len { LITERAL } else { 0 } }
+        else if style & DOUBLE != 0 { DOUBLE } else if style & SINGLE != 0 { SINGLE }
+        else if style & LITERAL != 0 { LITERAL } else { FOLDED }
+}
+
+priv fn check_anchor(t: Tree, src: [u8], x: Text) fails { byq.Bad } {
+    if x.len == 0 { return }
+    let b: [u8] = t.bytes(src, x)
+    for c in b {
+        if c <= 0x20 || c >= 0x7f || c == ',' || c == '[' || c == ']' || c == '{' || c == '}' {
+            fail byq.Bad { msg: "anchor value must contain valid characters only" }
+        }
+    }
+    if b[b.len - 1] == ':' { fail byq.Bad { msg: "anchor value must contain valid characters only" } }
+}
+
+/// Prints a node with everything its place in the collection asks for.
+priv fn Printer.place_node(mut p: Printer, t: Tree, src: [u8], n: Node, v: [u8], mut out: std.bytes.Bytes) {
+    let top: u64 = p.stack.len() - 1
+    let f: PrintLevel = p.stack[top]
+    if f.first { p.open(top, mut out) }
+    match f.place {
+        .Doc => {
+            p.head_comment(t, src, mut out)
+            p.in_map = false
+            p.content(t, src, n, v, false, mut out)
+            p.after_node(t, src, mut out)
+        }
+        .Items => {
+            if f.flow { p.place_flow_item(t, src, n, v, f, top, mut out); return }
+            p.head_comment(t, src, mut out)
+            p.go_to_indent(mut out)
+            p.lead('-', mut out)
+            p.in_map = false
+            p.content(t, src, n, v, false, mut out)
+            p.after_node(t, src, mut out)
+        }
+        .Key => {
+            if f.flow && !f.first && !f.comma { p.sign(',', false, mut out) }
+            p.head_comment(t, src, mut out)
+            if !f.flow {
+                p.go_to_indent(mut out)
+                if p.trail.len > 0 {
+                    p.key_trail = p.trail
+                    p.trail = Text {}
+                }
+            } else if out.len() == p.line { p.go_to_indent(mut out) }
+            let short: bool = p.is_short_key(t, src, n, v)
+            if !short { if f.flow { p.sign('?', true, mut out) } else { p.lead('?', mut out) } }
+            p.stack[top].place = if short { .Value } else { .LongValue }
+            p.in_map = true
+            p.content(t, src, n, v, short, mut out)
+            if short && !f.flow && n.kind is .Alias { out.push_byte(' ') }
+        }
+        .Value | .LongValue => {
+            if f.place is .Value { p.sign(':', false, mut out) }
+            else if f.flow { p.sign(':', true, mut out) }
+            else {
+                p.go_to_indent(mut out)
+                p.lead(':', mut out)
+            }
+            p.stack[top].place = .Key
+            if f.flow {
+                p.stack[top].comma = p.waiting()
+            } else if p.key_trail.len > 0 {
+                p.give_key_trail(t, src, n, mut out)
+            }
+            p.in_map = true
+            p.content(t, src, n, v, false, mut out)
+            if f.flow && p.waiting() { p.sign(',', false, mut out) }
+            p.after_node(t, src, mut out)
+        }
+    }
+}
+
+priv fn Printer.place_flow_item(mut p: Printer, t: Tree, src: [u8], n: Node, v: [u8], f: PrintLevel, top: u64, mut out: std.bytes.Bytes) {
+    if !f.first && !f.comma { p.sign(',', false, mut out) }
+    p.head_comment(t, src, mut out)
+    if out.len() == p.line { p.go_to_indent(mut out) }
+    p.stack[top].comma = p.waiting()
+    p.in_map = false
+    p.content(t, src, n, v, false, mut out)
+    if p.waiting() { p.sign(',', false, mut out) }
+    p.after_node(t, src, mut out)
+}
+
+/// A line comment on a key goes to a scalar value, or right after the `:` when a block follows.
+priv fn Printer.give_key_trail(mut p: Printer, t: Tree, src: [u8], n: Node, mut out: std.bytes.Bytes) {
+    if n.kind is .Scalar {
+        if p.trail.len == 0 {
+            p.trail = p.key_trail
+            p.key_trail = Text {}
+        }
+    } else if !(n.kind is .Alias) && n.style & FLOW == 0 {
+        let own: Text = p.trail
+        p.trail = p.key_trail
+        p.line_comment(t, src, false, mut out)
+        p.key_trail = p.trail
+        p.trail = own
+    }
+}
+
+/// The opening bracket and the new indentation, done when the first child or the end comes.
+priv fn Printer.open(mut p: Printer, top: u64, mut out: std.bytes.Bytes) {
+    let f: PrintLevel = p.stack[top]
+    if f.place is .Doc { return }
+    p.stack[top].first = false
+    p.stack[top].outer = p.indent.to_i32()
+    let above: PrintLevel = p.stack[top - 1]
+    let in_items: bool = above.place is .Items && !above.flow
+    if f.flow {
+        p.sign(if f.place is .Items { '[' } else { '{' }, true, mut out)
+        p.spaced = true
+        p.deeper(true, in_items, false)
+        p.flow += 1
+    } else {
+        let compact: bool = f.place is .Items && p.compact && p.in_map && (out.len() == p.line || !p.indention)
+        p.deeper(false, in_items, compact)
+    }
+}
+
+priv fn Printer.close(mut p: Printer, t: Tree, src: [u8], ended: PrintLevel, mut out: std.bytes.Bytes) {
+    let top: u64 = p.stack.len() - 1
+    if ended.first { p.open(top, mut out) }
+    let extra: u32 = t.nodes[ended.node].extra
+    if ended.tail.len > 0 { p.tail = ended.tail }
+    if extra != 0 {
+        let x: Extra = t.extras[extra]
+        if x.line.len > 0 { p.trail = x.line }
+        if x.foot.len > 0 && !ended.no_foot { p.foot = x.foot }
+    }
+    let is_seq: bool = ended.place is .Items
+    if ended.flow || !is_seq { p.head_comment(t, src, mut out) }
+    p.indent = p.stack[top].outer.to_i64()
+    if !ended.flow { return }
+    p.flow -= 1
+    if is_seq && out.len() == p.line { p.go_to_indent(mut out) }
+    p.sign(if is_seq { ']' } else { '}' }, false, mut out)
+    p.after_node(t, src, mut out)
+}
+
+/// Whether a key can go without the `?`.
+@inline
+priv fn Printer.is_short_key(p: Printer, t: Tree, src: [u8], n: Node, v: [u8]) -> bool {
+    if n.kind is .Scalar {
+        if p.scan & SCAN_MULTI != 0 { return false }
+    } else if !(n.kind is .Alias) && !is_hollow(t, n) { return false }
+    let len: u64 = v.len + p.anchor.len.to_u64()
+    if p.tag != TAG_AUTO { len += tag_len(t, src, p.tag) }
+    len <= 128
+}
+
+/// Anchor, tag and value, for a collection only the first two.
+priv fn Printer.content(mut p: Printer, t: Tree, src: [u8], n: Node, v: [u8], short_key: bool, mut out: std.bytes.Bytes) {
+    if n.kind is .Alias {
+        p.sign('*', true, mut out)
+        out.push_bytes(t.bytes(src, p.anchor))
+        return
+    }
+    if p.anchor.len > 0 {
+        p.sign('&', true, mut out)
+        out.push_bytes(t.bytes(src, p.anchor))
+    }
+    if p.tag != TAG_AUTO {
+        if !p.spaced { out.push_byte(' ') }
+        push_tag(t, src, p.tag, mut out)
+        p.spaced = false
+        p.indention = false
+    }
+    if !(n.kind is .Scalar) {
+        // a comment inside empty brackets is the foot of the node
+        if p.foot.len > 0 && p.head.len == 0 && is_hollow(t, n) {
+            p.head = p.foot
+            p.foot = Text {}
+        }
+        return
+    }
+    let style: u8 = p.style
+    let can: u8 = p.scan
+    if short_key && can & SCAN_MULTI != 0 { style = DOUBLE }
+    if style == 0 {
+        let plain: u8 = if p.flow > 0 { SCAN_FLOW_PLAIN } else { SCAN_BLOCK_PLAIN }
+        if can & plain == 0 || (v.len == 0 && (p.flow > 0 || short_key)) { style = SINGLE }
+        else { p.plain(v, mut out); return }
+    }
+    if style == SINGLE && can & SCAN_SINGLE == 0 { style = DOUBLE }
+    if style >= LITERAL && (can & SCAN_BLOCK == 0 || p.flow > 0 || short_key) { style = DOUBLE }
+    if style == DOUBLE { p.double(v, mut out); return }
+    let outer: i64 = p.indent
+    let around: PrintLevel = p.stack[p.stack.len() - 1]
+    p.deeper(true, around.place is .Items && !around.flow, false)
+    if style == SINGLE { p.single(v, can & SCAN_MULTI != 0, mut out) }
+    else {
+        p.block_header(t, src, v, if style == LITERAL { '|' } else { '>' }, outer, mut out)
+        if style == LITERAL { p.literal(v, mut out) } else { p.folded(v, mut out) }
+    }
+    p.indent = outer
+}
+
+/// Prints a comment, all lines but the first at the current indentation.
+priv fn Printer.comment(mut p: Printer, b: [u8], mut out: std.bytes.Bytes) {
+    let after_break: bool = false
+    let start: bool = true
+    let i: u64 = 0
+    while i < b.len {
+        let w: u64 = print_break(b, i)
+        if w > 0 {
+            p.copy_break(b, i, w, mut out)
+            after_break = true
+            start = true
+            i += w
+            continue
+        }
+        if after_break { p.go_to_indent(mut out) }
+        if start && b[i] != '#' { out.push_str("# ") }
+        let end: u64 = print_line_end(b, i)
+        out.push_bytes(b[i..end])
+        p.indention = false
+        after_break = false
+        start = false
+        i = end
+    }
+    if !after_break { p.end_line(mut out) }
+    p.spaced = true
+}
+
+/// Copies the line break at `i`, `w` bytes long.
+priv fn Printer.copy_break(mut p: Printer, b: [u8], i: u64, w: u64, mut out: std.bytes.Bytes) {
+    out.push_bytes(b[i..i + w])
+    p.line = out.len()
+    p.indention = true
+}
+
+priv fn Printer.plain(mut p: Printer, b: [u8], mut out: std.bytes.Bytes) {
+    p.indention = false
+    if b.len == 0 { return }
+    if !p.spaced { out.push_byte(' ') }
+    out.push_bytes(b)
+    p.spaced = false
+}
+
+priv fn Printer.single(mut p: Printer, b: [u8], multi: bool, mut out: std.bytes.Bytes) {
+    p.sign('\'', true, mut out)
+    if !multi {
+        push_doubled(b, mut out)
+    } else {
+        let after_break: bool = false
+        let i: u64 = 0
+        while i < b.len {
+            let w: u64 = print_break(b, i)
+            if w > 0 {
+                if !after_break && b[i] == '\n' { p.end_line(mut out) }
+                p.copy_break(b, i, w, mut out)
+                after_break = true
+                i += w
+                continue
+            }
+            if after_break && b[i] != ' ' { p.go_to_indent(mut out) }
+            let end: u64 = print_line_end(b, i)
+            push_doubled(b[i..end], mut out)
+            p.indention = false
+            after_break = false
+            i = end
+        }
+    }
+    out.push_byte('\'')
+    p.spaced = false
+    p.indention = false
+}
+
+priv fn Printer.double(mut p: Printer, b: [u8], mut out: std.bytes.Bytes) {
+    p.sign('"', true, mut out)
+    // go-yaml escapes everything after a byte order mark
+    let all: bool = b.starts_with("\u{feff}")
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < b.len {
+        let c: u8 = b[i]
+        let class: u8 = PRINT_CLASS[c.to_u64()]
+        if !all && class & (PC_ODD | PC_ESCAPE) == 0 { i += 1; continue }
+        let w: u64 = print_width(c)
+        if !all && c >= 0x80 && print_visible(b, i) && print_break(b, i) == 0 { i += w; continue }
+        out.push_bytes(b[from..i])
+        push_escaped(b, i, w, mut out)
+        i += w
+        from = i
+    }
+    out.push_bytes(b[from..b.len])
+    out.push_byte('"')
+    p.spaced = false
+    p.indention = false
+}
+
+/// `|` or `>` and what follows it on that line. `outer` is the indentation of the parent.
+priv fn Printer.block_header(mut p: Printer, t: Tree, src: [u8], b: [u8], mark: u8, outer: i64, mut out: std.bytes.Bytes) {
+    p.sign(mark, true, mut out)
+    let i: u64 = 0
+    while i < b.len {
+        let w: u64 = print_break(b, i)
+        if w == 0 { break }
+        i += w
+    }
+    if i < b.len && (b[i] == ' ' || b[i] == '\t') {
+        let base: i64 = std.num.max(outer, 0)
+        let by: i64 = std.num.min(std.num.max(p.indent - base, 1), 9)
+        p.indent = base + by
+        out.push_byte('0' + by.to_u8())
+    }
+    let last: u64 = print_break_before(b, b.len)
+    if last == b.len { out.push_byte('-') }
+    else if last == 0 || print_break_before(b, last) < last { out.push_byte('+') }
+    p.line_comment(t, src, true, mut out)
+    p.spaced = true
+}
+
+priv fn Printer.literal(mut p: Printer, b: [u8], mut out: std.bytes.Bytes) {
+    let i: u64 = 0
+    while i < b.len {
+        let w: u64 = print_break(b, i)
+        if w > 0 {
+            p.copy_break(b, i, w, mut out)
+            i += w
+            continue
+        }
+        p.go_to_indent(mut out)
+        let end: u64 = print_line_end(b, i)
+        out.push_bytes(b[i..end])
+        p.indention = false
+        i = end
+    }
+}
+
+priv fn Printer.folded(mut p: Printer, b: [u8], mut out: std.bytes.Bytes) {
+    let after_break: bool = true
+    let indented: bool = true
+    let i: u64 = 0
+    while i < b.len {
+        let w: u64 = print_break(b, i)
+        if w > 0 {
+            if !after_break && !indented && b[i] == '\n' {
+                let k: u64 = i
+                while k < b.len {
+                    let kw: u64 = print_break(b, k)
+                    if kw == 0 { break }
+                    k += kw
+                }
+                if k < b.len && b[k] != ' ' && b[k] != '\t' { p.end_line(mut out) }
+            }
+            p.copy_break(b, i, w, mut out)
+            after_break = true
+            i += w
+            continue
+        }
+        p.go_to_indent(mut out)
+        indented = b[i] == ' ' || b[i] == '\t'
+        let end: u64 = print_line_end(b, i)
+        out.push_bytes(b[i..end])
+        p.indention = false
+        after_break = false
+        i = end
+    }
+}

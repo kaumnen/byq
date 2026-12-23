@@ -1,0 +1,19 @@
+namespace byq.yaml
+
+test "text comes from the input or the side buffer" {
+    let t: Tree = Tree.new()
+    let src: [u8] = "name: value"
+    let side: Text = t.keep("other")
+    assert t.bytes(src, Text { at: 6, len: 5 }).eq("value")
+    assert t.bytes(src, side).eq("other")
+}
+
+test "extras are shared by nobody and only kept when needed" {
+    let t: Tree = Tree.new()
+    let id: u32 = t.add(Node { kind: .Map })
+    t.set_extra(id, Extra {})
+    assert t.nodes[id].extra == 0
+    t.set_extra(id, Extra { anchor: Text { at: 1, len: 1 } })
+    assert t.nodes[id].extra == 1
+    assert t.extra(id).anchor.at == 1
+}

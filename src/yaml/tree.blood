@@ -1,0 +1,127 @@
+/// The yaml tree: nodes in one flat list, text as ranges of the input or of a side buffer.
+namespace byq.yaml
+
+/// Set in `Text.at` when the text is in `Tree.side` and not in the input.
+pub const SIDE: u32 = 0x8000_0000
+
+@derive(Copy, Eq)
+pub struct Text {
+    pub at: u32 = 0
+    pub len: u32 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Scalar, Seq, Map, Alias }
+
+// style bits, same values as go-yaml
+pub const TAGGED: u8 = 1
+pub const DOUBLE: u8 = 2
+pub const SINGLE: u8 = 4
+pub const LITERAL: u8 = 8
+pub const FOLDED: u8 = 16
+pub const FLOW: u8 = 32
+/// any style that makes a scalar a string
+pub const QUOTED: u8 = 30
+
+/// a plain scalar without a tag, `resolve` works out its type when someone asks
+pub const TAG_AUTO: u16 = 0
+pub const TAG_NULL: u16 = 1
+pub const TAG_BOOL: u16 = 2
+pub const TAG_STR: u16 = 3
+pub const TAG_INT: u16 = 4
+pub const TAG_FLOAT: u16 = 5
+pub const TAG_TIMESTAMP: u16 = 6
+pub const TAG_SEQ: u16 = 7
+pub const TAG_MAP: u16 = 8
+pub const TAG_BINARY: u16 = 9
+pub const TAG_MERGE: u16 = 10
+/// tags from here on are `Tree.tags[tag - TAG_OTHER]`
+pub const TAG_OTHER: u16 = 11
+
+/// 28 bytes. Links are indexes into `Tree.nodes`, 0 is none.
+@derive(Copy)
+pub struct Node {
+    /// scalar value or alias name
+    pub text: Text = Text {}
+    pub next: u32 = 0
+    /// first child (key, value, key, value in a map) or what an alias points to
+    pub child: u32 = 0
+    /// where it starts in the input
+    pub pos: u32 = 0
+    /// index into `Tree.extras`, 0 is none
+    pub extra: u32 = 0
+    pub tag: u16 = 0
+    pub kind: Kind = .Scalar
+    pub style: u8 = 0
+}
+
+/// What most nodes don't have.
+@derive(Copy)
+pub struct Extra {
+    pub anchor: Text = Text {}
+    pub head: Text = Text {}
+    pub line: Text = Text {}
+    pub foot: Text = Text {}
+}
+
+pub struct Tree {
+    pub nodes: Vec<Node>
+    pub extras: Vec<Extra>
+    /// tags that are not built in, short form: `!thing`, `!!thing`, `tag:example.com:thing`
+    pub tags: Vec<Text>
+    pub side: std.bytes.Bytes
+}
+
+pub fn Tree.new() -> Tree {
+    Tree { nodes: [Node {}], extras: [Extra {}], tags: [], side: std.bytes.Bytes.new() }
+}
+
+/// Forgets everything, keeps the memory.
+pub fn Tree.clear(mut t: Tree) {
+    t.nodes.truncate(1)
+    t.extras.truncate(1)
+    t.tags.clear()
+    t.side.clear()
+}
+
+@inline
+pub fn Tree.bytes(t: Tree, src: [u8], x: Text) -> [u8] from { t, src } {
+    let len: u64 = x.len.to_u64()
+    if x.at & SIDE == 0 {
+        let at: u64 = x.at.to_u64()
+        return src[at..at + len]
+    }
+    let at: u64 = (x.at & 0x7fff_ffff).to_u64()
+    t.side.view_range(at, at + len)
+}
+
+/// Copies `b` to the side buffer.
+pub fn Tree.keep(mut t: Tree, b: [u8]) -> Text {
+    let at: u32 = t.side.len().to_u32()
+    t.side.push_bytes(b)
+    Text { at: at | SIDE, len: b.len().to_u32() }
+}
+
+@inline
+pub fn Tree.add(mut t: Tree, n: Node) -> u32 {
+    let id: u32 = t.nodes.len().to_u32()
+    t.nodes.push(n)
+    id
+}
+
+/// The anchor and comments of a node, all empty when it has none.
+@inline
+pub fn Tree.extra(t: Tree, id: u32) -> Extra {
+    t.extras[t.nodes[id].extra]
+}
+
+pub fn Tree.set_extra(mut t: Tree, id: u32, x: Extra) {
+    let at: u32 = t.nodes[id].extra
+    if at != 0 {
+        t.extras[at] = x
+        return
+    }
+    if x.anchor.len == 0 && x.head.len == 0 && x.line.len == 0 && x.foot.len == 0 { return }
+    t.nodes[id].extra = t.extras.len().to_u32()
+    t.extras.push(x)
+}

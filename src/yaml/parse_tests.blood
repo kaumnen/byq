@@ -1,0 +1,122 @@
+namespace byq.yaml
+
+/// One node per value: kind or text, then what else is set.
+priv fn show(t: Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) {
+    let n: Node = t.nodes[id]
+    let x: Extra = t.extra(id)
+    if x.anchor.len > 0 { out.push_byte('&'); out.push_bytes(t.bytes(src, x.anchor)); out.push_byte(' ') }
+    if n.tag >= TAG_OTHER { out.push_bytes(t.bytes(src, t.tags[(n.tag - TAG_OTHER).to_u64()])); out.push_byte(' ') }
+    if n.kind == Kind.Alias { out.push_byte('*') }
+    if n.kind == Kind.Scalar || n.kind == Kind.Alias { out.push_byte('<'); out.push_bytes(t.bytes(src, n.text)); out.push_byte('>') }
+    else {
+        out.push_str(if n.kind == Kind.Seq { "[" } else { "{" })
+        let c: u32 = n.child
+        while c != 0 {
+            show(t, src, c, mut out)
+            c = t.nodes[c].next
+            if c != 0 { out.push_byte(' ') }
+        }
+        out.push_str(if n.kind == Kind.Seq { "]" } else { "}" })
+    }
+    if x.head.len > 0 { out.push_str(" head:"); out.push_bytes(t.bytes(src, x.head)) }
+    if x.line.len > 0 { out.push_str(" line:"); out.push_bytes(t.bytes(src, x.line)) }
+    if x.foot.len > 0 { out.push_str(" foot:"); out.push_bytes(t.bytes(src, x.foot)) }
+}
+
+/// All documents of `text`, with the error at the end when there is one.
+priv fn parsed(text: str) -> str fails { std.Malformed } {
+    let src: [u8] = text
+    let t: Tree = Tree.new()
+    let p: Parser = Parser.new(0, 1)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        t.clear()
+        let r: Option<u32> = try { p.next(src, mut t)? } catch {
+            byq.Bad { msg } => { out.push_str("!$msg"); break }
+            byq.Unsupported { what } => { out.push_str("?$what"); break }
+        }
+        let .Some(root) = r else { break }
+        show(t, src, root, mut out)
+        out.push_byte(';')
+    }
+    out.to_str()?
+}
+
+test "block and flow collections" {
+    assert parsed("a: 1\nb:\n  - x\n  - y: z\nc:\n- 1\n")? == "{<a> <1> <b> [<x> {<y> <z>}] <c> [<1>]};"
+    assert parsed("[a, {b: c, d}, e: f, ]")? == "[<a> {<b> <c> <d> <>} {<e> <f>}];"
+    assert parsed("- - a\n  - b\n-\n- c\n")? == "[[<a> <b>] <> <c>];"
+    assert parsed("? a\n: b\n? c\n")? == "{<a> <b> <c> <>};"
+}
+
+test "scalars" {
+    assert parsed("a b\n  c\n\n  d")? == "<a b c\nd>;"
+    assert parsed("'it''s'")? == "<it's>;"
+    assert parsed("\"a\\tb\\u00e9\\\n  c\"")? == "<a\tbéc>;"
+    assert parsed("a: |\n  x\n   y\n\nb: >-\n  x\n  y\n")? == "{<a> <x\n y\n> <b> <x y>};"
+    assert parsed("|+2\n   x\n\n")? == "< x\n\n>;"
+    assert parsed("a:b #c")? == "<a:b> line:#c;"
+}
+
+test "comments" {
+    assert parsed("# one\n\n# two\na: 1 # three\n# four\n\nb: 2\n")?
+        == "{<a> head:# two foot:# four <1> line:# three <b> <2>} head:# one;"
+    assert parsed("a:\n  # x\n  - 1\n  # y\n  - 2\n")? == "{<a> [<1> head:# x <2> head:# y]};"
+    assert parsed("a: 1\n# end\n")? == "{<a> foot:# end <1>};"
+    assert parsed("- 1\n\n# end\n")? == "[<1>] foot:# end;"
+}
+
+test "documents" {
+    assert parsed("")? == ""
+    assert parsed("# only\n")? == ""
+    assert parsed("a\n---\nb\n...\nc\n")? == "<a>;<b>;<c>;"
+    assert parsed("---\n---\n")? == "<>;<>;"
+    assert parsed("%TAG !e! tag:e,1:\n---\n!e!x a\n")? == "tag:e,1:x <a>;"
+}
+
+test "an alias finds the last anchor of its document" {
+    assert parsed("- &a 1\n- &a 2\n- *a\n--- \n*a\n")? == "[&a <1> &a <2> *<a>];*<a>;"
+    let src: str = "- &a 1\n- &a 2\n- *a\n---\n*a\n"
+    let t: Tree = Tree.new()
+    let p: Parser = Parser.new(0, 1)
+    assert p.next(src, mut t)? == .Some(1)
+    assert t.nodes[4].child == 3
+    t.clear()
+    assert p.next(src, mut t)? == .Some(1)
+    assert t.nodes[1].kind == Kind.Alias
+    assert t.nodes[1].child == 0
+}
+
+test "tags in short form" {
+    let src: str = "[!!str a, !<tag:yaml.org,2002:int> b, ! c, !x d, \"e\", f, !x g, !!y h]"
+    let t: Tree = Tree.new()
+    let p: Parser = Parser.new(0, 1)
+    assert p.next(src, mut t)? == .Some(1)
+    let want: Vec<u16> = [TAG_STR, TAG_INT, TAG_OTHER, TAG_OTHER + 1, TAG_STR, TAG_AUTO, TAG_OTHER + 1, TAG_OTHER + 2]
+    let style: Vec<u8> = [TAGGED, TAGGED, 0, TAGGED, DOUBLE, 0, TAGGED, TAGGED]
+    for i in 0..want.len() {
+        assert t.nodes[i + 2].tag == want[i]
+        assert t.nodes[i + 2].style == style[i]
+    }
+    assert t.tags.len() == 3
+}
+
+test "errors say where" {
+    assert parsed("a: b: c\n")? == "!L1.C5: mapping values are not allowed in this context"
+    assert parsed("a: *b\n")? == "!L1.C4: unknown anchor 'b' referenced"
+    assert parsed("a\n--- [\n")?.starts_with("<a>;!L3.C1: ")
+}
+
+test "input that starts further down" {
+    let src: str = "# x\na: [\n"
+    let t: Tree = Tree.new()
+    let p: Parser = Parser.new(4, 2)
+    let msg: str = try { p.next(src, mut t)?; "" } catch { byq.Bad { msg } => msg, byq.Unsupported { what } => what }
+    assert msg.starts_with("L3.C1: ")
+}
+
+test "control characters are only found when they are read" {
+    let good: str = "a: b # some text\n".repeat(400)
+    assert parsed("a: \u{1}\n")? == "!offset 3: control characters are not allowed"
+    assert parsed("a\n---\n$good\u{1}")?.starts_with("<a>;!offset ")
+}

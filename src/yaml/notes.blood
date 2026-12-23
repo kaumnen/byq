@@ -1,0 +1,194 @@
+/// Comments and what they belong to, ported from go-yaml v4.0.0 (scanner.go, parser.go).
+namespace byq.yaml
+
+@derive(Copy, Eq)
+priv enum NoteKind { Head, Line, Foot }
+
+@derive(Copy)
+priv struct Note {
+    priv kind: NoteKind
+    /// where the scan that found it began
+    priv scan: u32
+    /// goes to the first token at or after this position
+    priv token: u32
+    priv start: Mark
+    /// where the line and column of `start` point at, these are one too far for comments on their own line
+    priv place: u32
+    priv end: u32
+    priv text: Text
+}
+
+/// A comment only counts within this many bytes of blanks and empty lines.
+priv const REACH: u64 = 512
+
+/// Collects the comment at the current place up to the end of the line.
+priv fn Parser.take_note_line(mut p: Parser, src: [u8]) fails { byq.Bad } {
+    let from: u64 = p.pos
+    if p.slow {
+        while !is_break0(src, p.pos) { p.skip(src); p.need(src, 1)? }
+    } else {
+        let (to, extra): (u64, u64) = line_end(src, p.pos)
+        p.pos = to
+        p.base += extra
+        p.wide += extra
+        p.newlines = 0
+    }
+    p.add_range(src, from, p.pos)
+}
+
+/// A comment on the same line as the token before it.
+pub fn Parser.scan_line_note(mut p: Parser, src: [u8], token: u32) fails { byq.Bad } {
+    if p.newlines > 0 { return }
+    let peek: u64 = 0
+    while peek < REACH && is_blank(at(src, p.pos + peek)) {
+        peek += 1
+        if p.slow && peek < REACH && !p.can_read(src, peek + 1) { return }
+    }
+    if peek == REACH || at(src, p.pos + peek) != '#' { return }
+    p.pos += peek
+    let start: Mark = p.mark()
+    p.start_text()
+    p.take_note_line(src)?
+    p.notes.push(Note { kind: .Line, scan: token, token: token, start: start, place: start.pos, end: p.pos.to_u32(), text: p.text() })
+}
+
+/// Turns the comment after the first `- ` of a sequence into the head comment of what follows.
+pub fn Parser.fix_entry_note(mut p: Parser, src: [u8]) {
+    let n: u64 = p.tokens.len()
+    let i: u64 = p.notes.len() - 1
+    if n < 2 || p.tokens[n - 1].kind != Tk.Entry || p.tokens[n - 2].kind != Tk.SeqStart { return }
+    if p.notes[i].kind != NoteKind.Line || is_break(src, p.pos) { return }
+    p.notes[i].kind = .Head
+    if p.notes[i].start.line + 1 == p.line { p.notes[i].token = p.pos.to_u32() }
+}
+
+/// Comments on lines of their own: a foot of what was before or a head of what comes next.
+pub fn Parser.scan_notes(mut p: Parser, src: [u8], from: Mark) fails { byq.Bad } {
+    let scan: u32 = from.pos
+    let prev: Token = p.last()
+    if prev.kind == Tk.FlowEntry && p.tokens.len() > 1 { prev = p.tokens[p.tokens.len() - 2] }
+    let token: u32 = prev.start.pos
+    let start: Mark = Mark {}
+    let next_indent: i32 = std.num.max(p.indent, 0)
+    let recent_empty: bool = false
+    let first_empty: bool = p.newlines <= 1
+    let line: u32 = p.line
+    let col: i32 = p.col()
+    // a comment has to start here to be a foot
+    let foot_line: i64 = p.line.to_i64() - p.newlines.to_i64() + 1
+    if p.newlines == 0 && p.col() > 1 { foot_line += 1 }
+    p.start_text()
+    let peek: u64 = 0
+    while peek < REACH {
+        if p.slow && !p.can_read(src, peek + 1) { break }
+        col += 1
+        let i: u64 = p.pos + peek
+        let c: u8 = at(src, i)
+        if is_blank(c) { peek += 1; continue }
+        let closes: bool = p.flow > 0 && (c == ']' || c == '}')
+        if closes || is_break0(src, i) {
+            if closes || !recent_empty {
+                let foot: bool = start.line.to_i64() == foot_line && prev.kind != Tk.Value || start.col - 1 < next_indent
+                if closes || first_empty && foot {
+                    if p.acc.len > 0 {
+                        if start.col - 1 < next_indent { token = start.pos }
+                        scan = p.push_foot(src, scan, token, start, i)
+                        token = scan
+                    }
+                } else if p.acc.len > 0 && c != 0 { p.add_byte(src, '\n') }
+            }
+            if !is_break(src, i) { break }
+            first_empty = false
+            recent_empty = true
+            col = 1
+            line += 1
+            peek += 1
+            continue
+        }
+        if p.acc.len > 0 && (closes || col - 1 < next_indent && col != start.col) {
+            scan = p.push_foot(src, scan, token, start, i)
+            token = scan
+        }
+        if c != '#' { break }
+        if p.acc.len == 0 { start = Mark { pos: i.to_u32(), line: line, col: col } } else { p.add_byte(src, '\n') }
+        recent_empty = false
+        while p.pos < i {
+            p.need(src, 1)?
+            if is_break(src, p.pos) { p.need(src, 2)?; p.skip_break(src) } else { p.skip(src) }
+        }
+        p.need(src, 1)?
+        p.take_note_line(src)?
+        // the line break itself is not looked at
+        peek = 1
+        col = 1
+        line = p.line
+        next_indent = std.num.max(p.indent, 0)
+    }
+    if p.acc.len > 0 {
+        p.notes.push(Note { kind: .Head, scan: scan, token: start.pos, start: start, place: start.pos + 1, end: (p.pos + peek - 1).to_u32(), text: p.text() })
+    }
+}
+
+/// Saves the collected text as a foot comment that ends at `end`, gives that place.
+priv fn Parser.push_foot(mut p: Parser, src: [u8], scan: u32, token: u32, start: Mark, end: u64) -> u32 {
+    let stop: u64 = end
+    while at(src, stop) & 0xc0 == 0x80 { stop += 1 }
+    p.notes.push(Note { kind: .Foot, scan: scan, token: token, start: start, place: start.pos + 1, end: stop.to_u32(), text: p.text() })
+    p.start_text()
+    stop.to_u32()
+}
+
+/// Hands over the comments that belong to the next token or to what is before it.
+pub fn Parser.unfold(mut p: Parser, src: [u8]) {
+    let tok: Token = p.tokens[p.head]
+    while p.note_head < p.notes.len() {
+        let n: Note = p.notes[p.note_head]
+        if tok.start.pos < n.token { return }
+        if n.kind == NoteKind.Head {
+            if tok.kind == Tk.BlockEnd { return }
+            p.head_note = p.join(src, p.head_note, n.text)
+        } else if n.kind == NoteKind.Line { p.line_note = p.join(src, p.line_note, n.text) }
+        else { p.foot_note = p.join(src, p.foot_note, n.text) }
+        p.note_head += 1
+    }
+    p.notes.clear()
+    p.note_head = 0
+}
+
+/// Two comments on lines of their own.
+priv fn Parser.join(mut p: Parser, src: [u8], a: Text, b: Text) -> Text {
+    if a.len == 0 { return b }
+    if b.len == 0 { return a }
+    let out: Text = a
+    if a.at & SIDE == 0 || ((a.at & 0x7fff_ffff) + a.len).to_u64() != p.buf.len() {
+        out.at = p.buf.len().to_u32() | SIDE
+        p.copy_text(src, a)
+    }
+    p.buf.push_byte('\n')
+    p.copy_text(src, b)
+    out.len += b.len + 1
+    out
+}
+
+/// Adds the bytes of `x` to `p.buf`.
+priv fn Parser.copy_text(mut p: Parser, src: [u8], x: Text) {
+    let len: u64 = x.len.to_u64()
+    if x.at & SIDE == 0 {
+        let from: u64 = x.at.to_u64()
+        p.buf.push_bytes(src[from..from + len])
+        return
+    }
+    let from: u64 = (x.at & 0x7fff_ffff).to_u64()
+    let to: u64 = p.buf.len()
+    p.buf.resize(to + len, 0)
+    p.buf.copy_within(to, from, len)
+}
+
+/// A flow collection or scalar takes all comments that are waiting.
+@inline
+pub fn Parser.clear_notes(mut p: Parser) {
+    p.head_note = Text {}
+    p.line_note = Text {}
+    p.foot_note = Text {}
+    p.stem_note = Text {}
+}
