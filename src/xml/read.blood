@@ -1,0 +1,548 @@
+/// XML to `Tree`. Ported from yq's decoder_xml.go.
+namespace byq.xml
+
+/// yq's `XmlPreferences`
+pub struct Prefs {
+    /// what keys of attributes start with
+    pub attribute: str = "+@"
+    /// the key for text next to attributes or elements
+    pub content: str = "+content"
+    pub directive: str = "+directive"
+    /// what keys of processing instructions start with
+    pub proc: str = "+p_"
+    pub strict: bool = false
+    pub keep_namespace: bool = true
+    /// take tags as they come: ends are not checked and prefixes stay
+    pub raw: bool = true
+    pub skip_proc: bool = false
+    pub skip_directives: bool = false
+}
+
+/// Elements in elements, the same as for yaml.
+priv const MAX_DEPTH: u64 = 10000
+
+/// yq's `xmlNode`: an element, attribute, directive or processing instruction. The first one is the document.
+@derive(Copy)
+priv struct Elem {
+    /// the first text
+    priv text: byq.yaml.Text = byq.yaml.Text {}
+    priv texts: u32 = 0
+    /// the other texts, in `Reader.more`
+    priv more: u32 = 0
+    priv last_more: u32 = 0
+    /// what is in it, in `Reader.groups`
+    priv group: u32 = 0
+    priv last_group: u32 = 0
+    /// the next one with the same name
+    priv next: u32 = 0
+    /// its comments, in `Reader.notes`
+    priv notes: u32 = 0
+    /// what it becomes, 0 when nothing holds it
+    priv node: u32 = 0
+}
+
+/// yq's `xmlChildrenKv`: all with the same name in one element
+@derive(Copy)
+priv struct Group {
+    priv name: byq.yaml.Text = byq.yaml.Text {}
+    /// of the name, to find it faster
+    priv hash: u32 = 0
+    priv foot: byq.yaml.Text = byq.yaml.Text {}
+    priv first: u32 = 0
+    priv last: u32 = 0
+    priv next: u32 = 0
+}
+
+@derive(Copy)
+priv struct More {
+    priv text: byq.yaml.Text = byq.yaml.Text {}
+    priv next: u32 = 0
+}
+
+@derive(Copy)
+priv struct Notes {
+    priv head: byq.yaml.Text = byq.yaml.Text {}
+    priv line: byq.yaml.Text = byq.yaml.Text {}
+    priv foot: byq.yaml.Text = byq.yaml.Text {}
+}
+
+/// A key: `prefix`, `space` and a colon if there is one, `name`.
+@derive(Copy)
+priv struct Label {
+    priv prefix: byq.yaml.Text = byq.yaml.Text {}
+    priv space: byq.yaml.Text = byq.yaml.Text {}
+    priv name: byq.yaml.Text = byq.yaml.Text {}
+}
+
+/// What came last in an element.
+@derive(Copy, Eq)
+priv enum Seen { Nothing, Element, Text }
+
+@derive(Copy)
+priv struct Open {
+    priv elem: u32
+    priv label: Label
+    priv seen: Seen = .Nothing
+}
+
+/// The keys as text of the tree.
+@derive(Copy)
+priv struct Keys {
+    priv attribute: byq.yaml.Text
+    priv content: byq.yaml.Text
+    priv directive: byq.yaml.Text
+    priv proc: byq.yaml.Text
+}
+
+priv struct Reader {
+    priv scan: Scanner
+    priv keys: Keys
+    priv elems: Vec<Elem> = [Elem {}]
+    priv groups: Vec<Group> = [Group {}]
+    priv more: Vec<More> = [More {}]
+    priv notes: Vec<Notes> = [Notes {}]
+    /// empty after more end tags than start tags
+    priv open: Vec<Open> = []
+    /// there was a token
+    priv started: bool = false
+    priv spaces: Spaces
+    priv visible: byq.CharSet
+}
+
+/// Reads the document that is all of `input`, there is always one. `base` is where it is in `src` or the side buffer.
+pub fn read(src: [u8], input: [u8], base: u32, p: Prefs, mut t: byq.yaml.Tree) -> u32
+    fails { byq.Bad, byq.Unsupported } {
+    let keys: Keys = Keys {
+        attribute: t.keep(p.attribute), content: t.keep(p.content)
+        directive: t.keep(p.directive), proc: t.keep(p.proc)
+    }
+    let r: Reader = Reader {
+        scan: Scanner.new(base, p.strict), keys, spaces: Spaces.new(), visible: byq.CharSet.unpack(""),
+    }
+    r.open.push(Open { elem: 0, label: Label {} })
+    let charset: Option<byq.yaml.Text> = r.tokens(src, input, p, mut t)?
+    let rest: std.bytes.Bytes = std.bytes.Bytes.new()
+    let is_rest: bool = false
+    while charset is .Some(name) {
+        // the rest is in another charset
+        let b: [u8] = if is_rest { rest.view_of() } else { input }
+        let new: Option<std.bytes.Bytes> = decode(b[r.scan.at..b.len], t.bytes(src, name))?
+        if new is .Some(_) {
+            rest = new ?? std.bytes.Bytes.new()
+            is_rest = true
+            r.scan.base = t.keep(rest.view_of()).at
+            r.scan.at = 0
+        }
+        charset = r.tokens(src, if is_rest { rest.view_of() } else { input }, p, mut t)?
+    }
+    r.build(src, mut t)
+}
+
+/// Reads tokens of `b` until it ends or the charset changes, then gives its name.
+priv fn Reader.tokens(mut r: Reader, src: [u8], b: [u8], p: Prefs, mut t: byq.yaml.Tree) -> Option<byq.yaml.Text>
+    fails { byq.Bad, byq.Unsupported } {
+    loop {
+        let token: Token = r.scan.next(b, mut t)?
+        if token == Token.End {
+            if !p.raw { r.spaces.end()? }
+            return .None
+        }
+        match token {
+            .Open => r.start(src, p, mut t)?
+            .Close => { let name: Name = r.scan.name; r.finish(src, name, p, mut t)? }
+            .Text => r.add_text(src, mut t)?
+            .Comment => r.add_comment(src, mut t)?
+            .Proc => {
+                let name: Name = r.scan.name
+                let label: Label = Label { prefix: r.keys.proc, name: name.text }
+                let charset: Option<byq.yaml.Text> = if !t.bytes(src, name.text).eq("xml") { .None }
+                    else { check_declaration(t.bytes(src, r.scan.text), r.scan.text)? }
+                if !p.skip_proc { r.add_value(src, label, mut t)? }
+                r.started = true
+                if charset is .Some(_) { return charset }
+            }
+            _ => if !p.skip_directives { r.add_value(src, Label { name: r.keys.directive }, mut t)? }
+        }
+        r.started = true
+    }
+}
+
+/// Fails for XML 1.1, gives the charset when it isn't UTF-8. `text` is what is in `<?xml ..?>`, it starts at `place`.
+priv fn check_declaration(text: [u8], place: byq.yaml.Text) -> Option<byq.yaml.Text> fails { byq.Bad } {
+    let (at, to) = parameter(text, "version=")
+    if to > at && !text[at..to].eq("1.0") { fail byq.Bad { msg: "only version 1.0 of XML is supported" } }
+    let (from, end) = parameter(text, "encoding=")
+    if from == end || std.text.ascii_lower_str(std.text.from_utf8_lossy(text[from..end])) == "utf-8" { return .None }
+    .Some(byq.yaml.Text { at: place.at + from.to_u32(), len: (end - from).to_u32() })
+}
+
+/// Go's `procInst`: where the value is that follows `name`, which ends in `=`.
+priv fn parameter(s: [u8], name: [u8]) -> (u64, u64) {
+    let i: u64 = 0
+    while i < s.len {
+        let k: u64 = std.bytes.find(s, i, s.len, name) + name.len
+        if k >= s.len { return (0, 0) }
+        i = k + 1
+        if s[k] != '\'' && s[k] != '"' { continue }
+        let end: u64 = std.bytes.find_byte(s, i, s.len, s[k])
+        return if end == s.len { (0, 0) } else { (i, end) }
+    }
+    (0, 0)
+}
+
+/// The element that is open. yq crashes when there is none left.
+@inline
+priv fn Reader.top(r: Reader) -> u64 fails { byq.Unsupported } {
+    if r.open.len() == 0 { fail byq.Unsupported { what: "XML after more end tags than start tags" } }
+    r.open.len() - 1
+}
+
+priv fn Reader.label(r: Reader, name: Name, prefix: byq.yaml.Text, element: bool, src: [u8], p: Prefs, t: byq.yaml.Tree)
+    -> Label {
+    if !p.keep_namespace { return Label { prefix, name: name.local() } }
+    if p.raw { return Label { prefix, name: name.text } }
+    Label { prefix, space: r.spaces.find(src, t, name, element), name: name.local() }
+}
+
+/// An element starts, and ends when it is `<a/>`.
+priv fn Reader.start(mut r: Reader, src: [u8], p: Prefs, mut t: byq.yaml.Tree) fails { byq.Bad, byq.Unsupported } {
+    let top: u64 = r.top()?
+    if top >= MAX_DEPTH { fail byq.Unsupported { what: "XML nested deeper than 10,000 levels" } }
+    r.open[top].seen = .Element
+    let name: Name = r.scan.name
+    if !p.raw { r.spaces.push(src, mut t, name, r.scan.attrs) }
+    let elem: u32 = r.elems.len().to_u32()
+    r.elems.push(Elem {})
+    r.open.push(Open { elem, label: r.label(name, byq.yaml.Text {}, true, src, p, t) })
+    for i in 0..r.scan.attrs.len() {
+        let a: Attr = r.scan.attrs[i]
+        let label: Label = r.label(a.name, r.keys.attribute, false, src, p, t)
+        let id: u32 = r.elems.len().to_u32()
+        r.elems.push(Elem { text: a.value, texts: 1 })
+        r.add_child(src, elem, label, id, mut t)
+    }
+    if r.scan.closed { r.finish(src, name, p, mut t)? }
+}
+
+/// An end tag. Unless tags are raw it also ends what is still open in it, if not strict.
+priv fn Reader.finish(mut r: Reader, src: [u8], name: Name, p: Prefs, mut t: byq.yaml.Tree) fails { byq.Bad } {
+    loop {
+        let done: bool = p.raw || r.spaces.pop(src, t, name, p.strict)?
+        let n: u64 = r.open.len()
+        if n > 1 {
+            let o: Open = r.open[n - 1]
+            r.add_child(src, r.open[n - 2].elem, o.label, o.elem, mut t)
+        }
+        if n > 0 { r.open.truncate(n - 1) }
+        if done { return }
+    }
+}
+
+/// Puts `child` in `elem`, yq's `AddChild`.
+priv fn Reader.add_child(mut r: Reader, src: [u8], elem: u32, label: Label, child: u32, mut t: byq.yaml.Tree) {
+    let last: u32 = r.elems[elem].last_group
+    let hash: u32 = label.hash(src, t)
+    // most often it is one more of the last
+    let k: u32 = if last != 0 && label.is(src, t, r.groups[last].name) { last } else { r.elems[elem].group }
+    while k != 0 && (r.groups[k].hash != hash || !label.is(src, t, r.groups[k].name)) { k = r.groups[k].next }
+    if k != 0 {
+        r.elems[r.groups[k].last].next = child
+        r.groups[k].last = child
+        return
+    }
+    let new: u32 = r.groups.len().to_u32()
+    r.groups.push(Group { name: label.text(src, mut t), hash, first: child, last: child })
+    if last == 0 { r.elems[elem].group = new } else { r.groups[last].next = new }
+    r.elems[elem].last_group = new
+}
+
+/// A directive or processing instruction.
+priv fn Reader.add_value(mut r: Reader, src: [u8], label: Label, mut t: byq.yaml.Tree) fails { byq.Unsupported } {
+    let top: u64 = r.top()?
+    let id: u32 = r.elems.len().to_u32()
+    r.elems.push(Elem { text: r.scan.text, texts: 1 })
+    r.add_child(src, r.open[top].elem, label, id, mut t)
+}
+
+@inline
+priv fn Reader.add_text(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) fails { byq.Bad, byq.Unsupported } {
+    let text: byq.yaml.Text = r.trim(src, t, r.scan.text)
+    if text.len == 0 { return }
+    if !r.started { fail byq.Bad { msg: "invalid XML: text outside of an element" } }
+    let top: u64 = r.top()?
+    r.open[top].seen = .Text
+    let elem: u32 = r.open[top].elem
+    let e: Elem = r.elems[elem]
+    if e.texts == 0 { e.text = text } else {
+        let id: u32 = r.more.len().to_u32()
+        r.more.push(More { text })
+        if e.last_more == 0 { e.more = id } else { r.more[e.last_more].next = id }
+        e.last_more = id
+    }
+    e.texts += 1
+    r.elems[elem] = e
+}
+
+/// yq's `trimNonGraphic`: without spaces and characters one can't see at both ends.
+@inline
+priv fn Reader.trim(mut r: Reader, src: [u8], t: byq.yaml.Tree, x: byq.yaml.Text) -> byq.yaml.Text {
+    let b: [u8] = t.bytes(src, x)
+    let from: u64 = 0
+    while from < b.len {
+        let w: u64 = byq.json.char_len(b, from, b.len)
+        if r.can_see(b, from, w) { break }
+        from += w
+    }
+    let to: u64 = b.len
+    while to > from {
+        let at: u64 = to - 1
+        while b[at] & 0xc0 == 0x80 { at -= 1 }
+        if r.can_see(b, at, to - at) { break }
+        to = at
+    }
+    byq.yaml.Text { at: x.at + from.to_u32(), len: (to - from).to_u32() }
+}
+
+@inline
+priv fn Reader.can_see(mut r: Reader, b: [u8], i: u64, w: u64) -> bool {
+    if w == 1 { return b[i] > ' ' && b[i] < 0x7f }
+    if r.visible.is_empty() { r.visible = byq.CharSet.visible() }
+    r.visible.has(char_at(b, i, w))
+}
+
+// Comments.
+
+priv fn Reader.add_comment(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) fails { byq.Unsupported } {
+    let top: u64 = r.top()?
+    let text: byq.yaml.Text = r.scan.text
+    // printing it crashes yq
+    if !t.bytes(src, text).is_valid_utf8() { fail byq.Unsupported { what: "XML comments that are not UTF-8" } }
+    let elem: u32 = r.open[top].elem
+    match r.open[top].seen {
+        .Nothing => { let n: u64 = r.notes_of(elem); r.notes[n].head = join(src, mut t, r.notes[n].head, text, " ") }
+        .Text => { let n: u64 = r.notes_of(elem); r.notes[n].line = join(src, mut t, r.notes[n].line, text, " ") }
+        .Element => r.add_foot(src, elem, text, mut t)
+    }
+}
+
+/// yq's `applyFootComment`: below the last thing in the element
+priv fn Reader.add_foot(mut r: Reader, src: [u8], elem: u32, text: byq.yaml.Text, mut t: byq.yaml.Tree) {
+    let k: u32 = r.elems[elem].last_group
+    let to: u32 = if k == 0 { elem } else { r.groups[k].last }
+    if k != 0 && r.elems[r.groups[k].first].group != 0 {
+        // yq looks at the foot of the wrong one here
+        let old: byq.yaml.Text = r.notes[r.elems[elem].notes].foot
+        r.groups[k].foot = join(src, mut t, old, text, " ")
+        return
+    }
+    let n: u64 = r.notes_of(to)
+    r.notes[n].foot = join(src, mut t, r.notes[n].foot, text, " ")
+}
+
+/// The place for the comments of an element.
+priv fn Reader.notes_of(mut r: Reader, elem: u32) -> u64 {
+    if r.elems[elem].notes == 0 {
+        r.elems[elem].notes = r.notes.len().to_u32()
+        r.notes.push(Notes {})
+    }
+    r.elems[elem].notes.to_u64()
+}
+
+/// yq's `joinComments`
+priv fn join(src: [u8], mut t: byq.yaml.Tree, a: byq.yaml.Text, b: byq.yaml.Text, between: str) -> byq.yaml.Text {
+    if a.len == 0 { return b }
+    if b.len == 0 { return a }
+    let all: std.bytes.Bytes = std.bytes.Bytes.new()
+    all.push_bytes(t.bytes(src, a))
+    all.push_str(between)
+    all.push_bytes(t.bytes(src, b))
+    t.keep(all.view_of())
+}
+
+/// yq's `processComment`: makes a yaml comment
+priv fn to_yaml_comment(src: [u8], mut t: byq.yaml.Tree, x: byq.yaml.Text) -> byq.yaml.Text {
+    if x.len == 0 { return x }
+    let b: Vec<u8> = t.bytes(src, x).to_vec()
+    let end: u64 = b.len()
+    while end > 0 && b[end - 1] == ' ' { end -= 1 }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte('#')
+    for i in 0..end {
+        let c: u8 = b[i]
+        let low: u8 = c | 0x20
+        if low >= 'a' && low <= 'z' && (i == 0 || b[i - 1] == '\n') { out.push_byte(' ') }
+        out.push_byte(c)
+        if c == '\n' { out.push_byte('#') }
+    }
+    t.keep(out.view_of())
+}
+
+// Labels.
+
+/// The same for all labels that are the same as text.
+@inline
+@overflow(wrap)
+priv fn Label.hash(l: Label, src: [u8], t: byq.yaml.Tree) -> u32 {
+    let h: u32 = 0
+    if l.prefix.len > 0 { for c in t.bytes(src, l.prefix) { h = h * 31 + c.to_u32() } }
+    if l.space.len > 0 {
+        for c in t.bytes(src, l.space) { h = h * 31 + c.to_u32() }
+        h = h * 31 + ':'
+    }
+    for c in t.bytes(src, l.name) { h = h * 31 + c.to_u32() }
+    h
+}
+
+@inline
+priv fn Label.is(l: Label, src: [u8], t: byq.yaml.Tree, x: byq.yaml.Text) -> bool {
+    let colon: u32 = if l.space.len > 0 { 1 } else { 0 }
+    if x.len != l.prefix.len + l.space.len + colon + l.name.len { return false }
+    let b: [u8] = t.bytes(src, x)
+    let i: u64 = b.len - l.name.len.to_u64()
+    if !b[i..b.len].eq(t.bytes(src, l.name)) { return false }
+    if i == 0 { return true }
+    let k: u64 = l.prefix.len.to_u64()
+    if !b[0..k].eq(t.bytes(src, l.prefix)) { return false }
+    colon == 0 || (b[i - 1] == ':' && b[k..i - 1].eq(t.bytes(src, l.space)))
+}
+
+priv fn Label.text(l: Label, src: [u8], mut t: byq.yaml.Tree) -> byq.yaml.Text {
+    if l.prefix.len == 0 && l.space.len == 0 { return l.name }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_bytes(t.bytes(src, l.prefix))
+    if l.space.len > 0 {
+        b.push_bytes(t.bytes(src, l.space))
+        b.push_byte(':')
+    }
+    b.push_bytes(t.bytes(src, l.name))
+    t.keep(b.view_of())
+}
+
+// Nodes.
+
+/// Adds children to a node.
+@derive(Copy)
+priv struct Tail {
+    priv parent: u32
+    priv last: u32 = 0
+    priv count: u32 = 0
+}
+
+@inline
+priv fn Tail.add(mut w: Tail, mut t: byq.yaml.Tree, n: byq.yaml.Node) -> u32 {
+    let id: u32 = t.add(n)
+    if w.last == 0 { t.nodes[w.parent].child = id } else { t.nodes[w.last].next = id }
+    w.last = id
+    w.count += 1
+    id
+}
+
+@inline
+priv fn Tail.key(mut w: Tail, mut t: byq.yaml.Tree, text: byq.yaml.Text) -> u32 {
+    w.add(mut t, byq.yaml.Node { text, tag: byq.yaml.TAG_STR, parent: w.parent, key: byq.yaml.IS_KEY })
+}
+
+/// Makes the nodes, outer elements before what is in them.
+priv fn Reader.build(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) -> u32 {
+    let root: u32 = t.add(byq.yaml.Node {})
+    r.elems[0].node = root
+    for i in 0..r.elems.len() {
+        let e: Elem = r.elems[i]
+        if e.node == 0 { continue }
+        if e.group != 0 { r.build_map(src, e, mut t); continue }
+        let texts: Tail = r.put_texts(e, mut t)
+        if i == 0 {
+            // yq forgets to connect these
+            let k: u32 = t.nodes[root].child
+            while k != 0 { t.nodes[k].parent = 0; t.nodes[k].key = 0; k = t.nodes[k].next }
+        }
+        if e.notes == 0 { continue }
+        let x: byq.yaml.Extra = r.comments(src, e, mut t)
+        if texts.count > 0 {
+            t.set_extra(t.nodes[e.node].child, byq.yaml.Extra { head: x.line })
+            x.line = byq.yaml.Text {}
+        }
+        t.set_extra(e.node, x)
+    }
+    root
+}
+
+priv fn Reader.comments(r: Reader, src: [u8], e: Elem, mut t: byq.yaml.Tree) -> byq.yaml.Extra {
+    let n: Notes = r.notes[e.notes]
+    byq.yaml.Extra {
+        head: to_yaml_comment(src, mut t, n.head)
+        line: to_yaml_comment(src, mut t, n.line)
+        foot: to_yaml_comment(src, mut t, n.foot)
+    }
+}
+
+/// yq's `createValueNodeFromData`: null, a string, or a list when there is more than one text.
+@inline
+priv fn Reader.put_texts(r: Reader, e: Elem, mut t: byq.yaml.Tree) -> Tail {
+    let w: Tail = Tail { parent: e.node }
+    if e.texts < 2 {
+        t.nodes[e.node].tag = if e.texts == 0 { byq.yaml.TAG_NULL } else { byq.yaml.TAG_STR }
+        t.nodes[e.node].text = e.text
+        return w
+    }
+    t.nodes[e.node].kind = .Seq
+    t.nodes[e.node].tag = byq.yaml.TAG_SEQ
+    let m: More = More { text: e.text, next: e.more }
+    loop {
+        let key: u32 = byq.NEW_INDEX | w.count
+        let _: u32 = w.add(mut t, byq.yaml.Node { text: m.text, tag: byq.yaml.TAG_STR, parent: e.node, key })
+        if m.next == 0 { return w }
+        m = r.more[m.next]
+    }
+}
+
+/// yq's `createMap`
+priv fn Reader.build_map(mut r: Reader, src: [u8], e: Elem, mut t: byq.yaml.Tree) {
+    t.nodes[e.node].kind = .Map
+    t.nodes[e.node].tag = byq.yaml.TAG_MAP
+    let w: Tail = Tail { parent: e.node }
+    let x: byq.yaml.Extra = if e.notes == 0 { byq.yaml.Extra {} } else { r.comments(src, e, mut t) }
+    if e.texts > 0 {
+        let key: u32 = w.key(mut t, r.keys.content)
+        t.set_extra(key, x)
+        let node: u32 = w.add(mut t, byq.yaml.Node { parent: e.node, key })
+        let _: Tail = r.put_texts(Elem { node, ..e }, mut t)
+    }
+    let g: u32 = e.group
+    while g != 0 {
+        let k: Group = r.groups[g]
+        let key: u32 = w.key(mut t, k.name)
+        let notes: byq.yaml.Extra = byq.yaml.Extra { foot: to_yaml_comment(src, mut t, k.foot) }
+        if g == e.group { notes.head = x.head }
+        let node: u32 = w.add(mut t, byq.yaml.Node { parent: e.node, key })
+        if k.first == k.last {
+            r.move_head(src, k.first, mut notes.head, mut t)
+            r.elems[k.first].node = node
+        } else { r.build_list(k.first, node, mut t) }
+        t.set_extra(key, notes)
+        g = k.next
+    }
+}
+
+/// yq puts the head comment of a text on its key, and that of an empty element behind it.
+priv fn Reader.move_head(mut r: Reader, src: [u8], elem: u32, mut head: byq.yaml.Text, mut t: byq.yaml.Tree) {
+    let e: Elem = r.elems[elem]
+    if e.group != 0 || r.notes[e.notes].head.len == 0 { return }
+    let text: byq.yaml.Text = r.notes[e.notes].head
+    r.notes[e.notes].head = byq.yaml.Text {}
+    if e.texts == 0 { r.notes[e.notes].line = text; return }
+    let b: Vec<u8> = byq.trim(t.bytes(src, text)).to_vec()
+    let cut: byq.yaml.Text = t.keep(b.view_of())
+    head = join(src, mut t, head, cut, "\n")
+}
+
+priv fn Reader.build_list(mut r: Reader, first: u32, node: u32, mut t: byq.yaml.Tree) {
+    t.nodes[node].kind = .Seq
+    t.nodes[node].tag = byq.yaml.TAG_SEQ
+    let w: Tail = Tail { parent: node }
+    let k: u32 = first
+    while k != 0 {
+        r.elems[k].node = w.add(mut t, byq.yaml.Node { parent: node, key: byq.NEW_INDEX | w.count })
+        k = r.elems[k].next
+    }
+}

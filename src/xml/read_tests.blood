@@ -1,0 +1,61 @@
+namespace byq.xml
+
+priv fn yaml_with(xml: [u8], p: Prefs) -> str {
+    let t: byq.yaml.Tree = byq.yaml.Tree.new()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        let id: u32 = read(xml, xml, 0, p, mut t)?
+        byq.yaml.emit(t, xml, id, byq.yaml.Look {}, mut out)?
+    } catch {
+        byq.Bad { .. } => { return "bad" }
+        byq.Unsupported { .. } => { return "unsupported" }
+    }
+    out.into_str_lossy()
+}
+
+priv fn yaml_of(xml: [u8]) -> str { yaml_with(xml, Prefs {}) }
+
+test "elements, attributes and text" {
+    assert yaml_of("<a x='1'>t<b/><b> 2 </b><c>3</c><b>4</b></a>")
+        == "a:\n  +content: t\n  +@x: \"1\"\n  b:\n    -\n    - \"2\"\n    - \"4\"\n  c: \"3\"\n"
+    assert yaml_of("<a>one<b/>two</a>") == "a:\n  +content:\n    - one\n    - two\n  b:\n"
+    assert yaml_of("<?xml version=\"1.0\"?><!DOCTYPE a><a/>") == "+p_xml: version=\"1.0\"\n+directive: DOCTYPE a\na:\n"
+    assert yaml_of("") == "\n"
+}
+
+test "names with the same hash" {
+    assert yaml_of("<r><ab/><bC/><ab/></r>") == "r:\n  ab:\n    -\n    -\n  bC:\n"
+}
+
+test "comments of xml in yaml" {
+    assert yaml_of("<!-- 1 --><a><!-- 2 --><b><!-- 3 -->x<!-- 4 --></b><!-- 5 --></a><!-- 6 -->")
+        == "# 1\na:\n  # 2\n  # 3\n  b: x # 4\n  # 5\n# 6\n"
+}
+
+test "entities, CDATA and line breaks" {
+    assert yaml_of("<a>&lt;&#65;&#x42;&no; &<![CDATA[<b>&lt;]]></a>") == "a:\n  - <AB&no; &\n  - <b>&lt;\n"
+    assert yaml_of("<a>1\r\n2\r3&#13;4</a>") == "a: \"1\\n2\\n3\\r4\"\n"
+    assert yaml_with("<a>&no;</a>", Prefs { strict: true }) == "bad"
+}
+
+test "broken xml" {
+    for s in ["x", "<a", "<a b='1", "<a b='<'/>", "<a><!-- -- --></a>", "<a>]]></a>", "<a>&#0;</a>", "<a>&", "<1/>",
+        "<a:b:c/>", "<a/ >", "<?xml version='1.1'?>", "<?xml encoding='nope'?>", "<![CDAT[x]]>"] {
+        assert yaml_of(s) == "bad"
+    }
+    assert yaml_of(b"<a>\xff</a>") == "bad"
+    assert yaml_of("<a/></a><b/>") == "unsupported"
+}
+
+test "tags only have to match when they are not raw" {
+    let p: Prefs = Prefs { raw: false }
+    assert yaml_of("<a><b></a>") == "\n"
+    assert yaml_with("<a><b></a>", p) == "a:\n  b:\n"
+    assert yaml_with("<a>", p) == "bad"
+    assert yaml_with("<x:a xmlns:x='u'><b x:c='1'/></x:a>", p) == "u:a:\n  +@xmlns:x: u\n  b:\n    +@u:c: \"1\"\n"
+}
+
+test "text in another charset" {
+    assert yaml_of(b"<?xml encoding='koi8-r'?><a>\xc1</a>") == "+p_xml: encoding='koi8-r'\na: \u{430}\n"
+    assert yaml_of("<?xml encoding='shift_jis'?><a/>") == "unsupported"
+}

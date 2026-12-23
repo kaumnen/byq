@@ -1,0 +1,45 @@
+namespace byq.xml
+
+priv fn xml_of(yaml: str, indent: u32) -> str {
+    let t: byq.yaml.Tree = byq.yaml.Tree.new()
+    let p: byq.yaml.Parser = byq.yaml.Parser.new(0, 1)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        let .Some(id) = p.next(yaml, mut t)? else { return "nothing" }
+        emit(t, yaml, id, "", Prefs {}, indent, mut out)?
+    } catch {
+        byq.Bad { .. } => { return "bad" }
+        byq.Unsupported { .. } => { return "unsupported" }
+    }
+    out.into_str_lossy()
+}
+
+test "maps and lists in xml" {
+    let yaml: str = "a:\n  +@x: 1\n  +content: t\n  b: [1, {c: 2}, ~]\nd: {}\n"
+    assert xml_of(yaml, 0) == "<a x=\"1\">t<b>1</b><b><c>2</c></b><b>~</b></a><d></d>\n"
+    assert xml_of(yaml, 2)
+        == "<a x=\"1\">t\n  <b>1</b>\n  <b>\n    <c>2</c>\n  </b>\n  <b>~</b>\n</a>\n<d></d>\n"
+    assert xml_of("a<b", 2) == "a&lt;b"
+}
+
+test "characters that are escaped" {
+    assert xml_of("a: {+@b: \"\\\"'\\n\\t\", +content: \"<&>\\n\\r\\x01\\uFFFEé\"}", 0)
+        == "<a b=\"&#34;&#39;&#xA;&#x9;\">&lt;&amp;&gt;\n&#xD;\u{fffd}\u{fffd}é</a>\n"
+}
+
+test "comments of yaml in xml" {
+    assert xml_of("z: 0\n# 1\n# 2\na: # 3\n  # 4\n  b: 1 # 5\n  # 6\n", 0)
+        == "<z>0</z><!-- 1\n2 3 -->\n<a><!-- 4 --><b>1<!-- 5 --></b><!-- 6 --></a>\n"
+}
+
+test "the declaration comes first" {
+    assert xml_of("a: 1\n+p_x: y\n+directive: DOCTYPE z\n+p_xml: v\n", 2)
+        == "<?xml v?>\n<a>1</a><?x y?>\n<!DOCTYPE z>\n\n"
+}
+
+test "yaml that can't be xml" {
+    for s in ["[1]", "? [a]\n: 1", "a: {+@b: [1]}", "a: {+p_xml: 1}", "+p_1: x", "+p_a: '?>'", "+directive: '>'",
+        "a: 1 # -->"] {
+        assert xml_of(s, 2) == "bad"
+    }
+}

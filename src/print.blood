@@ -41,9 +41,9 @@ priv fn Printer.whole(mut p: Printer, mut e: Eval, id: u32, o: Opts) needs { std
         p.out.push_str("---\n")
     }
     p.last_doc = home.doc
-    if o.nul && (o.output == Format.Csv || o.output == Format.Tsv) && !(e.kind(id) is .Scalar) {
+    if o.nul && (o.output == Format.Csv || o.output == Format.Tsv || o.output == Format.Xml) && !(e.kind(id) is .Scalar) {
         // yq loses it
-        fail Unsupported { what: "--nul-output with rows of csv" }
+        fail Unsupported { what: "--nul-output with maps and lists in this format" }
     }
     let from: u64 = p.out.len()
     let how: How = o.how()
@@ -160,7 +160,7 @@ pub fn read_lead(src: [u8]) -> Lead {
 }
 
 /// Go's `strings.TrimSpace`
-priv fn trim(b: [u8]) -> [u8] {
+pub fn trim(b: [u8]) -> [u8] {
     let i: u64 = 0
     while i < b.len {
         let n: u64 = space_len(b, i)

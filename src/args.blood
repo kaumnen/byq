@@ -16,8 +16,9 @@ pub struct Opts {
     pub output: Format = .Yaml
     pub input: Format = .Yaml
     pub look: yaml.Look = yaml.Look {}
-    /// spaces for json
+    /// spaces for json and xml
     pub indent: u32 = 2
+    pub xml: xml.Prefs = xml.Prefs {}
     pub pretty: bool = false
     /// names the file for each result
     pub split: str = ""
@@ -102,6 +103,7 @@ priv fn known_format(v: str) -> Option<Format> {
         "props" | "p" | "properties" => .Some(.Props)
         "csv" | "c" => .Some(.Csv)
         "tsv" | "t" => .Some(.Tsv)
+        "xml" | "x" => .Some(.Xml)
         "base64" => .Some(.Base64)
         "base64url" => .Some(.Base64Url)
         "uri" => .Some(.Uri)
@@ -111,7 +113,7 @@ priv fn known_format(v: str) -> Option<Format> {
 
 priv fn is_other_format(v: str) -> bool {
     match v {
-        "kyaml" | "ky" | "xml" | "x" | "toml" | "hcl" | "h" | "tf" | "shell" | "s" | "sh" | "lua" | "l"
+        "kyaml" | "ky" | "toml" | "hcl" | "h" | "tf" | "shell" | "s" | "sh" | "lua" | "l"
         | "ini" | "i" => true
         _ => false
     }
@@ -160,6 +162,15 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "verbose" => { let _: bool = parse_bool(name, v)? }
         "front-matter" => { r.o.front = v.clone() }
         "header-preprocess" => { r.o.header = parse_bool(name, v)? }
+        "xml-attribute-prefix" => { r.o.xml.attribute = v.clone() }
+        "xml-content-name" => { r.o.xml.content = v.clone() }
+        "xml-directive-name" => { r.o.xml.directive = v.clone() }
+        "xml-proc-inst-prefix" => { r.o.xml.proc = v.clone() }
+        "xml-strict-mode" => { r.o.xml.strict = parse_bool(name, v)? }
+        "xml-keep-namespace" => { r.o.xml.keep_namespace = parse_bool(name, v)? }
+        "xml-raw-token" => { r.o.xml.raw = parse_bool(name, v)? }
+        "xml-skip-proc-inst" => { r.o.xml.skip_proc = parse_bool(name, v)? }
+        "xml-skip-directives" => { r.o.xml.skip_directives = parse_bool(name, v)? }
         "string-interpolation" => { r.o.interpolate = parse_bool(name, v)? }
         "security-disable-env-ops" => { r.o.no_env = parse_bool(name, v)? }
         "security-disable-file-ops" => { r.o.no_files = parse_bool(name, v)? }

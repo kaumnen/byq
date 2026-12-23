@@ -1,0 +1,98 @@
+/// Text that is not UTF-8. Ported from golang.org/x/text v0.45.0 (encoding/htmlindex, encoding/charmap).
+namespace byq.xml
+
+priv const UTF8_NAMES: str = "unicode-1-1-utf-8 unicode11utf8 unicode20utf8 utf-8 utf8 x-unicode20utf8"
+
+/// Charsets with more than one byte for a character, byq can't read them.
+priv const WIDE_NAMES: str = """
+    big5 big5-hkscs cn-big5 csbig5 x-x-big5 cseucpkdfmtjapanese euc-jp x-euc-jp cseuckr csksc56011987 euc-kr
+    iso-ir-149 korean ks_c_5601-1987 ks_c_5601-1989 ksc5601 ksc_5601 windows-949 gb18030 chinese csgb2312
+    csiso58gb231280 gb2312 gb_2312 gb_2312-80 gbk iso-ir-58 x-gbk csiso2022jp iso-2022-jp csiso2022kr hz-gb-2312
+    iso-2022-cn iso-2022-cn-ext iso-2022-kr replacement csshiftjis ms932 ms_kanji shift-jis shift_jis sjis windows-31j
+    x-sjis unicodefffe utf-16be csunicode iso-10646-ucs-2 ucs-2 unicode unicodefeff utf-16 utf-16le
+    """
+
+/// A line for each charset: its names, then what the bytes from 0x80 on stand for as numbers for `re_number`.
+/// A character and how many more follow it in a row, 0 and how many more bytes stand for nothing.
+priv const CHARSETS: str = """
+    866 cp866 csibm866 ibm866 m]1l1ni92_e90af90^h91sg90rg90`h90ng90tg90zg90yg90xg90me90qe90qf90if90ye90]e90yf90{g91wg90qg90fh90ch90]h90mg90ih90dh91ah91vg90ug90og91hh90gh90ue90ie90ei90ai90ii90mi90]i90]_1?^]10n_10a]10q_10d]10t_10k]10{_10m50vm80t50wm80se80a50]j90]50
+    csisolatin6 iso-8859-10 iso-ir-157 iso8859-10 iso885910 l6 latin6 0O]50a80o80_90g90e90s90d50x90m80];0c;0z;0j50g;0g:0m50b80p80`90h90f90t90t50y90n80^;0d;0{;0r]80h;0h:0]80^65k90i80f60u80h60s80j63b:0i:0p63e;0u60o;0w65^80^75l90j80f70v80h70t80j73c:0j:0p73f;0u70p;0w74u90
+    iso-8859-13 iso8859-13 iso885913 0O]50z]80_52{]80c51u60f50s:0h53c60m53y]80r52u70v50t:0x53c70a80k90]80c80a61u80o80i80f60v;0s80_90s90g90x90];0`:0b:0p60i:0r62o;0^:0w:0g;0y60x;0z;0|60b80l90^80d80a71v80p80j80f70w;0t80`90t90h90y90^;0a:0c:0p70j:0r72p;0_:0x:0h;0y70y;0{;0v]80
+    iso-8859-14 iso8859-14 iso885914 0O]50_m71`50g81gm70d50]q70f50_q70hm70ot70j51u;0{m71]91]o71s50so70^q70to70`q70]p70pt70aq71^p70]6?q;0n65gp70u65s;0|6@r;0n75hp70u75t;0|70
+    csisolatin9 iso-8859-15 iso8859-15 iso885915 iso_8859-15 l9 0O]53ib80b50];0d50^;0f5:z;0r52{;0v52o:1u;0|5]2
+    iso-8859-16 0O]50a81^:0ib80{]80];0d50^;0f50u@0h50v;0j50w;1m51i80_:0z;0z]80s51{;0j80v@0x50o:1u;0y;0]62_80a60c80c69m80`:0o62m:0s60w:0m;0v63u80w@0|63`80a70d80c79n80a:0o72n:0s70x:0n;0v73v80x@0|70
+    csisolatin2 iso-8859-2 iso-ir-101 iso8859-2 iso88592 iso_8859-2 iso_8859-2:1987 l2 latin2 0O]50a80uF0^:0a50z90w:0d51];0{:0a;0v;0j50z;0x;0m50b80xF0_:0q50{90x:0dF0u50^;0|:0b;0w;0zF0{;0y;0q:0^61_80a60v90c80d60i80f60u80h60w80j61k80m80`:0d:0p61m:0s61u:0k;0w60m;0y61_;0|60r:0^71`80a70w90d80d70j80f70v80h70x80j71l80n80a:0e:0p71n:0s71v:0l;0w70n;0y71`;0vF0
+    csisolatin3 iso-8859-3 iso-ir-109 iso8859-3 iso88593 iso_8859-3 iso_8859-3:1988 l3 latin3 0O]50c90uF0`5100a90d51m90{:0{80q90j5000x;0m50d90o53b90t51n90|:0|80r90z5000y;0]6200a60g80e80d6800n63]90s61y80v63i;0y:0|6300a70h80f80d7800n73^90s71z80v73j;0z:0vF0
+    csisolatin4 iso-8859-4 iso-ir-110 iso8859-4 iso88594 iso_8859-4 iso_8859-4:1988 l4 latin4 0O]50a80u90s:0a50e90x90d51];0o80_90c;0j50z;0l51b80xF0t:0q50f90y90dF0u50^;0p80`90d;0g:0{;0h:0]80^65k90i80f60u80h60s80j61g90m80b:0i:0s90q64o;0w62e;0g;0|60^80^75l90j80f70v80h70t80j71h90n80c:0j:0t90q74p;0w72f;0h;0vF0
+    csisolatincyrillic cyrillic iso-8859-5 iso-ir-144 iso8859-5 iso88595 iso_8859-5 iso_8859-5:1988 0O]50^]1;j50k]1^2se80n_1;d50{_11
+    arabic asmo-708 csiso88596e csiso88596i csisolatinarabic ecma-114 iso-8859-6 iso-8859-6-e iso-8859-6-i iso-ir-127 iso8859-6 iso88596 iso_8859-6 iso_8859-6:1987 0O]5002a5006im10j500<xm1002|m1000^n1I04]o1B0<
+    csisolatingreek ecma-118 elot_928 greek greek8 iso-8859-7 iso-ir-126 iso8859-7 iso88597 iso_8859-7 iso_8859-7:1987 sun_eu_greek 0O]50u]81`50ib80lb80c53wK0h5200r]80m53aL2t50eL2x50iL0z50kLC00`Mh100
+    csiso88598e csisolatinhebrew hebrew iso-8859-8 iso-8859-8-e iso-ir-138 iso8859-8 iso88598 iso_8859-8 iso_8859-8:1988 visual csiso88598i iso-8859-8-i logical 0O]5000_57t60h5>t70x530Ot]80mk1J01k]8100
+    cskoi8r koi koi8 koi8-r koi8_r ]e90_e90ie90me90qe90ue90ye90af90if90qf90yf90]i90ai90ei90ii90mi93]v80]j90vm81eo80ap81]50^v80m50o50t50t70mg92n_10pg9>^]10_h9:f50k_10m^11c_10q^11a_10p^10b_10u^17l_10]_13s^10o^10i_10h_10t^10e_10j_10f_10d_10g_10k^10m]11c^10q]11a^10p]10b^10u]17l^10]^13s]10o]10i^10h^10t]10e^10j^10f^10d^10g^10
+    koi8-ru koi8-u ]e90_e90ie90me90qe90ue90ye90af90if90qf90yf90]i90ai90ei90ii90mi93]v80]j90vm81eo80ap81]50^v80m50o50t50t70mg92n_10q_10qg90s_11tg94na10{_10{g93^]10a]10`h90c]11ch94ma10k]10f50k_10m^11c_10q^11a_10p^10b_10u^17l_10]_13s^10o^10i_10h_10t^10e_10j_10f_10d_10g_10k^10m]11c^10q]11a^10p]10b^10u]17l^10]^13s]10o]10i^10h^10t]10e^10j^10f^10d^10g^10
+    csmacintosh mac macintosh x-mac-roman a61d60f60n60s60y60^70]70_70a70`70b70d70f70e70g71j70i70k71n70p70o70q70s70r70w70v70x71]^80m50_51d50_^80s50|60k50f50_f80q50e50]p80c60u60{m80n50ap81b50r50_m80nm80lm80]N0hn80g50w50fM0c70u70|50^50i50wm80o<0eo80cm80h50x50c^80]50]60`60r60o:1p]81y]81u]81t70gk90|70u;0a_80ib80v^81^u{11^^80t50w]80{]80m^80_60g60^60h60e60j62i60p61|d{10o60w61v60n90cF0yF0l50uF2u50zF0xF0dF0
+    cp1250 windows-1250 x-cp1250 ib8000w]8000{]80c^80]^8100m^80];0v^80w:0a;0z;0v;000u]81y]81_^80p]8100_f80^;0w^80x:0b;0{;0w;0]50dF0uF0^:0a50a80c53{:0h53x;0m51xF0_:0q54b80|:0x50z90zF0{90y;0q:0^61_80a60v90c80d60i80f60u80h60w80j61k80m80`:0d:0p61m:0s61u:0k;0w60m;0y61_;0|60r:0^71`80a70w90d80d70j80f70v80h70x80j71l80n80a:0e:0p71n:0s71v:0l;0w70n;0y71`;0vF0
+    cp1251 windows-1251 x-cp1251 _]11w]80p_10{]80c^80]^81ib80m^80f]10v^80g]10i]10h]10l]10o_10u]81y]81_^80p]8100_f80v_10w^80w_10y_10x_10|_10]50k]10{_10e]10a50ma10c51^]10f50a]10h53d]10m51c]10s_10na10r52n_10se80q_10x50u_10b]10r_10t_10m]1|1
+    ansi_x3.4-1968 ascii cp1252 cp819 csisolatin1 ibm819 iso-8859-1 iso-ir-100 iso8859-1 iso88591 iso_8859-1 iso_8859-1:1987 l1 latin1 us-ascii windows-1252 x-cp1252 ib8000w]80o<0{]80c^80]^81cF0m^80];0v^80o:000z;001u]81y]81_^80p]81yF0_f80^;0w^80p:000{;0u;0]5|2
+    cp1253 windows-1253 x-cp1253 ib8000w]80o<0{]80c^80]^8100m^8000v^8004u]81y]81_^80p]8100_f8000w^8003]50bL1`5600h53r]80m53aL0r52eL2x50iL0z50kLC00`Mh100
+    cp1254 csisolatin5 iso-8859-9 iso-ir-148 iso8859-9 iso88599 iso_8859-9 iso_8859-9:1989 l5 latin5 windows-1254 x-cp1254 ib8000w]80o<0{]80c^80]^81cF0m^80];0v^80o:003u]81y]81_^80p]81yF0_f80^;0w^80p:001u;0]5l1{80n6;m90{:0|6@|80n7;n90|:0|70
+    cp1255 windows-1255 x-cp1255 ib8000w]80o<0{]80c^80]^81cF0m^8000v^8004u]81y]81_^80p]81yF0_f8000w^8003]53gb80b54t60h5>t70x54mj1Cml1406mk1J01k]8100
+    cp1256 windows-1256 x-cp1256 ib80{p10w]80o<0{]80c^80]^81cF0m^80vp10v^80o:0cq10uq10eq10lr10u]81y]81_^80p]81fr10_f80nq10w^80p:0i]81wr10]50im10_57{r10h5>xm10x53|m10^s10^n1Et60tn13]o13]70ao10_70bo13d74fo11k71ho13q70lo11t70no10v70oo10x71k]81os10
+    cp1257 windows-1257 x-cp1257 ib8000w]8000{]80c^80]^8100m^8000v^8000e50dF0u5000u]81y]81_^80p]8100_f8000w^8000l50xF000]5000_5200c51u60f50s:0h53c60m57u70v50t:0x53c70a80k90]80c80a61u80o80i80f60v;0s80_90s90g90x90];0`:0b:0p60i:0r62o;0^:0w:0g;0y60x;0z;0|60b80l90^80d80a71v80p80j80f70w;0t80`90t90h90y90^;0a:0c:0p70j:0r72p;0_:0x:0h;0y70y;0{;0vF0
+    cp1258 windows-1258 x-cp1258 ib8000w]80o<0{]80c^80]^81cF0m^8000v^80o:003u]81y]81_^80p]81yF0_f8000w^80p:001u;0]5_1_80a67]H0j62m80n60fH0p61]=0s66l=0`H0|63`80a77^H0j72n80n70`I0p71^=0s76m=0hb80|70
+    dos-874 iso-8859-11 iso8859-11 iso885911 tis-620 windows-874 ib8003c^800:u]81y]81_^80p]8107]50^m3v103|n3L03
+    x-mac-cyrillic x-mac-ukrainian m]1O]^80m50ma10`50d50_^80s50c]10k50f50_f80_]10o_10]p80`]10p_10{m80n50ap81s_10r50na10e]10a]10q_10d]10t_10f]10v_10g]10w_10u_10b]10i50wm80o<0eo80cm80h50x50c^80]50h]10x_10i]10y_10r_10p]81y]81u]81t70{]80k]10{_10l]10|_10se80^]10n_10l_10m^1Nib80
+    x-user-defined ]yz1|3
+    """
+
+/// `b` as UTF-8, none when it can stay as it is.
+priv fn decode(b: [u8], charset: [u8]) -> Option<std.bytes.Bytes> fails { byq.Bad, byq.Unsupported } {
+    let name: str = std.text.ascii_lower_str(std.text.from_utf8_lossy(charset).trim())
+    if has_word(UTF8_NAMES, name) {
+        if b.is_valid_utf8() { return .None }
+        return .Some(std.bytes.Bytes.from_vec(std.bytes.of_str(std.text.from_utf8_lossy(b))))
+    }
+    let all: [u8] = CHARSETS
+    let at: u64 = 0
+    while at < all.len {
+        let from: u64 = at
+        let to: u64 = std.bytes.next_line(all, mut at)
+        let line: [u8] = all[from..to]
+        if has_word(line, name) { return from_single(b, line) }
+    }
+    if has_word(WIDE_NAMES, name) || !charset.is_ascii() { fail byq.Unsupported { what: "the charset $name" } }
+    fail byq.Bad { msg: "unsupported charset: $name" }
+}
+
+/// Is `word` one of the words in `line`? Not the last one without something after it.
+priv fn has_word(line: [u8], word: [u8]) -> bool {
+    let from: u64 = 0
+    while from < line.len {
+        let to: u64 = std.bytes.find_byte2(line, from, line.len, ' ', '\n')
+        if line[from..to].eq(word) { return word.len > 0 }
+        from = to + 1
+    }
+    false
+}
+
+/// One byte for each character, `line` is from `CHARSETS`.
+priv fn from_single(b: [u8], line: [u8]) -> Option<std.bytes.Bytes> {
+    let done: u64 = 0
+    let i: u64 = std.bytes.find_non_ascii(b, 0, b.len)
+    if i == b.len { return .None }
+    let chars: Vec<u32> = []
+    let at: u64 = (std.bytes.rfind_byte(line, ' ') ?? 0) + 1
+    while at < line.len {
+        let c: u32 = byq.re_number(line, mut at)
+        for k in 0..=byq.re_number(line, mut at) { chars.push(if c == 0 { 0xfffd } else { c + k }) }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len + b.len / 4)
+    while i < b.len {
+        out.push_bytes(b[done..i])
+        let _: u64 = out.push_scalar(chars[b[i] - 0x80])
+        done = i + 1
+        i = std.bytes.find_non_ascii(b, done, b.len)
+    }
+    out.push_bytes(b[done..b.len])
+    .Some(move out)
+}

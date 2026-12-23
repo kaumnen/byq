@@ -77,8 +77,12 @@ priv fn Eval.load(mut e: Eval, data: [u8], format: Format, path: yaml.Text) -> u
     needs { std.sys.Env } fails { Bad, Unsupported } {
     if format != Format.Yaml {
         let text: yaml.Text = e.t.keep(data)
+        // `load_xml` does not know the flags
+        let prefs: xml.Prefs = std.mem.replace(mut e.opts.xml, xml.Prefs {})
         // only the first document is ever there
-        let .Some(id) = e.read(format, text, true)? else { return e.t.add(yaml.Node { tag: yaml.TAG_NULL }) }
+        let new: Option<u32> = e.read(format, text, true)?
+        e.opts.xml = move prefs
+        let .Some(id) = new else { return e.t.add(yaml.Node { tag: yaml.TAG_NULL }) }
         e.set_origin(id, yaml.Origin { name: path, together: true })
         return id
     }

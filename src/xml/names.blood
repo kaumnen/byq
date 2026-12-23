@@ -1,0 +1,54 @@
+/// Which names Go's encoding/xml takes, ported from Go 1.27.
+namespace byq.xml
+
+// Ranges as in `byq.CharSet.unpack`.
+
+/// characters a name can start with
+priv const NAME_FIRST: str = "w106I401Ib2F1N1v12:271q11`29`1314Mu1u2B6a6012101C1h116301010101A=;1^21;1`1>q121213K2721t1b1207b1f2J52k1I69c1c2241>1310?1{@q130J9`17212E161033_1112>1C5412E16111111O310C2@610121E16111430_10a17212E16112330N112`15321331101131323712h27121F1914c11`17121F1914a1011`17121F1?c11|4j11011<5x11102110206316121010211110119024x371]1s9b1:c1901112101114f101010;0101031305210101010313110e10902021711016e104080c]3x44v26E252b125271010101N2q11610321633254<5216f903120n22aq30I8Gp2<v2:d1pc7bjDw_3`z:"
+
+/// characters it can go on with, besides those
+priv const NAME_MORE: str = "j1119z30u@1k1b2J1b10x73g8@1F12101110x30:7=960b3>211329d@2u101?33=129A2u1016212290:129B0v10144122H;?2u10171212H9A2u1015312281>9B1w14321390?8A2w16121371?9B1w16121371?9B1w15221390>9^6026;819t202511901529{1169;0101041n1C1545101D3610se4<40`v30a1514`3121z22"
+
+@inline
+priv fn is_name_byte(c: u8) -> bool {
+    let x: u8 = c | 0x20
+    (x >= 'a' && x <= 'z') || (c >= '-' && c <= ':' && c != '/') || c == '_' || c >= 0x80
+}
+
+/// Go's `isName`
+pub struct Names {
+    priv first: byq.CharSet
+    priv more: byq.CharSet
+}
+
+pub fn Names.new() -> Names { Names { first: byq.CharSet.unpack(""), more: byq.CharSet.unpack("") } }
+
+/// `b` has only what `is_name_byte` takes.
+@inline
+pub fn Names.takes(mut n: Names, b: [u8]) -> bool {
+    if b.len == 0 || (b[0] < ':') { return false }
+    if std.bytes.find_non_ascii(b, 0, b.len) == b.len { return true }
+    n.takes_odd(b)
+}
+
+@cold
+priv fn Names.takes_odd(mut n: Names, b: [u8]) -> bool {
+    if n.first.is_empty() { n = Names { first: byq.CharSet.unpack(NAME_FIRST), more: byq.CharSet.unpack(NAME_MORE) } }
+    let i: u64 = 0
+    while i < b.len {
+        let w: u64 = byq.json.char_len(b, i, b.len)
+        if w == 0 { return false }
+        let c: u32 = char_at(b, i, w)
+        if !n.first.has(c) && (i == 0 || !n.more.has(c)) { return false }
+        i += w
+    }
+    true
+}
+
+/// The good UTF-8 character of `w` bytes at `i`.
+priv fn char_at(b: [u8], i: u64, w: u64) -> u32 {
+    let c: u32 = b[i].to_u32()
+    if w > 1 { c &= 0xffu32 >> (w.to_u32() + 1) }
+    for k in i + 1..i + w { c = c << 6 | (b[k] & 0x3f).to_u32() }
+    c
+}

@@ -9,7 +9,7 @@ pub struct How {
     pub unwrap: bool = true
     pub no_doc: bool = false
     pub look: yaml.Look = yaml.Look {}
-    /// spaces for json
+    /// spaces for json and xml
     pub indent: u32 = 2
     pub colors: bool = false
 }
@@ -30,7 +30,7 @@ pub fn Eval.write(mut e: Eval, id: u32, how: How, mut out: std.bytes.Bytes)
             if how.format == Format.Props { return e.write_props(id, !how.unwrap, mut out)? }
             return e.write_csv(id, if how.format == Format.Csv { ',' } else { '\t' }, mut out)?
         }
-        .Xml => fail Unsupported { what: "xml" }
+        .Xml => return xml.emit(e.t, e.src.view_of(), id, e.text(e.origin(id).lead), e.opts.xml, how.indent, mut out)?
         _ => {
             if e.guess(id)? != yaml.TAG_STR {
                 fail Bad { msg: "cannot encode ${e.tag_name(id)}, can only operate on strings" }
@@ -77,7 +77,7 @@ pub fn Eval.read(mut e: Eval, format: Format, x: yaml.Text, first: bool) -> Opti
         .Props => return e.read_props(b)?
         .Csv => return e.read_csv(x, b, ',')?
         .Tsv => return e.read_csv(x, b, '\t')?
-        .Xml => fail Unsupported { what: "xml" }
+        .Xml => return .Some(xml.read(e.src.view_of(), b, x.at, e.opts.xml, mut e.t)?)
         _ => {}
     }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()

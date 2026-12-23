@@ -4,7 +4,7 @@ namespace byq
 /// Scripts look for yq's name and version in this line.
 pub const VERSION: str = "byq 0.0.0, works like yq (https://github.com/mikefarah/yq/) version v4.55.1\n"
 
-pub const HELP: str = "byq reads, changes and converts yaml, json, properties, csv and tsv. It takes the expressions and flags of yq v4:
+pub const HELP: str = "byq reads, changes and converts yaml, json, xml, properties, csv and tsv. It takes the expressions and flags of yq v4:
 https://mikefarah.gitbook.io/yq/
 
 Usage:
@@ -21,7 +21,7 @@ Examples:
 Flags:
   -i, --inplace                       write the result back to the first file
   -n, --null-input                    don't read any input
-  -p, --input-format FORMAT           yaml, json, props, csv, tsv, base64, base64url or uri,
+  -p, --input-format FORMAT           yaml, json, xml, props, csv, tsv, base64, base64url or uri,
                                       by default what the name of the first file says
   -o, --output-format FORMAT          the same ones, by default like the input
   -C, --colors                        always print with colors, by default only a terminal gets them
@@ -39,6 +39,15 @@ Flags:
       --split-exp-file FILE           read that expression from a file
       --expression EXPRESSION         for expressions that look like a file
       --from-file FILE                read the expression from a file
+      --xml-attribute-prefix PREFIX   what keys of attributes start with (+@)
+      --xml-content-name NAME         the key for text next to attributes or elements (+content)
+      --xml-directive-name NAME       the key for <!DOCTYPE ..> and the like (+directive)
+      --xml-proc-inst-prefix PREFIX   what keys of <?name ..?> start with (+p_)
+      --xml-keep-namespace=false      leave out the prefixes of names
+      --xml-raw-token=false           check that tags match, write namespaces in place of their prefixes
+      --xml-skip-directives           leave out <!DOCTYPE ..> and the like
+      --xml-skip-proc-inst            leave out <?name ..?>
+      --xml-strict-mode               fail for unknown entities and attributes without quotes
       --yaml-fix-merge-anchor-to-spec
                                       keys of a map win over those it merges in with <<
       --security-allow-write-any-path

@@ -64,7 +64,8 @@ priv fn re_has(s: [ReRange], c: u32) -> bool {
 
 // The packed tables.
 
-priv fn re_number(b: [u8], mut at: u64) -> u32 {
+/// Reads the number at `at`, 5 bits per letter.
+pub fn re_number(b: [u8], mut at: u64) -> u32 {
     let v: u32 = 0
     let shift: u32 = 0
     while b[at] >= ']' {
@@ -121,6 +122,28 @@ priv fn re_named_set(name: [u8]) -> Option<Vec<ReRange>> {
     re_clean(mut found)
     .Some(found)
 }
+
+/// A set for others.
+pub struct CharSet { priv ranges: Vec<ReRange> }
+
+/// From ranges as in the lines of `RE_SETS`.
+pub fn CharSet.unpack(b: [u8]) -> CharSet {
+    let s: CharSet = CharSet { ranges: [] }
+    re_unpack(b, 0, mut s.ranges)
+    s
+}
+
+/// What Go's `unicode.IsGraphic` takes, without spaces.
+pub fn CharSet.visible() -> CharSet {
+    let s: CharSet = CharSet { ranges: [] }
+    for name in ["L", "M", "N", "P", "S"] { s.ranges.append_copy(re_named_set(name) ?? []) }
+    re_clean(mut s.ranges)
+    s
+}
+
+pub fn CharSet.has(s: CharSet, c: u32) -> bool { re_has(s.ranges, c) }
+
+pub fn CharSet.is_empty(s: CharSet) -> bool { s.ranges.len() == 0 }
 
 /// How names are compared: big first letter, small ones after it, no `_`, `-` and spaces.
 priv fn re_canonical(name: [u32]) -> Vec<u8> {
