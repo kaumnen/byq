@@ -312,6 +312,8 @@ priv fn Eval.multiply_own(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> u3
 priv fn Eval.merge(mut e: Eval, to: Ctx, r: u32, flags: u32) needs { World } fails { Bad, Unsupported } {
     let kind: yaml.Kind = e.kind(r)
     let deep: bool = flags & DEEP_ARRAYS != 0
+    // yq makes a list out of it
+    if e.is_null(r) && e.first(r) != 0 && (kind is .Map || deep) { fail Unsupported { what: "merging a map tagged as null" } }
     for i in 0..to.len {
         let id: u32 = e.pool[to.at + i]
         let keep: bool = flags & ONLY_NULL != 0 && !e.is_null(id)

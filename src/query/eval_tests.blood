@@ -88,3 +88,10 @@ test "yq knows the key that a key had as a value" {
         assert answer(".a | key | key", "a: 1\n") == ""
     }
 }
+
+test "a map tagged as null in a merge" {
+    provide { Sealed } {
+        assert answer(". tag=\"!!null\" | {\"b\": 1} * {\"a\": .}", "x: 1\n") == "unsupported"
+        assert answer(". tag=\"!!null\" | {\"b\": 1} + {\"a\": .}", "x: 1\n") == "b: 1\na: !!null\n  x: 1\n"
+    }
+}

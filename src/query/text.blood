@@ -161,7 +161,7 @@ priv fn op_affix(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad
     e.since(c, from)
 }
 
-priv fn op_to_string(mut e: Eval, c: Ctx) -> Ctx fails { Bad, Unsupported } {
+priv fn op_to_string(mut e: Eval, c: Ctx) -> Ctx fails { Bad } {
     let from: u64 = e.pool.len()
     for i in 0..c.len {
         let id: u32 = e.pool[c.at + i]
