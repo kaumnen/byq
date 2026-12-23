@@ -4,12 +4,12 @@
 [![release](https://img.shields.io/github/v/release/kaumnen/uq)](https://github.com/kaumnen/uq/releases)
 [![license](https://img.shields.io/github/license/kaumnen/uq)](LICENSE)
 
-An extremely fast command line processor for yaml, json, xml, toml and more.
+An extremely fast command line processor for yaml, json, xml, toml and more, written in [Blood](https://github.com/anomalyco/blood).
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/speed-dark.svg">
-    <img src="docs/speed-light.svg" alt="uq 69 ms, jaq 208 ms, gojq 413 ms, dasel 599 ms, yq 808 ms" width="720">
+    <img src="docs/speed-light.svg" alt="uq 63 ms, jaq 207 ms, gojq 417 ms, dasel 596 ms, yq 800 ms" width="720">
   </picture>
 </p>
 <p align="center"><i>11 MB of yaml to json, on an M1 Pro</i></p>
@@ -52,20 +52,25 @@ uq '. * load("prod.yaml")' app.yaml
 uq '.. | select(has("image")) | .image' k8s/*.yaml
 ```
 
-Expressions are written like in [yq](https://github.com/mikefarah/yq), [its docs](https://mikefarah.gitbook.io/yq/) explain all operators. `uq --help` lists the flags.
+`uq --help` lists all flags. The docs have the rest:
+
+- [Expressions](docs/expressions.md): how to read, filter and change things
+- [Operators](docs/operators.md): everything an expression can use
+- [Formats](docs/formats.md): yaml, json, xml, toml, ini, csv and the others
+- [Recipes](docs/recipes.md): ready to copy
 
 ## Compared
 
 | | read a value | change a value | to json |
 |---|---:|---:|---:|
-| **uq** | **47 ms** | **84 ms** | **69 ms** |
-| [jaq](https://github.com/01mf02/jaq) 3.2.0 | 149 ms | 210 ms | 208 ms |
-| [gojq](https://github.com/itchyny/gojq) 0.12.21 | 377 ms | 890 ms | 413 ms |
-| [dasel](https://github.com/TomWright/dasel) 3.12.1 | 419 ms | 953 ms | 599 ms |
-| [yq](https://github.com/mikefarah/yq) 4.55.1 | 350 ms | 781 ms | 808 ms |
-| [yq](https://github.com/kislyuk/yq) 4.4.5, python | 2.1 s | 14.6 s | 2.5 s |
+| **uq** | **46 ms** | **78 ms** | **63 ms** |
+| [jaq](https://github.com/01mf02/jaq) 3.2.0 | 147 ms | 210 ms | 207 ms |
+| [gojq](https://github.com/itchyny/gojq) 0.12.21 | 376 ms | 1.0 s | 417 ms |
+| [dasel](https://github.com/TomWright/dasel) 3.12.1 | 421 ms | 973 ms | 596 ms |
+| [yq](https://github.com/mikefarah/yq) 4.55.1 | 346 ms | 742 ms | 800 ms |
+| [yq](https://github.com/kislyuk/yq) 4.4.5, python | 2.2 s | 15.5 s | 2.6 s |
 
-The file is [GitHub's OpenAPI description](https://github.com/github/rest-api-description). On small files all of them take a few milliseconds, the python one 50.
+The file is [GitHub's OpenAPI description](https://github.com/github/rest-api-description). `python3 tests/bench.py ./uq` downloads all of this and measures it on your machine. On small files all of them take a few milliseconds, the python one 50.
 
 | | uq | jaq | gojq | dasel | yq | yq, python |
 |---|:-:|:-:|:-:|:-:|:-:|:-:|
@@ -108,7 +113,7 @@ uq stops with exit code 3 when it can't do something. Found a bug? Please [open 
 
 ## Build
 
-With [Blood](https://github.com/anomalyco/blood) 0.0.20:
+With Blood 0.0.20:
 
 ```
 blood build uq.main -o uq
