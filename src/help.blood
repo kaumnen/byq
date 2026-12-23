@@ -24,6 +24,8 @@ Flags:
   -p, --input-format FORMAT           yaml, json, props, csv, tsv, base64, base64url or uri,
                                       by default what the name of the first file says
   -o, --output-format FORMAT          the same ones, by default like the input
+  -C, --colors                        always print with colors, by default only a terminal gets them
+  -M, --no-colors                     never print with colors
   -I, --indent N                      spaces for each level (2)
   -P, --prettyPrint                   print in the usual block style
   -r, --unwrapScalar[=false]          print single values without quotes and comments
