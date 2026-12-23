@@ -1,0 +1,45 @@
+/// What `--help` and `--version` print.
+namespace byq
+
+/// Scripts look for yq's name and version in this line.
+pub const VERSION: str = "byq 0.0.0, works like yq (https://github.com/mikefarah/yq/) version v4.55.1\n"
+
+pub const HELP: str = "byq reads, changes and converts yaml and json. It takes the expressions and flags of yq v4:
+https://mikefarah.gitbook.io/yq/
+
+Usage:
+  byq [flags] [expression] [file]...
+  byq eval-all [flags] [expression] [file]...    read all files, then run the expression once
+
+Examples:
+  byq '.stuff' file.yml                          print the node \"stuff\"
+  byq -i '.stuff = \"foo\"' file.yml               change a file in place
+  byq -o json file.yml                           yaml to json
+  cat file.yml | byq '.a.b'                      read from a pipe
+  byq -n '.a.b = \"cat\"'                          make a new document
+
+Flags:
+  -i, --inplace                       write the result back to the first file
+  -n, --null-input                    don't read any input
+  -p, --input-format FORMAT           yaml or json, by default what the name of the first file says
+  -o, --output-format FORMAT          yaml or json, by default like the input
+  -I, --indent N                      spaces for each level (2)
+  -P, --prettyPrint                   print in the usual block style
+  -r, --unwrapScalar[=false]          print single values without quotes and comments
+  -N, --no-doc                        don't print --- between documents
+  -0, --nul-output                    end every result with a NUL character
+  -c, --yaml-compact-seq-indent       don't indent lists below their key
+  -e, --exit-status                   exit with 1 when all results are null or false, or there are none
+  -s, --split-exp EXPRESSION          write every result to a file with this name, $$index counts them
+      --split-exp-file FILE           read that expression from a file
+      --expression EXPRESSION         for expressions that look like a file
+      --from-file FILE                read the expression from a file
+      --yaml-fix-merge-anchor-to-spec
+                                      keys of a map win over those it merges in with <<
+      --security-allow-write-any-path
+                                      let --split-exp write outside of the current folder
+  -h, --help
+  -V, --version
+
+What yq can do and byq can't do yet ends with exit code 3.
+"

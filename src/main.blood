@@ -126,6 +126,7 @@ priv fn all(mut w: Work, o: Opts) needs { World, Posix, std.sys.Stdio } fails { 
 
 priv fn start() needs { World, std.sys.Stdio, Posix, std.os.Libc } fails { Bad, Unsupported, std.sys.IoError } {
     let o: Opts = parse_args(std.os.args())?
+    if o.help || o.version { std.sys.Stdio.write_out(if o.help { HELP } else { VERSION })?; return }
     let w: Work = Work { e: Eval.new(), p: Printer.new() }
     w.e.merge_to_spec = o.merge_to_spec
     if o.split != "" { w.split = w.e.parse(o.split)? }

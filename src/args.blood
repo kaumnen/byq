@@ -2,6 +2,8 @@
 namespace byq
 
 pub struct Opts {
+    pub help: bool = false
+    pub version: bool = false
     /// `eval-all`: read everything, then print
     pub together: bool = false
     pub null_input: bool = false
@@ -124,6 +126,8 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "null-input" => { r.o.null_input = parse_bool(name, v)? }
         "no-doc" => { r.o.no_doc = parse_bool(name, v)? }
         "nul-output" => { r.o.nul = parse_bool(name, v)? }
+        "help" => { r.o.help = parse_bool(name, v)? }
+        "version" => { r.o.version = parse_bool(name, v)? }
         "inplace" => { r.o.in_place = parse_bool(name, v)? }
         "exit-status" => { r.o.exit_status = parse_bool(name, v)? }
         "unwrapScalar" => { r.unwrap = .Some(parse_bool(name, v)?) }
@@ -194,12 +198,15 @@ pub fn parse_args(args: Vec<str>) -> Opts needs { std.sys.Fs } fails { Bad, Unsu
             match arg {
                 "eval" | "e" => {}
                 "eval-all" | "ea" => { r.o.together = true }
-                "completion" | "help" | "__complete" | "__completeNoDesc" => { fail Unsupported { what: arg } }
+                "help" => { r.o.help = true }
+                "completion" | "__complete" | "__completeNoDesc" => { fail Unsupported { what: arg } }
                 _ => { r.words.push(arg) }
             }
         } else { r.words.push(arg) }
     }
+    if r.o.help || r.o.version { return r.o }
     split_words(mut r)?
+    if r.o.help { return r.o }
     check_formats(mut r)?
     r.o
 }
@@ -223,7 +230,7 @@ priv fn split_words(mut r: Raw) needs { std.sys.Fs } fails { Bad, Unsupported } 
     }
     if r.o.in_place && r.o.split != "" { fail Bad { msg: "write in place cannot be used with split file" } }
     if r.o.null_input && r.o.files.len() > 0 { fail Bad { msg: "cannot pass files in when using null-input flag" } }
-    if !r.o.null_input && r.o.files.len() == 0 { fail Unsupported { what: "printing its help" } }
+    if !r.o.null_input && r.o.files.len() == 0 { r.o.help = true }
 }
 
 priv fn read_expression(path: str) -> str needs { std.sys.Fs } fails { Bad } {
