@@ -54,6 +54,9 @@ pub struct Eval {
     priv last: u32 = 0
     /// for `match.blood`
     priv compiled: Vec<Compiled> = []
+    /// time zones that were loaded
+    priv zones: Zones
+    priv loans: Vec<Loan> = []
     /// where lines start, filled when someone asks
     priv lines: Vec<u32> = []
 }
@@ -66,7 +69,7 @@ pub fn Eval.new() -> Eval {
     let tags: Vec<yaml.Text> = []
     for i in 0..yaml.CORE_NAMES.len() { tags.push(t.keep(yaml.CORE_NAMES[i])) }
     let keep: yaml.Size = t.size()
-    Eval { t: move t, yes, no, null, tags: move tags, keep }
+    Eval { t: move t, yes, no, null, tags: move tags, keep, zones: Zones.new() }
 }
 
 /// Reads an expression that stays for all documents.
@@ -84,6 +87,7 @@ pub fn Eval.clear(mut e: Eval, keep: bool) {
     e.pool.clear()
     e.vars.truncate(1)
     e.slots.clear()
+    e.loans.clear()
     e.hollow = false
     e.depth = 0
 }

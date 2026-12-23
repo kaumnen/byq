@@ -10,6 +10,58 @@ pub fn read_snippet(b: [u8], mut t: yaml.Tree) -> Option<u32> fails { Bad, Unsup
     .Some(t.add(yaml.Node { tag: yaml.TAG_NULL }))
 }
 
+/// `b` as a node of `e`, or `Bad` when it is not yaml. yq's `parseSnippet`
+pub fn Eval.snippet(mut e: Eval, b: [u8]) -> u32 fails { Bad, Unsupported } {
+    if b.len == 0 { return e.t.add(yaml.Node { tag: yaml.TAG_NULL }) }
+    if is_word(b) { return e.t.add(yaml.Node { tag: yaml.resolve(b), text: e.t.keep(b) }) }
+    if read_lead(b).text.len() > 0 { fail Unsupported { what: "comments at the start of a string with yaml" } }
+    let t: yaml.Tree = yaml.Tree.new()
+    let .Some(root) = read_snippet(b, mut t)? else { fail Bad { msg: "EOF" } }
+    let n: yaml.Node = t.nodes[root]
+    // yq takes the text as it is, with quotes and comments
+    let auto: bool = n.tag == yaml.TAG_AUTO && n.kind is .Scalar
+    if (if auto { yaml.resolve(t.bytes(b, n.text)) } else { n.tag }) == yaml.TAG_STR && n.kind is .Scalar {
+        return e.t.add(yaml.Node { tag: yaml.TAG_STR, text: e.t.keep(b) })
+    }
+    let id: u32 = e.adopt(t, b, root)?
+    e.t.nodes[id].pos = yaml.NO_POS
+    // yq puts what came before the yaml in there, which is nothing
+    let x: yaml.Extra = e.t.extra(id)
+    if n.kind is .Scalar { x.line = yaml.Text {} } else { x.head = yaml.Text {} }
+    e.t.set_extra(id, x)
+    id
+}
+
+/// Copies a node of another tree, `src` is what that one was read from.
+priv fn Eval.adopt(mut e: Eval, t: yaml.Tree, src: [u8], id: u32) -> u32 fails { Unsupported } {
+    let n: yaml.Node = t.nodes[id]
+    if n.kind is .Alias || n.tag >= yaml.TAG_OTHER { fail Unsupported { what: "aliases and tags in a string with yaml" } }
+    let text: yaml.Text = e.t.keep(t.bytes(src, n.text))
+    let new: u32 = e.t.add(yaml.Node { kind: n.kind, tag: n.tag, style: n.style, text: text, pos: yaml.FAR_POS })
+    if n.extra != 0 {
+        let x: yaml.Extra = t.extra(id)
+        let mine: yaml.Extra = yaml.Extra {}
+        if x.anchor.len > 0 { mine.anchor = e.t.keep(t.bytes(src, x.anchor)) }
+        if x.head.len > 0 { mine.head = e.t.keep(t.bytes(src, x.head)) }
+        if x.line.len > 0 { mine.line = e.t.keep(t.bytes(src, x.line)) }
+        if x.foot.len > 0 { mine.foot = e.t.keep(t.bytes(src, x.foot)) }
+        e.t.set_extra(new, mine)
+    }
+    let w: Tail = Tail { parent: new }
+    let k: u32 = n.child
+    let before: u32 = 0
+    while k != 0 {
+        let child: u32 = e.adopt(t, src, k)?
+        let key: u32 = t.nodes[k].key
+        e.t.nodes[child].parent = new
+        e.t.nodes[child].key = if key >= yaml.IS_KEY { key } else { before }
+        e.link(mut w, child)
+        before = child
+        k = t.nodes[k].next
+    }
+    new
+}
+
 /// The tag `b` has as yaml, none when it is not yaml.
 pub fn snippet_tag(b: [u8]) -> Option<u16> fails { Unsupported } {
     if is_word(b) { return .Some(yaml.resolve(b)) }

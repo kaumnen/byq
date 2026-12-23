@@ -1,0 +1,109 @@
+/// yq's `-` gives a list that shares its items with the old one, so a change of one is a change of the other. Nodes
+/// here are in one list only: the new one gets copies. When a copy changed and the original is in the output, byq stops.
+namespace byq
+
+@derive(Copy)
+priv struct Loan {
+    /// the original
+    priv of: u32
+    /// the copy and what is in it: nodes and extras that were added for it
+    priv nodes: Range
+    priv extras: Range
+    /// `loan_sum` of the unchanged copy
+    priv sum: u64 = 0
+}
+
+/// A copy of `id` for another list.
+pub fn Eval.lend(mut e: Eval, id: u32) -> u32 {
+    let nodes: u64 = e.t.nodes.len()
+    let extras: u64 = e.t.extras.len()
+    let copy: u32 = e.twin(id)
+    let loan: Loan = Loan {
+        of: id
+        nodes: Range { at: nodes, len: e.t.nodes.len() - nodes }
+        extras: Range { at: extras, len: e.t.extras.len() - extras }
+    }
+    loan.sum = e.loan_sum(loan)
+    e.loans.push(loan)
+    copy
+}
+
+/// Changes when the copy does. Its place in the list does not count.
+priv fn Eval.loan_sum(e: Eval, loan: Loan) -> u64 {
+    let sum: u64 = 0
+    for i in loan.nodes.at..loan.nodes.at + loan.nodes.len {
+        let n: yaml.Node = e.t.nodes[i]
+        if i > loan.nodes.at { sum = loan_mix(sum, n.next, n.key) }
+        sum = loan_mix(loan_mix(sum, n.text.at, n.text.len), n.child, n.extra)
+        sum = loan_mix(sum, n.tag.to_u32() << 8 | n.style.to_u32(), if n.kind is .Alias { 1 } else { 0 })
+    }
+    for i in loan.extras.at..loan.extras.at + loan.extras.len {
+        let x: yaml.Extra = e.t.extras[i]
+        sum = loan_mix(loan_mix(sum, x.anchor.at, x.anchor.len), x.head.at, x.head.len)
+        sum = loan_mix(loan_mix(sum, x.line.at, x.line.len), x.foot.at, x.foot.len)
+    }
+    sum
+}
+
+@inline
+priv fn loan_mix(sum: u64, a: u32, b: u32) -> u64 {
+    let x: u64 = (sum ^ (a.to_u64() << 32 | b.to_u64())).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    x ^ x >> 29
+}
+
+// What `check_loans` knows of a node.
+
+/// it is a result
+priv const RESULT: u8 = 1
+/// it is a result or has one inside of it
+priv const HAS_RESULT: u8 = 2
+
+/// To call before `results` get printed.
+pub fn Eval.check_loans(e: Eval, results: Ctx) fails { Unsupported } {
+    let marks: Vec<u8> = []
+    for i in 0..e.loans.len() {
+        let loan: Loan = e.loans[i]
+        if e.loan_sum(loan) == loan.sum { continue }
+        if marks.len() == 0 { marks = e.mark_results(results) }
+        // the original may be a copy too, then it is not where its parent is
+        if e.is_loan(loan.of) || marks[loan.of] & HAS_RESULT != 0 || e.is_in_result(loan.of, marks) {
+            fail Unsupported { what: "changing items that `-` left in a list" }
+        }
+    }
+}
+
+priv fn Eval.mark_results(e: Eval, results: Ctx) -> Vec<u8> {
+    let marks: Vec<u8> = std.Vec.filled(e.t.nodes.len(), 0u8)
+    for i in 0..results.len {
+        let up: u32 = e.pool[results.at + i]
+        marks[up] |= RESULT
+        while up != 0 && marks[up] & HAS_RESULT == 0 {
+            marks[up] |= HAS_RESULT
+            up = e.t.nodes[up].parent
+        }
+    }
+    marks
+}
+
+/// Is `id` a copy that `lend` made?
+priv fn Eval.is_loan(e: Eval, id: u32) -> bool {
+    let at: u64 = id.to_u64()
+    let n: u64 = std.slice.partition_point(e.loans, |l: Loan| -> bool { l.nodes.at < at })
+    n < e.loans.len() && e.loans[n].nodes.at == at
+}
+
+priv fn Eval.is_in_result(e: Eval, id: u32, marks: Vec<u8>) -> bool {
+    let up: u32 = e.t.nodes[id].parent
+    while up != 0 && marks[up] & RESULT == 0 { up = e.t.nodes[up].parent }
+    if up == 0 { return false }
+    // it may have been taken out of there
+    let at: u32 = id
+    while at != up {
+        let parent: u32 = e.t.nodes[at].parent
+        let k: u32 = e.first(parent)
+        while k != 0 && k != at { k = e.next(k) }
+        if k == 0 { return false }
+        at = parent
+    }
+    true
+}

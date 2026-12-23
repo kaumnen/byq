@@ -1,0 +1,75 @@
+namespace byq
+
+test "numbers keep how they are written" {
+    provide { Sealed } {
+        assert answer(".a + .b, .a * .b, .b - .a", "a: 0x1F\nb: 2\n") == "0x21\n0x3E\n-29\n"
+        assert answer(".a / .b, .a % .b, .a + 0.5", "a: 7\nb: 2\n") == "3.5\n1\n7.5\n"
+        assert answer(".a * 1000000", "a: 1.5\n") == "1.5e+06\n"
+    }
+}
+
+test "integers do not wrap" {
+    provide { Sealed } {
+        assert answer(". + 1", "9223372036854775807\n") == "bad"
+        assert answer(". * -1", "-9223372036854775808\n") == "bad"
+        assert answer(". % -1", "-9223372036854775808\n") == "0\n"
+        assert answer(". % 0", "5\n") == "bad"
+    }
+}
+
+test "custom tags stay" {
+    provide { Sealed } {
+        assert answer(".a += 1", "a: !cat 3 # c\n") == "a: !cat 4 # c\n"
+        assert answer(".a + .b", "a: x\nb: !cat y\n") == "xy\n"
+    }
+}
+
+test "adds maps and lists" {
+    provide { Sealed } {
+        assert answer(".a + .b", "a: {x: 1, y: 2}\nb: {y: 3, z: 4}\n") == "{x: 1, y: 3, z: 4}\n"
+        assert answer(".a + .b, .a + .c, .a + null", "a: [1]\nb: [2]\nc: {x: 1}\n") == "[1, 2]\n[1, {x: 1}]\n[1]\n"
+        assert answer(".a *+ .b", "a: {l: [1]}\nb: {l: [2]}\n") == "{l: [1, 2]}\n"
+        assert answer(".a + 1, .new + 1", "a: {x: 1}\n") == "bad"
+    }
+}
+
+test "text with operators" {
+    provide { Sealed } {
+        assert answer("\"ab\" * 3, \"a,b\" / \",\", \"é1\" / \"\"", "x\n")
+            == "ababab\n- a\n- b\n- é\n- \"1\"\n"
+        assert answer("\"ab\" * -1", "x\n") == "bad"
+        assert answer("\"ab\" - \"b\"", "x\n") == "bad"
+    }
+}
+
+test "a list made with minus shares its items" {
+    provide { Sealed } {
+        let doc: str = "a: [x, y, z]\n"
+        assert answer(".a - [\"x\"] | .[0] = 5", doc) == "[5, z]\n"
+        assert answer(".b = .a - [\"x\"] | .b[0] = 5", doc) == "a: [x, y, z]\nb: [5, z]\n"
+        // yq changes `.a` too
+        assert answer("(.a - [\"x\"])[] |= 5", doc) == "unsupported"
+    }
+}
+
+test "compares" {
+    provide { Sealed } {
+        assert answer(".a < .b, .a >= .b, .a > .no, .no >= .no", "a: 1\nb: 1.5\n") == "true\nfalse\nfalse\ntrue\n"
+        assert answer("\"10\" < \"9\", 10 < 9", "x\n") == "true\nfalse\n"
+        assert answer("min, max", "[3, 1, 2]\n") == "1\n3\n"
+        assert answer(". < true", "1\n") == "bad"
+    }
+}
+
+test "dates" {
+    provide { Sealed } {
+        let doc: str = "a: 2021-01-31T23:00:00Z\nb: 2021-02-01\n"
+        assert answer(".a += \"1h\" | .a, .a == .b, .a >= .b", doc) == "2021-02-01T00:00:00Z\nfalse\ntrue\n"
+        assert answer(".b - \"24h\", .b | to_unix", doc) == "2021-01-31T00:00:00Z\n1612137600\n"
+        assert answer(".a | format_datetime(\"2006\") | tag", doc) == "!!int\n"
+        assert answer("with_dtf(\"Jan 2006\"; .a + \"744h\")", "a: Jan 2021\n") == "Feb 2021\n"
+        assert answer("with_dtf(\"Jan 2006\"; sort)",
+            "[Feb 2021, Mar 2020, Jan 2021]\n") == "[Mar 2020, Jan 2021, Feb 2021]\n"
+        assert answer(".a | to_unix", "a: x\n") == "bad"
+    }
+}

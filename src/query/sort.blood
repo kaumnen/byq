@@ -29,7 +29,7 @@ priv fn sort_by(mut e: Eval, c: Ctx, id: u32, x: Exp) -> u32 needs { World } fai
         k = e.next(k)
         if map && k != 0 { k = e.next(k) }
     }
-    s.stable(e, c)?
+    s.stable(mut e, c)?
     let new: u32 = e.copy_bare(id)
     let w: Tail = Tail { parent: new }
     for i in 0..s.items.len() {
@@ -39,7 +39,7 @@ priv fn sort_by(mut e: Eval, c: Ctx, id: u32, x: Exp) -> u32 needs { World } fai
     new
 }
 
-priv fn Sort.less(s: Sort, e: Eval, c: Ctx, i: u64, j: u64) -> bool fails { Bad, Unsupported } {
+priv fn Sort.less(s: Sort, mut e: Eval, c: Ctx, i: u64, j: u64) -> bool needs { World } fails { Unsupported } {
     let a: Range = s.keys[i]
     let b: Range = s.keys[j]
     for k in 0..std.num.min(a.len, b.len) {
@@ -50,12 +50,9 @@ priv fn Sort.less(s: Sort, e: Eval, c: Ctx, i: u64, j: u64) -> bool fails { Bad,
 }
 
 /// yq's order of two nodes: null, false, true, the rest
-priv fn Eval.order(e: Eval, c: Ctx, l: u32, r: u32) -> i32 fails { Bad, Unsupported } {
+priv fn Eval.order(mut e: Eval, c: Ctx, l: u32, r: u32) -> i32 needs { World } fails { Unsupported } {
     let a: u16 = e.guess(l)?
     let b: u16 = e.guess(r)?
-    if c.layout.len > 0 && a == yaml.TAG_STR || a == yaml.TAG_TIMESTAMP && b == yaml.TAG_TIMESTAMP {
-        fail Unsupported { what: "sorting dates" }
-    }
     if a == yaml.TAG_NULL || b == yaml.TAG_NULL {
         return if a != yaml.TAG_NULL { 1 } else if b != yaml.TAG_NULL { -1 } else { text_order(e.value(l), e.value(r)) }
     }
@@ -64,6 +61,12 @@ priv fn Eval.order(e: Eval, c: Ctx, l: u32, r: u32) -> i32 fails { Bad, Unsuppor
         if b != yaml.TAG_BOOL { return -1 }
         let x: bool = e.truthy(l)
         return if x == e.truthy(r) { 0 } else if x { 1 } else { -1 }
+    }
+    if a == yaml.TAG_TIMESTAMP && b == yaml.TAG_TIMESTAMP || a == yaml.TAG_STR && c.layout.len > 0 {
+        if e.as_date(c, l)? is .Some(x) { if e.as_date(c, r)? is .Some(y) {
+            return match x.cmp(y) { .Less => -1, .Equal => 0, .Greater => 1 }
+        } }
+        return text_order(e.value(l), e.value(r))
     }
     if a == yaml.TAG_INT && b == yaml.TAG_INT {
         if go_parse_int(e.value(l)) is .Some(x) { if go_parse_int(e.value(r)) is .Some(y) {
@@ -90,32 +93,32 @@ priv fn text_order(a: [u8], b: [u8]) -> i32 {
 
 priv fn Sort.swap(mut s: Sort, i: u64, j: u64) { s.items.swap(i, j); s.keys.swap(i, j) }
 
-priv fn Sort.stable(mut s: Sort, e: Eval, c: Ctx) fails { Bad, Unsupported } {
+priv fn Sort.stable(mut s: Sort, mut e: Eval, c: Ctx) needs { World } fails { Unsupported } {
     let n: u64 = s.items.len()
     let size: u64 = 20
     let a: u64 = 0
-    while a + size <= n { s.insertion(e, c, a, a + size)?; a += size }
-    s.insertion(e, c, a, n)?
+    while a + size <= n { s.insertion(mut e, c, a, a + size)?; a += size }
+    s.insertion(mut e, c, a, n)?
     while size < n {
         a = 0
-        while a + 2 * size <= n { s.merge(e, c, a, a + size, a + 2 * size)?; a += 2 * size }
-        if a + size < n { s.merge(e, c, a, a + size, n)? }
+        while a + 2 * size <= n { s.merge(mut e, c, a, a + size, a + 2 * size)?; a += 2 * size }
+        if a + size < n { s.merge(mut e, c, a, a + size, n)? }
         size *= 2
     }
 }
 
-priv fn Sort.insertion(mut s: Sort, e: Eval, c: Ctx, from: u64, to: u64) fails { Bad, Unsupported } {
+priv fn Sort.insertion(mut s: Sort, mut e: Eval, c: Ctx, from: u64, to: u64) needs { World } fails { Unsupported } {
     for i in from + 1..to {
         let j: u64 = i
-        while j > from && s.less(e, c, j, j - 1)? { s.swap(j, j - 1); j -= 1 }
+        while j > from && s.less(mut e, c, j, j - 1)? { s.swap(j, j - 1); j -= 1 }
     }
 }
 
-priv fn Sort.merge(mut s: Sort, e: Eval, c: Ctx, a: u64, m: u64, b: u64) fails { Bad, Unsupported } {
+priv fn Sort.merge(mut s: Sort, mut e: Eval, c: Ctx, a: u64, m: u64, b: u64) needs { World } fails { Unsupported } {
     if m - a == 1 {
         let i: u64 = m
         let j: u64 = b
-        while i < j { let h: u64 = (i + j) / 2; if s.less(e, c, h, a)? { i = h + 1 } else { j = h } }
+        while i < j { let h: u64 = (i + j) / 2; if s.less(mut e, c, h, a)? { i = h + 1 } else { j = h } }
         let k: u64 = a
         while k + 1 < i { s.swap(k, k + 1); k += 1 }
         return
@@ -123,7 +126,7 @@ priv fn Sort.merge(mut s: Sort, e: Eval, c: Ctx, a: u64, m: u64, b: u64) fails {
     if b - m == 1 {
         let i: u64 = a
         let j: u64 = m
-        while i < j { let h: u64 = (i + j) / 2; if !s.less(e, c, m, h)? { i = h + 1 } else { j = h } }
+        while i < j { let h: u64 = (i + j) / 2; if !s.less(mut e, c, m, h)? { i = h + 1 } else { j = h } }
         let k: u64 = m
         while k > i { s.swap(k, k - 1); k -= 1 }
         return
@@ -135,12 +138,12 @@ priv fn Sort.merge(mut s: Sort, e: Eval, c: Ctx, a: u64, m: u64, b: u64) fails {
     let p: u64 = n - 1
     while start < r {
         let h: u64 = (start + r) / 2
-        if !s.less(e, c, p - h, h)? { start = h + 1 } else { r = h }
+        if !s.less(mut e, c, p - h, h)? { start = h + 1 } else { r = h }
     }
     let end: u64 = n - start
     if start < m && m < end { s.rotate(start, m, end) }
-    if a < start && start < mid { s.merge(e, c, a, start, mid)? }
-    if mid < end && end < b { s.merge(e, c, mid, end, b)? }
+    if a < start && start < mid { s.merge(mut e, c, a, start, mid)? }
+    if mid < end && end < b { s.merge(mut e, c, mid, end, b)? }
 }
 
 priv fn Sort.swap_range(mut s: Sort, a: u64, b: u64, n: u64) { for i in 0..n { s.swap(a + i, b + i) } }

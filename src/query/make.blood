@@ -270,7 +270,8 @@ priv fn op_assign_to(mut e: Eval, c: Ctx, x: Exp, op: Op) -> Ctx needs { World }
 // `*`
 
 /// yq's `multiply`
-pub fn Eval.multiply(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> u32 fails { Bad, Unsupported } {
+pub fn Eval.multiply(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> u32
+    needs { World } fails { Bad, Unsupported } {
     if e.is_null(r) { return e.twin(l) }
     if !e.can_merge(l, r) { return calc_times(mut e, l, r)? }
     let new: u32 = e.twin(l)
@@ -286,7 +287,8 @@ priv fn Eval.can_merge(e: Eval, l: u32, r: u32) -> bool {
 }
 
 /// `multiply` that may change `l`
-priv fn Eval.multiply_own(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> u32 fails { Bad, Unsupported } {
+priv fn Eval.multiply_own(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> u32
+    needs { World } fails { Bad, Unsupported } {
     if !e.can_merge(l, r) { return e.multiply(c, l, r, flags)? }
     if e.t.nodes[r].extra != 0 {
         let mine: yaml.Extra = e.t.extra(l)
@@ -305,7 +307,7 @@ priv fn Eval.multiply_own(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> u3
 }
 
 /// Merges `r` into every node of `to`, then its children into theirs. yq's `mergeObjects`
-priv fn Eval.merge(mut e: Eval, to: Ctx, r: u32, flags: u32) fails { Bad, Unsupported } {
+priv fn Eval.merge(mut e: Eval, to: Ctx, r: u32, flags: u32) needs { World } fails { Bad, Unsupported } {
     let kind: yaml.Kind = e.kind(r)
     let deep: bool = flags & DEEP_ARRAYS != 0
     for i in 0..to.len {
@@ -321,6 +323,8 @@ priv fn Eval.merge(mut e: Eval, to: Ctx, r: u32, flags: u32) fails { Bad, Unsupp
         else { e.update(id, r, flags)? }
     }
     if e.first(r) == 0 || (kind is .Seq && !deep) { return }
+    // yq puts what is in the key into the value
+    if e.t.nodes[r].key == yaml.IS_KEY { fail Unsupported { what: "merging a map with a map or list as key" } }
     let how: u32 = flags & (NO_ALIAS | EXACT | NO_CREATE | OPTIONAL)
     let mark: u64 = e.pool.len()
     e.splat(r, NO_ALIAS | WITH_KEYS | EXACT)?

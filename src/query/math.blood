@@ -1,0 +1,485 @@
+/// `+`, `-`, `*`, `/`, `%`, `<` and friends, `min`, `max`, `to_number` and the operators for dates.
+namespace byq
+
+/// yq does not make longer strings with `*`.
+priv const LONGEST_REPEAT: i64 = 10 * 1024 * 1024
+
+priv fn run_math(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    match x.op {
+        .Compare => return op_cross(mut e, c, x, true)?
+        .Subtract | .Divide | .Modulo => return op_cross(mut e, c.reading(), x, false)?
+        .SubtractAssign => return op_assign_to(mut e, c, x, .Subtract)?
+        .WithTimeFormat => return op_with_layout(mut e, c, x)?
+        .Now => {
+            let t: GoTime = go_time_now(mut e.zones)?
+            let text: yaml.Text = e.date_text(t, yaml.Text {})
+            let id: u32 = e.t.add(yaml.Node { tag: yaml.TAG_TIMESTAMP, text: text })
+            return e.one(c, id)
+        }
+        .FormatTime => return op_format_time(mut e, c, x)?
+        .TimeZone => return op_time_zone(mut e, c, x)?
+        _ => {}
+    }
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let new: u32 = match x.op {
+            .Min => e.extreme(c, id, 0)?
+            .Max => e.extreme(c, id, GREATER)?
+            .ToNumber => e.to_number(id)?
+            .FromUnix => e.from_unix(id)?
+            .ToUnix => {
+                let t: GoTime = e.date(c, id)?
+                e.int_at(id, t.unix)
+            }
+            _ => fail Unsupported { what: "this operator" }
+        }
+        if new != 0 { out.push(new) }
+    }
+    e.list(c, out)
+}
+
+/// `calc` for `Compare`, `Add`, `Subtract`, `Divide` and `Modulo`
+priv fn calc_more(mut e: Eval, c: Ctx, x: Exp, l: u32, r: u32) -> u32 needs { World } fails { Bad, Unsupported } {
+    match x.op {
+        .Compare => calc_compare(mut e, c, l, r, x.flags)?
+        .Add => calc_add(mut e, c, l, r)?
+        .Subtract => calc_subtract(mut e, c, l, r)?
+        .Divide | .Modulo => calc_divide(mut e, x.op, l, r)?
+        _ => fail Unsupported { what: "this operator" }
+    }
+}
+
+// Numbers.
+
+@inline
+priv fn is_number(tag: u16) -> bool { tag == yaml.TAG_INT || tag == yaml.TAG_FLOAT }
+
+priv fn math_int(b: [u8]) -> GoInt fails { Bad } {
+    if go_parse_int(b) is .Some(n) { return n }
+    fail Bad { msg: "cannot read ${std.text.from_utf8_lossy(b)} as an integer" }
+}
+
+priv fn math_float(b: [u8]) -> f64 fails { Bad } {
+    if go_parse_float(b) is .Some(n) { return n }
+    fail Bad { msg: "cannot read ${std.text.from_utf8_lossy(b)} as a number" }
+}
+
+priv fn int_result(op: Op, a: i64, b: i64) -> i64 fails { Bad } {
+    try {
+        match op {
+            .Add => a.checked_add(b)?
+            .Subtract => a.checked_sub(b)?
+            .Multiply => a.checked_mul(b)?
+            _ => {
+                if b == 0 { fail Bad { msg: "cannot modulo by 0" } }
+                if b == -1 { 0 } else { a % b }
+            }
+        }
+    } catch {
+        std.Overflow {} => fail Bad { msg: "the result for $a and $b overflows int64" }
+        _ => ?
+    }
+}
+
+priv fn float_result(op: Op, a: f64, b: f64) -> f64 {
+    match op {
+        .Add => a + b
+        .Subtract => a - b
+        .Multiply => a * b
+        .Divide => a / b
+        _ => a % b
+    }
+}
+
+/// `l` with the result for two numbers. An integer is written like the left one.
+priv fn calc_numbers(mut e: Eval, op: Op, l: u32, r: u32, ints: bool) -> u32 fails { Bad, Unsupported } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tag: u16 = e.tag(l)
+    if ints {
+        let a: GoInt = math_int(e.value(l))?
+        let b: GoInt = math_int(e.value(r))?
+        go_push_int(mut out, a.format, int_result(op, a.value, b.value)?)
+    } else {
+        let a: f64 = math_float(e.value(l))?
+        let b: f64 = math_float(e.value(r))?
+        go_push_float(mut out, float_result(op, a, b))
+        if e.is_core(tag) { tag = yaml.TAG_FLOAT }
+    }
+    let text: yaml.Text = e.t.keep(out.view_of())
+    e.with_value(l, tag, text)?
+}
+
+/// A copy of `id` as a scalar with another value.
+priv fn Eval.with_value(mut e: Eval, id: u32, tag: u16, text: yaml.Text) -> u32 fails { Unsupported } {
+    if tag == 0 { fail Unsupported { what: "arithmetic with an alias" } }
+    let new: u32 = e.copy_bare(id)
+    let n: yaml.Node = e.t.nodes[new]
+    n.kind = .Scalar
+    n.child = 0
+    n.tag = tag
+    n.text = text
+    e.t.nodes[new] = n
+    new
+}
+
+// `+`
+
+/// yq's `add`
+priv fn calc_add(mut e: Eval, c: Ctx, l: u32, r: u32) -> u32 needs { World } fails { Bad, Unsupported } {
+    if l == 0 || r == 0 {
+        let only: u32 = if l == 0 { r } else { l }
+        return if only == 0 { 0 } else { e.twin(only) }
+    }
+    if e.is_null(l) { return e.copy_to(l, r) }
+    let kind: yaml.Kind = e.kind(l)
+    match kind {
+        .Seq => e.add_lists(l, r)
+        .Alias => e.copy_bare(l)
+        _ => {
+            if e.kind(r) != kind { fail Bad { msg: "${e.tag_name(r)} cannot be added to a ${e.tag_name(l)}" } }
+            if kind is .Map { e.add_maps(l, r)? } else { calc_add_scalars(mut e, c, l, r)? }
+        }
+    }
+}
+
+priv fn calc_add_scalars(mut e: Eval, c: Ctx, l: u32, r: u32) -> u32 needs { World } fails { Bad, Unsupported } {
+    let a: u16 = e.guess(l)?
+    let b: u16 = e.guess(r)?
+    let tag: u16 = e.tag(l)
+    let date: bool = tag == yaml.TAG_TIMESTAMP
+    if a == yaml.TAG_STR && c.layout.len > 0 { date = e.as_date(c, l)? is .Some(_) }
+    if date { return e.move_date(c, l, r, false)? }
+    if a == yaml.TAG_STR && b == yaml.TAG_NULL { return e.with_value(l, tag, e.t.nodes[l].text)? }
+    if a == yaml.TAG_STR || b == yaml.TAG_STR {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        out.push_bytes(e.value(l))
+        out.push_bytes(e.value(r))
+        let text: yaml.Text = e.t.keep(out.view_of())
+        return e.with_value(l, if a == yaml.TAG_STR { tag } else { e.tag(r) }, text)?
+    }
+    if is_number(a) && is_number(b) {
+        return calc_numbers(mut e, .Add, l, r, a == yaml.TAG_INT && b == yaml.TAG_INT)?
+    }
+    fail Bad { msg: "${e.tag_name(r)} cannot be added to ${e.tag_name(l)}" }
+}
+
+priv fn Eval.add_lists(mut e: Eval, l: u32, r: u32) -> u32 {
+    let new: u32 = e.copy_bare(l)
+    let first: u32 = e.first(l)
+    if first == 0 { e.t.nodes[new].style = 0 }
+    let w: Tail = Tail { parent: new }
+    e.add_all(mut w, l)
+    if e.is_null(r) { return new }
+    if e.kind(r) is .Seq { e.add_all(mut w, r); return new }
+    let item: u32 = e.copy_deep(r)
+    if first != 0 { e.t.nodes[item].style = e.t.nodes[first].style }
+    e.link_item(mut w, item)
+    new
+}
+
+priv fn Eval.add_maps(mut e: Eval, l: u32, r: u32) -> u32 fails { Unsupported } {
+    let new: u32 = e.copy_bare(l)
+    if e.first(l) == 0 { e.t.nodes[new].style = 0 }
+    let w: Tail = Tail { parent: new }
+    e.add_all(mut w, l)
+    let k: u32 = e.first(r)
+    while k != 0 {
+        let v: u32 = e.next(k)
+        let found: u32 = e.find_key(new, k)?
+        if found == 0 { e.add_pair(mut w, k, v) } else {
+            let old: u32 = e.next(found)
+            let value: u32 = e.copy_to(old, v)
+            e.t.nodes[value].next = e.next(old)
+            e.t.nodes[found].next = value
+            if w.last == old { w.last = value }
+        }
+        k = e.next(v)
+    }
+    new
+}
+
+// `-`
+
+priv fn calc_subtract(mut e: Eval, c: Ctx, l: u32, r: u32) -> u32 needs { World } fails { Bad, Unsupported } {
+    if e.is_null(l) { return e.copy_to(l, r) }
+    let kind: yaml.Kind = e.kind(l)
+    if kind is .Map { fail Bad { msg: "maps not yet supported for subtraction" } }
+    if kind is .Alias { return e.copy_bare(l) }
+    if e.kind(r) != kind { fail Bad { msg: "${e.tag_name(r)} cannot be subtracted from ${e.tag_name(l)}" } }
+    if kind is .Seq { return e.subtract_lists(l, r)? }
+    let a: u16 = e.guess(l)?
+    let b: u16 = e.guess(r)?
+    let date: bool = a == yaml.TAG_TIMESTAMP
+    if a == yaml.TAG_STR && c.layout.len > 0 { date = e.as_date(c, l)? is .Some(_) }
+    if date { return e.move_date(c, l, r, true)? }
+    if a == yaml.TAG_STR { fail Bad { msg: "strings cannot be subtracted" } }
+    if is_number(a) && is_number(b) {
+        return calc_numbers(mut e, .Subtract, l, r, a == yaml.TAG_INT && b == yaml.TAG_INT)?
+    }
+    fail Bad { msg: "${e.tag_name(r)} cannot be subtracted from ${e.tag_name(l)}" }
+}
+
+/// What is in `l` and not in `r`. yq does not copy the items, see `Eval.lend`.
+priv fn Eval.subtract_lists(mut e: Eval, l: u32, r: u32) -> u32 fails { Unsupported } {
+    let new: u32 = e.copy_bare(l)
+    let w: Tail = Tail { parent: new }
+    let k: u32 = e.first(l)
+    while k != 0 {
+        let other: u32 = e.first(r)
+        while other != 0 && !e.same(k, other)? { other = e.next(other) }
+        if other == 0 { let item: u32 = e.lend(k); e.link(mut w, item) }
+        k = e.next(k)
+    }
+    new
+}
+
+// `*`, `/` and `%`
+
+/// yq's `multiplyScalars`
+priv fn calc_times(mut e: Eval, l: u32, r: u32) -> u32 fails { Bad, Unsupported } {
+    let a: u16 = e.guess(l)?
+    let b: u16 = e.guess(r)?
+    if is_number(a) && is_number(b) {
+        return calc_numbers(mut e, .Multiply, l, r, a == yaml.TAG_INT && b == yaml.TAG_INT)?
+    }
+    if (a == yaml.TAG_STR && b == yaml.TAG_INT) || (a == yaml.TAG_INT && b == yaml.TAG_STR) {
+        return e.repeat_text(l, r)?
+    }
+    fail Bad { msg: "cannot multiply ${e.tag_name(l)} with ${e.tag_name(r)}" }
+}
+
+priv fn Eval.repeat_text(mut e: Eval, l: u32, r: u32) -> u32 fails { Bad } {
+    let left: bool = e.tag(l) == yaml.TAG_STR
+    let string: u32 = if left { l } else { r }
+    let n: i64 = math_int(e.value(if left { r } else { l }))?.value
+    if n < 0 { fail Bad { msg: "cannot repeat string by a negative number ($n)" } }
+    let part: Vec<u8> = e.value(string).to_vec()
+    if n > 0 && part.len().to_i64() > LONGEST_REPEAT / n {
+        fail Bad { msg: "result of repeating string by $n would exceed $LONGEST_REPEAT bytes" }
+    }
+    let new: u32 = e.copy_bare(l)
+    e.update_attributes(new, string, 0)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if part.len() > 0 { for _ in 0..n { out.push_bytes(part.view_of()) } }
+    e.t.nodes[new].text = e.t.keep(out.view_of())
+    new
+}
+
+priv fn calc_divide(mut e: Eval, op: Op, l: u32, r: u32) -> u32 fails { Bad, Unsupported } {
+    if !e.is_null(l) && e.kind(l) is .Scalar && e.kind(r) is .Scalar {
+        let a: u16 = e.guess(l)?
+        let b: u16 = e.guess(r)?
+        let ints: bool = op == Op.Modulo && a == yaml.TAG_INT && b == yaml.TAG_INT
+        if is_number(a) && is_number(b) { return calc_numbers(mut e, op, l, r, ints)? }
+        if op == Op.Divide && a == yaml.TAG_STR && b == yaml.TAG_STR { return e.divide_text(l, r) }
+    }
+    let name: str = if op == Op.Divide { "divided" } else { "modulo'd" }
+    fail Bad { msg: "${e.tag_name(l)} cannot be $name by ${e.tag_name(r)}" }
+}
+
+/// `"a,b" / ","`
+priv fn Eval.divide_text(mut e: Eval, l: u32, r: u32) -> u32 {
+    let new: u32 = e.copy_bare(l)
+    e.t.nodes[new].kind = .Seq
+    e.t.nodes[new].tag = yaml.TAG_SEQ
+    let w: Tail = Tail { parent: new }
+    let text: yaml.Text = e.t.nodes[l].text
+    if text.len == 0 { return new }
+    let sep: Vec<u8> = e.value(r).to_vec()
+    let from: u32 = 0
+    loop {
+        let to: u32 = part_end(e.text(text), sep.view_of(), from)
+        let part: u32 = e.t.add(yaml.Node { tag: yaml.TAG_STR, text: yaml.Text { at: text.at + from, len: to - from } })
+        e.link_item(mut w, part)
+        from = to + sep.len().to_u32()
+        // without a separator it falls apart into characters, and none comes after the last one
+        if to == text.len { return new }
+    }
+}
+
+/// Where the part of `b` that starts at `from` ends.
+priv fn part_end(b: [u8], sep: [u8], from: u32) -> u32 {
+    let i: u64 = from.to_u64()
+    if sep.len == 0 {
+        i += 1
+        while i < b.len && b[i] & 0xc0 == 0x80 { i += 1 }
+        return i.to_u32()
+    }
+    while i + sep.len <= b.len {
+        if b[i..i + sep.len].eq(sep) { return i.to_u32() }
+        i += 1
+    }
+    b.len.to_u32()
+}
+
+// `<` and friends, `min` and `max`
+
+priv fn calc_compare(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> u32 needs { World } fails { Bad, Unsupported } {
+    if l == 0 || r == 0 {
+        return e.bool_at(if l == 0 { r } else { l }, l == r && flags & OR_EQUAL != 0)
+    }
+    let yes: bool = e.compare(c, l, r, flags)?
+    let new: u32 = e.bool_at(l, yes)
+    e.copy_key(new)
+    new
+}
+
+/// yq's `compare`
+priv fn Eval.compare(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> bool needs { World } fails { Bad, Unsupported } {
+    if !(e.kind(l) is .Scalar | .Alias) || !(e.kind(r) is .Scalar) {
+        fail Bad { msg: "${e.tag_name(l)} cannot be compared with ${e.tag_name(r)}" }
+    }
+    let a: u16 = e.guess(l)?
+    let b: u16 = e.guess(r)?
+    let date: Option<GoTime> = .None
+    if e.tag(l) == yaml.TAG_TIMESTAMP { date = .Some(e.date(c, l)?) }
+    else if a == yaml.TAG_STR { date = e.as_date(c, l)? }
+    if date is .Some(x) {
+        let y: GoTime = e.date(c, r)?
+        return in_order(x.cmp(y), flags)
+    }
+    if a == yaml.TAG_INT && b == yaml.TAG_INT {
+        let x: i64 = math_int(e.value(l))?.value
+        let y: i64 = math_int(e.value(r))?.value
+        return in_order(x.cmp(y), flags)
+    }
+    if is_number(a) && is_number(b) {
+        let x: f64 = math_float(e.value(l))?
+        let y: f64 = math_float(e.value(r))?
+        if x == y { return flags & OR_EQUAL != 0 }
+        return if flags & GREATER != 0 { x > y } else { x < y }
+    }
+    if a == yaml.TAG_STR && b == yaml.TAG_STR { return in_order(text_order(e.value(l), e.value(r)).cmp(0), flags) }
+    if a == yaml.TAG_NULL || b == yaml.TAG_NULL { return a == b && flags & OR_EQUAL != 0 }
+    fail Bad { msg: "${e.tag_name(l)} not yet supported for comparison" }
+}
+
+priv fn in_order(o: std.Ordering, flags: u32) -> bool {
+    match o {
+        .Equal => flags & OR_EQUAL != 0
+        .Greater => flags & GREATER != 0
+        .Less => flags & GREATER == 0
+    }
+}
+
+/// The smallest child, or the biggest one with `GREATER`. 0 when there are none.
+priv fn Eval.extreme(mut e: Eval, c: Ctx, id: u32, flags: u32) -> u32 needs { World } fails { Bad, Unsupported } {
+    let from: u64 = e.pool.len()
+    e.splat(id, 0)?
+    let best: u32 = 0
+    for i in from..e.pool.len() {
+        let child: u32 = e.pool[i]
+        if best == 0 || e.compare(c, child, best, flags)? { best = child }
+    }
+    e.pool.truncate(from)
+    best
+}
+
+priv fn Eval.to_number(mut e: Eval, id: u32) -> u32 fails { Bad } {
+    if !(e.kind(id) is .Scalar) { fail Bad { msg: "cannot convert node of tag ${e.tag_name(id)} to number" } }
+    if is_number(e.tag(id)) { return id }
+    let tag: u16 = if go_parse_int(e.value(id)) is .Some(_) { yaml.TAG_INT } else { yaml.TAG_FLOAT }
+    if tag == yaml.TAG_FLOAT { math_float(e.value(id))? }
+    e.replacement(id, .Scalar, tag, e.t.nodes[id].text)
+}
+
+// Dates.
+
+/// The value of a node as a date in the layout of `with_dtf`.
+priv fn Eval.date(mut e: Eval, c: Ctx, id: u32) -> GoTime needs { World } fails { Bad, Unsupported } {
+    let src: [u8] = e.src.view_of()
+    let layout: [u8] = if c.layout.len == 0 { RFC3339 } else { e.t.bytes(src, c.layout) }
+    parse_date_time(layout, e.t.bytes(src, e.t.nodes[id].text), mut e.zones)?
+}
+
+/// `date`, none when it is something else
+pub fn Eval.as_date(mut e: Eval, c: Ctx, id: u32) -> Option<GoTime> needs { World } fails { Unsupported } {
+    try { .Some(e.date(c, id)?) } catch {
+        Bad { .. } => .None
+        _ => ?
+    }
+}
+
+/// An empty layout is the usual one.
+priv fn Eval.date_text(mut e: Eval, t: GoTime, layout: yaml.Text) -> yaml.Text {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    t.format(if layout.len == 0 { RFC3339 } else { e.text(layout) }, e.zones, mut out)
+    e.t.keep(out.view_of())
+}
+
+/// Adds the duration `r` to a date, or takes it away.
+priv fn Eval.move_date(mut e: Eval, c: Ctx, l: u32, r: u32, back: bool) -> u32
+    needs { World } fails { Bad, Unsupported } {
+    let text: [u8] = e.value(r)
+    let by: std.bytes.Bytes = std.bytes.Bytes.new()
+    let minus: bool = back && text.len > 0 && text[0] == '-'
+    if back && !minus { by.push_byte('-') }
+    by.push_bytes(if minus { text[1..text.len] } else { text })
+    let nanos: i64 = go_duration(by.view_of())?
+    let t: GoTime = e.date(c, l)?
+    let moved: yaml.Text = e.date_text(t.add(nanos), c.layout)
+    e.with_value(l, e.tag(l), moved)?
+}
+
+/// The value of the first result.
+priv fn time_argument(mut e: Eval, c: Ctx, exp: u32, name: str) -> yaml.Text needs { World } fails { Bad, Unsupported } {
+    let r: Ctx = run(mut e, c.reading(), exp)?
+    if r.len == 0 { fail Bad { msg: "could not find $name for format_time" } }
+    e.t.nodes[e.at(r, 0)].text
+}
+
+/// `with_dtf("2006"; exp)`
+priv fn op_with_layout(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let args: Exp = e.exps[x.rhs]
+    if args.op != Op.Block && args.op != Op.Union {
+        fail Bad { msg: "must provide a date time format string and an expression, e.g. with_dtf(\"2006\"; <exp>)" }
+    }
+    let layout: yaml.Text = time_argument(mut e, c, args.lhs, "layout")?
+    if e.text(layout).eq(RFC3339) { layout = yaml.Text {} }
+    run(mut e, Ctx { layout: layout, ..c }, args.rhs)?
+}
+
+priv fn op_format_time(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let layout: yaml.Text = time_argument(mut e, c, x.rhs, "format")?
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let t: GoTime = e.date(c, id)?
+        let text: std.bytes.Bytes = std.bytes.Bytes.new()
+        t.format(e.text(layout), e.zones, mut text)
+        let new: u32 = try { e.snippet(text.view_of())? } catch {
+            Bad { .. } => e.t.add(yaml.Node { tag: yaml.TAG_STR, text: e.t.keep(text.view_of()) })
+            _ => ?
+        }
+        let key: u32 = e.t.nodes[id].key
+        e.t.nodes[new].parent = e.t.nodes[id].parent
+        e.t.nodes[new].key = if key == yaml.IS_KEY { 0 } else { key }
+        out.push(new)
+    }
+    e.list(c, out)
+}
+
+priv fn op_time_zone(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let name: yaml.Text = time_argument(mut e, c, x.rhs, "timezone")?
+    let to: Vec<u8> = e.text(name).to_vec()
+    let zone: u32 = e.zones.load(to.view_of())?
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let t: GoTime = e.date(c, id)?
+        let tag: u16 = e.tag(id)
+        if tag == 0 { fail Unsupported { what: "the time zone of an alias" } }
+        let text: yaml.Text = e.date_text(t.in_zone(zone), c.layout)
+        out.push(e.replacement(id, .Scalar, tag, text))
+    }
+    e.list(c, out)
+}
+
+priv fn Eval.from_unix(mut e: Eval, id: u32) -> u32 needs { World } fails { Bad, Unsupported } {
+    if !is_number(e.guess(id)?) { fail Bad { msg: "from_unix only works on numbers, found ${e.tag_name(id)} instead" } }
+    let seconds: f64 = math_float(e.value(id))?
+    let t: GoTime = go_time_from_unix(seconds, mut e.zones)?
+    let text: yaml.Text = e.date_text(t, yaml.Text {})
+    e.replacement(id, .Scalar, yaml.TAG_TIMESTAMP, text)
+}
