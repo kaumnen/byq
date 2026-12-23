@@ -186,7 +186,14 @@ priv fn Parser.hook(mut p: Parser, mut t: Tree, id: u32) {
     let f: Frame = p.frames[i - 1]
     if f.last == 0 { t.nodes[f.node].child = id } else { t.nodes[f.last].next = id }
     f.last = id
-    if f.map && f.n % 2 == 0 { f.old_key = f.key; f.key = id }
+    t.nodes[id].parent = f.node
+    if !f.map { t.nodes[id].key = AT_INDEX | f.n.to_u32() }
+    else if f.n % 2 == 1 { t.nodes[id].key = f.key }
+    else {
+        t.nodes[id].key = IS_KEY
+        f.old_key = f.key
+        f.key = id
+    }
     f.n += 1
     p.frames[i - 1] = f
 }

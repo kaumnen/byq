@@ -1,0 +1,117 @@
+/// A parsed expression: a list of `Exp` that point at each other.
+namespace byq
+
+@derive(Copy, Eq)
+pub enum Op {
+    /// gives nothing
+    Empty
+    /// `.`
+    Dot
+    /// a constant, `node` is copied for every input
+    Value
+    /// `node` itself, only made by other operators
+    Ref
+    /// `"..."`, `text` is what is between the quotes and may hold `\(exp)`
+    Interpolate
+    /// `$x`, `text` is the name
+    Variable
+    /// `lhs as $x`, `ref $x` has `BY_REF`
+    Bind
+    /// sugar for another expression, which is `rhs`
+    Sugar
+
+    Pipe, ShortPipe, Union, Block, IfThen, IfElse, Reduce
+    /// `.a`, `text` is the key
+    Path
+    /// `lhs[rhs]`
+    Index
+    /// `..` and `...`
+    Descend
+    /// `[rhs]`
+    Collect
+    /// `{}` around the pairs before it
+    CollectObject
+    /// `lhs: rhs`
+    CreateMap
+
+    Or, And, Not, Any, All, AnyIf, AllIf, Alternative, Equals, NotEquals, Compare, Min, Max
+    Add, Subtract, Multiply, Divide, Modulo
+    Assign, AddAssign, SubtractAssign, MultiplyAssign
+    /// like `Assign` without content and value, only made by other operators
+    AssignAttributes
+    AssignStyle, AssignTag, AssignComment, AssignAnchor, AssignAlias
+
+    Select, Has, Length, Keys, Contains, Map, Filter, MapValues, Pick, Omit, With, Eval, Error, Delete
+    ToEntries, FromEntries, WithEntries, SplitDoc, Pivot
+    Unique, UniqueBy, GroupBy, Flatten, Sort, SortBy, SortKeys, First, Reverse, Shuffle
+
+    Style, Tag, Kind, Comment, Anchor, Alias, Explode, Line, Column
+    Key, IsKey, Parent, Parents, GetPath, SetPath, DelPaths, DocIndex, FileName, FileIndex
+
+    Join, Substitute, Match, Capture, Test, StartsWith, EndsWith, Split, ChangeCase, Trim, ToString, ToNumber
+    FormatTime, WithTimeFormat, Now, TimeZone, FromUnix, ToUnix
+    Encode, Decode, Env, EnvSubst, Load, LoadString, System
+}
+
+@derive(Copy, Eq)
+pub enum Format { Yaml, Json, Props, Csv, Tsv, Xml, Base64, Base64Url, Uri, Sh }
+
+// `Exp.flags`, yq calls them preferences. Not all operators have all of them.
+
+/// `=` and `|=` say this: keep the anchor
+pub const KEEP_ANCHOR: u32 = 1
+/// `*n`: only write where there is null
+pub const ONLY_NULL: u32 = 2
+/// `=c`, `*c`: overwrite custom tags
+pub const CLOBBER_TAGS: u32 = 4
+/// `*+`
+pub const APPEND: u32 = 8
+/// `*d`
+pub const DEEP_ARRAYS: u32 = 16
+/// `.a?`
+pub const OPTIONAL: u32 = 32
+/// don't look into aliases and merge keys
+pub const NO_ALIAS: u32 = 64
+/// give keys too
+pub const WITH_KEYS: u32 = 128
+/// `*?`: don't add what is missing
+pub const NO_CREATE: u32 = 256
+pub const NO_VALUES: u32 = 512
+/// `*` and `?` in a key are just text
+pub const EXACT: u32 = 1024
+pub const LINE_COMMENT: u32 = 2048
+pub const HEAD_COMMENT: u32 = 4096
+pub const FOOT_COMMENT: u32 = 8192
+pub const OR_EQUAL: u32 = 16384
+pub const GREATER: u32 = 32768
+/// `upcase`
+pub const UPPER: u32 = 1 << 16
+/// `ref`
+pub const BY_REF: u32 = 1 << 17
+/// `strenv`
+pub const AS_STRING: u32 = 1 << 18
+/// `envsubst(nu)`
+pub const NO_UNSET: u32 = 1 << 19
+/// `envsubst(ne)`
+pub const NO_EMPTY: u32 = 1 << 20
+/// `envsubst(ff)`
+pub const FAIL_FAST: u32 = 1 << 21
+
+/// One operator with its arguments. 0 is no expression, and the expression `.` when it is all there is.
+@derive(Copy)
+pub struct Exp {
+    pub op: Op = .Dot
+    pub lhs: u32 = 0
+    pub rhs: u32 = 0
+    /// `|=` and friends: the right side sees what the left side found
+    pub update: bool = false
+    pub flags: u32 = 0
+    /// name, key or string, in the tree
+    pub text: yaml.Text = yaml.Text {}
+    /// a node of the tree
+    pub node: u32 = 0
+    /// depth of `flatten(1)`, -1 for all, levels of `parent(2)`, spaces of `to_json(2)`
+    pub num: i64 = 0
+    /// for `Encode`, `Decode` and `Load`
+    pub format: Format = .Yaml
+}

@@ -38,7 +38,17 @@ pub const TAG_MERGE: u16 = 10
 /// tags from here on are `Tree.tags[tag - TAG_OTHER]`
 pub const TAG_OTHER: u16 = 11
 
-/// 28 bytes. Links are indexes into `Tree.nodes`, 0 is none.
+/// `Node.key` of a node that is itself a key in a map
+pub const IS_KEY: u32 = 0x7fff_ffff
+/// Set in `Node.key` when the rest is an index in a sequence.
+pub const AT_INDEX: u32 = 0x8000_0000
+
+/// `Node.pos` of a node that has no place in the input: `line` is 0
+pub const NO_POS: u32 = 0xffff_ffff
+/// `Node.pos` of a node from some other input
+pub const FAR_POS: u32 = 0xffff_fffe
+
+/// 36 bytes. Links are indexes into `Tree.nodes`, 0 is none.
 @derive(Copy)
 pub struct Node {
     /// scalar value or alias name
@@ -47,9 +57,12 @@ pub struct Node {
     /// first child (key, value, key, value in a map) or what an alias points to
     pub child: u32 = 0
     /// where it starts in the input
-    pub pos: u32 = 0
+    pub pos: u32 = NO_POS
     /// index into `Tree.extras`, 0 is none
     pub extra: u32 = 0
+    pub parent: u32 = 0
+    /// the key it belongs to, `IS_KEY`, or `AT_INDEX` and a number
+    pub key: u32 = 0
     pub tag: u16 = 0
     pub kind: Kind = .Scalar
     pub style: u8 = 0
@@ -62,27 +75,59 @@ pub struct Extra {
     pub head: Text = Text {}
     pub line: Text = Text {}
     pub foot: Text = Text {}
+    /// index into `Tree.origins`
+    pub origin: u32 = 0
+}
+
+/// Where a document comes from. Only its root knows.
+@derive(Copy)
+pub struct Origin {
+    pub doc: u32 = 0
+    pub file: u32 = 0
+    /// what yq cut off before the first document
+    pub lead: Text = Text {}
+    /// `eval-all`: operators see all roots at once
+    pub together: bool = false
 }
 
 pub struct Tree {
     pub nodes: Vec<Node>
     pub extras: Vec<Extra>
+    /// the first one is for nodes that have none
+    pub origins: Vec<Origin>
     /// tags that are not built in, short form: `!thing`, `!!thing`, `tag:example.com:thing`
     pub tags: Vec<Text>
     pub side: std.bytes.Bytes
 }
 
 pub fn Tree.new() -> Tree {
-    Tree { nodes: [Node {}], extras: [Extra {}], tags: [], side: std.bytes.Bytes.new() }
+    Tree { nodes: [Node {}], extras: [Extra {}], origins: [Origin {}], tags: [], side: std.bytes.Bytes.new() }
 }
 
-/// Forgets everything, keeps the memory.
-pub fn Tree.clear(mut t: Tree) {
-    t.nodes.truncate(1)
-    t.extras.truncate(1)
-    t.tags.clear()
-    t.side.clear()
+/// How big a tree was.
+@derive(Copy)
+pub struct Size {
+    priv nodes: u64 = 1
+    priv extras: u64 = 1
+    priv origins: u64 = 1
+    priv tags: u64 = 0
+    priv side: u64 = 0
 }
+
+pub fn Tree.size(t: Tree) -> Size {
+    Size { nodes: t.nodes.len(), extras: t.extras.len(), origins: t.origins.len(), tags: t.tags.len(), side: t.side.len() }
+}
+
+/// Forgets everything that came after `to`, keeps the memory.
+pub fn Tree.cut(mut t: Tree, to: Size) {
+    t.nodes.truncate(to.nodes)
+    t.extras.truncate(to.extras)
+    t.origins.truncate(to.origins)
+    t.tags.truncate(to.tags)
+    t.side.truncate(to.side)
+}
+
+pub fn Tree.clear(mut t: Tree) { t.cut(Size {}) }
 
 @inline
 pub fn Tree.bytes(t: Tree, src: [u8], x: Text) -> [u8] from { t, src } {
@@ -121,7 +166,7 @@ pub fn Tree.set_extra(mut t: Tree, id: u32, x: Extra) {
         t.extras[at] = x
         return
     }
-    if x.anchor.len == 0 && x.head.len == 0 && x.line.len == 0 && x.foot.len == 0 { return }
+    if x.anchor.len == 0 && x.head.len == 0 && x.line.len == 0 && x.foot.len == 0 && x.origin == 0 { return }
     t.nodes[id].extra = t.extras.len().to_u32()
     t.extras.push(x)
 }
