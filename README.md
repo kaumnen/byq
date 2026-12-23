@@ -63,9 +63,9 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 
 ## Compared
 
-| | memory | size | keeps<br>comments | edits<br>in place | formats besides yaml and json |
+| | memory | size | keeps<br>comments | edits<br>in&nbsp;place | formats besides yaml and json |
 |---|---:|---:|:-:|:-:|---|
-| **uq** | **52&nbsp;MB** | **1.8&nbsp;MB** | ✓ | ✓ | toml, xml, csv, tsv, ini, lua, properties, writes hcl |
+| **uq** | **52&nbsp;MB** | **1.8&nbsp;MB** | ✓ | ✓ | toml, xml, csv, tsv, ini, lua, properties, writes&nbsp;hcl |
 | [jaq](https://github.com/01mf02/jaq)&nbsp;3.2.0 | 148&nbsp;MB | 3.9&nbsp;MB | | ✓ | toml, xml, csv, tsv, cbor |
 | [gojq](https://github.com/itchyny/gojq)&nbsp;0.12.21 | 897&nbsp;MB | 5.8&nbsp;MB | | | none |
 | [dasel](https://github.com/TomWright/dasel)&nbsp;3.12.1 | 1.1&nbsp;GB | 12&nbsp;MB | | | toml, xml, csv, ini, hcl |
@@ -73,7 +73,7 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 
 The file here and in the chart is [GitHub's OpenAPI description](https://github.com/github/rest-api-description), 11 MB of yaml. Memory is what changing one value in it takes. `python3 tests/bench.py ./uq` measures it all on your machine.
 
-On small files every tool takes a few milliseconds. For all of jq's language use jaq or gojq.
+On small files every tool takes a few milliseconds.
 
 ## GitHub Actions
 
@@ -96,6 +96,7 @@ docker run --rm -v "$PWD:/workdir" ghcr.io/kaumnen/uq '.services.web.image' comp
 ## Not supported yet
 
 - reading hcl and `.tf` files
+- all of jq's language
 - lua files with code in them
 - utf-16
 - shell completion
