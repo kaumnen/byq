@@ -64,7 +64,7 @@ priv fn Eval.create(mut e: Eval, map: u32, key: u32, flags: u32) {
 }
 
 /// Adds what `map` has for a key to the pool, false when there is nothing.
-priv fn Eval.lookup(mut e: Eval, map: u32, want: yaml.Text, flags: u32) -> bool fails { Unsupported } {
+pub fn Eval.lookup(mut e: Eval, map: u32, want: yaml.Text, flags: u32) -> bool fails { Unsupported } {
     let from: u64 = e.pool.len()
     let how: Want = if flags & EXACT == 0 && is_glob(e.text(want)) { .Glob } else { .Equal }
     e.gather_map(from, map, want, how, flags, 0)?

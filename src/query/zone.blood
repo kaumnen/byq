@@ -1,0 +1,461 @@
+/// Time zones, read from the system's zoneinfo files the way Go does it. Ported from Go 1.27.5, see LICENSE-go.
+namespace byq
+
+/// indexes in `Zones`
+pub const ZONE_UTC: u32 = 0
+pub const ZONE_LOCAL: u32 = 1
+
+priv const DAY: i64 = 86400
+
+priv const ZONE_DIRS: [str; 4] = [
+    "/usr/share/zoneinfo/", "/usr/share/lib/zoneinfo/", "/usr/lib/locale/TZ/", "/etc/zoneinfo",
+]
+
+/// where the Go that built yq was installed, it looks for its own zones there
+priv const GO_ROOT: str = "/opt/hostedtoolcache/go/1.27.5/x64"
+
+/// Go reads no zone files over 10 MB
+priv const ZONE_MAX: u64 = 10 << 20
+
+/// What a zone is at some time.
+@derive(Copy)
+priv struct ZoneSpan {
+    /// the name is `data[name..name_end]`
+    name: u64
+    name_end: u64
+    /// seconds east of UTC
+    offset: i64 = 0
+    /// true from here up to `to`
+    from: i64 = std.i64.MIN
+    to: i64 = std.i64.MAX
+}
+
+@derive(Copy)
+priv struct ZoneKind {
+    name: u64
+    name_end: u64
+    offset: i64
+    summer: bool
+}
+
+@derive(Copy)
+priv struct ZoneChange {
+    at: i64
+    kind: u64
+}
+
+priv struct Zone {
+    id: str
+    /// the whole file, for the names in it
+    data: Vec<u8>
+    kinds: Vec<ZoneKind> = []
+    changes: Vec<ZoneChange> = []
+    /// `data[rule..rule_end]` says what happens after the last change, like `CET-1CEST,M3.5.0,M10.5.0/3`
+    rule: u64 = 0
+    rule_end: u64 = 0
+    /// What it is today. Go looks here first, even if the changes say something else about the time before them.
+    now: ZoneSpan = ZoneSpan { name: 0, name_end: 0, to: std.i64.MIN }
+}
+
+/// The time zones read so far. The local one is read when it is first needed.
+pub struct Zones {
+    priv list: Vec<Zone>
+    priv has_local: bool = false
+}
+
+priv fn zone_utc() -> Zone { Zone { id: "UTC", data: b"UTC" } }
+
+pub fn Zones.new() -> Zones { Zones { list: [zone_utc(), zone_utc()] } }
+
+/// Go's `LoadLocation`. Gives an index for `GoTime.in_zone`.
+pub fn Zones.load(mut z: Zones, name: [u8]) -> u32
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Bad, Unsupported } {
+    if name.len == 0 || name.eq("UTC") { return ZONE_UTC }
+    if name.eq("Local") { zone_need_local(mut z)?; return ZONE_LOCAL }
+    let id: str = std.bytes.to_str(name) catch {
+        std.Malformed { .. } => fail Unsupported { what: "this time zone name" }
+    }
+    for i in 2..z.list.len() { if z.list[i].id == id { return i.to_u32() } }
+    if id.contains("..") || name[0] == '/' || name[0] == '\\' { fail Bad { msg: "invalid time zone name '$id'" } }
+    let own: str = zone_env("ZONEINFO")? ?? ""
+    let found: Option<Zone> = if own == "" { .None } else { zone_read(own, id) }
+    if found is .None { found = zone_find(id, ZONE_DIRS)? }
+    let .Some(zone) = found else { fail Bad { msg: "unknown time zone '$id'" } }
+    z.list.push(move zone)
+    (z.list.len() - 1).to_u32()
+}
+
+priv fn zone_need_local(mut z: Zones) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Unsupported } {
+    if z.has_local { return }
+    z.has_local = true
+    let tz: Option<str> = zone_env("TZ")?
+    let found: Option<Zone> = .None
+    if tz is .Some(v) {
+        let from: u64 = if v.starts_with(":") { 1 } else { 0 }
+        let id: str = v[from..v.len()].clone()
+        if id.starts_with("/") { found = zone_find(id, [""])? }
+        else if id != "" && id != "UTC" { found = zone_find(id, ZONE_DIRS)? }
+    } else { found = zone_find("localtime", ["/etc"])? }
+    let .Some(zone) = found else { return }
+    z.list[ZONE_LOCAL.to_u64()] = move zone
+}
+
+priv fn zone_env(name: str) -> Option<str> needs { std.sys.Env } fails { Unsupported } {
+    std.sys.Env.var_strict(name) catch { std.Malformed { .. } => fail Unsupported { what: "this value of $$$name" } }
+}
+
+priv fn zone_find(id: str, dirs: [str]) -> Option<Zone>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Unsupported } {
+    for dir in dirs {
+        let zone: Option<Zone> = zone_read(dir, id)
+        if zone is .Some(_) { return zone }
+    }
+    let set: str = zone_env("GOROOT")? ?? ""
+    let root: str = if set == "" { GO_ROOT } else { set }
+    zone_read("$root/lib/time/zoneinfo.zip", id)
+}
+
+/// `dir` can also be a zip file. Go goes on with the next place whatever is wrong with a file.
+priv fn zone_read(dir: str, id: str) -> Option<Zone> needs { std.sys.Fs, std.sys.Clock } {
+    let zip: bool = dir.len() > 4 && dir.ends_with(".zip")
+    let path: str = if zip || dir == "" { if zip { dir.clone() } else { id.clone() } } else { "$dir/$id" }
+    let data: Vec<u8> = try { std.sys.Fs.read_regular_bounded(path, ZONE_MAX)?.into_vec() } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    if zip { data = zone_unzip(data.view_of(), id)? }
+    zone_parse(id, move data, std.i64.div_floor(std.sys.Clock.wall().ns, 1_000_000_000))
+}
+
+/// A file in a zip without compression.
+priv fn zone_unzip(zip: [u8], id: [u8]) -> Option<Vec<u8>> {
+    if zip.len < 22 { return .None }
+    let tail: u64 = zip.len - 22
+    if std.bytes.load_u32_le(zip, tail) != 0x06054b50 { return .None }
+    let at: u64 = std.bytes.load_u32_le(zip, tail + 16).to_u64()
+    for _ in 0..std.bytes.load_u16_le(zip, tail + 10).to_u64() {
+        if at + 46 > zip.len || std.bytes.load_u32_le(zip, at) != 0x02014b50 { return .None }
+        let size: u64 = std.bytes.load_u32_le(zip, at + 24).to_u64()
+        let name_len: u64 = std.bytes.load_u16_le(zip, at + 28).to_u64()
+        let more: u64 = std.bytes.load_u16_le(zip, at + 30).to_u64() + std.bytes.load_u16_le(zip, at + 32).to_u64()
+        let head: u64 = std.bytes.load_u32_le(zip, at + 42).to_u64()
+        let packed: bool = std.bytes.load_u16_le(zip, at + 10) != 0
+        at += 46
+        if at + name_len > zip.len { return .None }
+        if zip[at..at + name_len].eq(id) {
+            if packed || head + 30 > zip.len || std.bytes.load_u32_le(zip, head) != 0x04034b50 { return .None }
+            let from: u64 = head + 30 + name_len + std.bytes.load_u16_le(zip, head + 28).to_u64()
+            if from + size > zip.len { return .None }
+            let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(size)
+            out.push_bytes(zip[from..from + size])
+            return .Some(out.into_vec())
+        }
+        at += name_len + more
+    }
+    .None
+}
+
+/// The six counts in the head of a zoneinfo file.
+@derive(Copy)
+priv struct ZoneCounts {
+    utc: u64
+    std: u64
+    leap: u64
+    change: u64
+    kind: u64
+    char: u64
+}
+
+priv fn zone_counts(b: [u8], at: u64) -> ZoneCounts {
+    ZoneCounts {
+        utc: std.bytes.load_u32_be(b, at).to_u64(),
+        std: std.bytes.load_u32_be(b, at + 4).to_u64(),
+        leap: std.bytes.load_u32_be(b, at + 8).to_u64(),
+        change: std.bytes.load_u32_be(b, at + 12).to_u64(),
+        kind: std.bytes.load_u32_be(b, at + 16).to_u64(),
+        char: std.bytes.load_u32_be(b, at + 20).to_u64(),
+    }
+}
+
+/// Bytes after the head, `size` is that of a time.
+priv fn zone_body(c: ZoneCounts, size: u64) -> u64 {
+    c.change * (size + 1) + c.kind * 6 + c.char + c.leap * (size + 4) + c.std + c.utc
+}
+
+/// Go's `LoadLocationFromTZData`, `now` in seconds since 1970.
+priv fn zone_parse(id: str, move data: Vec<u8>, now: i64) -> Option<Zone> {
+    let b: [u8] = data.view_of()
+    if b.len < 44 || !std.bytes.starts_with(b, "TZif") { return .None }
+    if b[4] != 0 && b[4] != '2' && b[4] != '3' { return .None }
+    let c: ZoneCounts = zone_counts(b, 20)
+    let at: u64 = 44
+    let size: u64 = 4
+    if b[4] != 0 {
+        // the same again with longer times
+        at += zone_body(c, 4) + 20
+        if at + 24 > b.len { return .None }
+        c = zone_counts(b, at)
+        at += 24
+        size = 8
+    }
+    let end: u64 = at + zone_body(c, size)
+    if end > b.len || c.kind == 0 { return .None }
+    let which: u64 = at + c.change * size
+    let kind: u64 = which + c.change
+    let names: u64 = kind + c.kind * 6
+
+    let kinds: Vec<ZoneKind> = Vec.with_capacity(c.kind)
+    for i in 0..c.kind {
+        let k: u64 = kind + i * 6
+        let name: u64 = names + b[k + 5].to_u64()
+        if name >= names + c.char { return .None }
+        kinds.push(ZoneKind {
+            name: name,
+            name_end: std.bytes.find_byte(b, name, names + c.char, 0),
+            offset: std.bytes.load_i32_be(b, k).to_i64(),
+            summer: b[k + 4] != 0,
+        })
+    }
+    let changes: Vec<ZoneChange> = Vec.with_capacity(c.change + 1)
+    for i in 0..c.change {
+        let t: u64 = at + i * size
+        let when: i64 = if size == 8 { std.bytes.load_i64_be(b, t) } else { std.bytes.load_i32_be(b, t).to_i64() }
+        let k: u64 = b[which + i].to_u64()
+        if k >= c.kind { return .None }
+        changes.push(ZoneChange { at: when, kind: k })
+    }
+    if c.change == 0 { changes.push(ZoneChange { at: std.i64.MIN, kind: 0 }) }
+    let ruled: bool = b.len > end + 2 && b[end] == '\n' && b[b.len - 1] == '\n'
+    let rule: u64 = if ruled { end + 1 } else { 0 }
+    let rule_end: u64 = if ruled { b.len - 1 } else { 0 }
+    let z: Zone = Zone { id: id.clone(), data: move data, kinds: move kinds, changes: move changes, rule, rule_end }
+    let span: Option<ZoneSpan> = zone_now(z, now)
+    if span is .Some(s) { z.now = s }
+    .Some(move z)
+}
+
+priv fn zone_now(z: Zone, now: i64) -> Option<ZoneSpan> {
+    let n: u64 = z.changes.len()
+    for i in 0..n {
+        let last: bool = i + 1 == n
+        if z.changes[i].at <= now && (last || now < z.changes[i + 1].at) {
+            let to: i64 = if last { std.i64.MAX } else { z.changes[i + 1].at }
+            let span: ZoneSpan = zone_span(z, z.changes[i].kind, z.changes[i].at, to)
+            return .Some(if last { zone_by_rule(z, span.from, now) ?? span } else { span })
+        }
+    }
+    .None
+}
+
+priv fn zone_span(z: Zone, kind: u64, from: i64, to: i64) -> ZoneSpan {
+    let k: ZoneKind = z.kinds[kind]
+    ZoneSpan { name: k.name, name_end: k.name_end, offset: k.offset, from, to }
+}
+
+/// Go's `Location.lookup`
+priv fn zone_at(z: Zone, sec: i64) -> ZoneSpan {
+    if z.kinds.len() == 0 { return ZoneSpan { name: 0, name_end: z.data.len() } }
+    if z.now.from <= sec && sec < z.now.to { return z.now }
+    let first: i64 = z.changes[0].at
+    if sec < first { return zone_span(z, zone_first_kind(z), std.i64.MIN, first) }
+    let n: u64 = z.changes.len()
+    let lo: u64 = 0
+    let hi: u64 = n
+    while hi - lo > 1 {
+        let m: u64 = (lo + hi) / 2
+        if sec < z.changes[m].at { hi = m } else { lo = m }
+    }
+    let to: i64 = if hi < n { z.changes[hi].at } else { std.i64.MAX }
+    let span: ZoneSpan = zone_span(z, z.changes[lo].kind, z.changes[lo].at, to)
+    if hi == n { zone_by_rule(z, span.from, sec) ?? span } else { span }
+}
+
+/// What to use before the first change.
+priv fn zone_first_kind(z: Zone) -> u64 {
+    let used: bool = false
+    for c in z.changes { if c.kind == 0 { used = true } }
+    if !used { return 0 }
+    let i: u64 = z.changes[0].kind
+    if z.kinds[i].summer {
+        while i > 0 {
+            i -= 1
+            if !z.kinds[i].summer { return i }
+        }
+    }
+    for k in 0..z.kinds.len() { if !z.kinds[k].summer { return k } }
+    0
+}
+
+priv fn zone_name(z: Zone, s: ZoneSpan) -> [u8] { z.data.view_of()[s.name..s.name_end] }
+
+/// Go's `Location.lookupName`: the offset of a name like `CET` at a local time.
+priv fn zone_offset_of(z: Zone, name: [u8], sec: i64) -> Option<i64> {
+    let first: Option<i64> = .None
+    for i in 0..z.kinds.len() {
+        let k: ZoneSpan = zone_span(z, i, 0, 0)
+        if !zone_name(z, k).eq(name) { continue }
+        let s: ZoneSpan = zone_at(z, sec - k.offset)
+        if zone_name(z, s).eq(name) { return .Some(s.offset) }
+        if first is .None { first = .Some(k.offset) }
+    }
+    first
+}
+
+/// When summer time starts or ends.
+@derive(Copy)
+priv enum ZoneDay {
+    /// `J60`, never counts February 29
+    Julian { day: i64 }
+    /// `59`, from 0
+    Plain { day: i64 }
+    /// `M3.5.0`
+    Weekday { month: i64, week: i64, day: i64 }
+}
+
+@inline
+priv fn go_has(b: [u8], at: u64, c: u8) -> bool { at < b.len && b[at] == c }
+
+@inline
+priv fn go_digit(b: [u8], at: u64) -> bool { at < b.len && b[at] >= '0' && b[at] <= '9' }
+
+/// Go's `tzset`: what the rule of the zone says about `sec`, `last` is the time of the last change.
+priv fn zone_by_rule(z: Zone, last: i64, sec: i64) -> Option<ZoneSpan> {
+    if z.rule == z.rule_end { return .None }
+    let r: [u8] = z.data.view_of()[0..z.rule_end]
+    let at: u64 = z.rule
+    let a: ZoneSpan = rule_name(r, mut at)?
+    a.offset = - rule_offset(r, mut at)?
+    if at == r.len || r[at] == ',' { return .Some(ZoneSpan { from: last, ..a }) }
+
+    let b: ZoneSpan = rule_name(r, mut at)?
+    b.offset = if at == r.len || r[at] == ',' { a.offset + 3600 } else { - rule_offset(r, mut at)? }
+    let from: i64 = 0
+    let to: i64 = 0
+    let days: i64 = std.i64.div_floor(sec, DAY)
+    let year: i32 = std.time.civil_from_days(days).year
+    let start: i64 = go_days(year, 1, 1)
+    if at == r.len {
+        from = rule_time(year, .Weekday { month: 3, week: 2, day: 0 }, 7200)
+        to = rule_time(year, .Weekday { month: 11, week: 1, day: 0 }, 7200)
+    } else {
+        if r[at] != ',' && r[at] != ';' { return .None }
+        at += 1
+        from = rule_read(r, mut at, year)?
+        if !go_has(r, at, ',') { return .None }
+        at += 1
+        to = rule_read(r, mut at, year)?
+        if at != r.len { return .None }
+    }
+    from -= a.offset
+    to -= b.offset
+    if to < from {
+        let t: i64 = from
+        from = to
+        to = t
+        let s: ZoneSpan = a
+        a = b
+        b = s
+    }
+    // Go is a day off here before 1970
+    let in_year: i64 = (days - start) * DAY + sec % DAY
+    let zero: i64 = sec - in_year
+    if in_year < from { return .Some(ZoneSpan { from: zero, to: zero + from, ..a }) }
+    if in_year < to { return .Some(ZoneSpan { from: zero + from, to: zero + to, ..b }) }
+    let len: i64 = if std.time.is_leap(year) { 366 } else { 365 }
+    .Some(ZoneSpan { from: zero + to, to: zero + len * DAY, ..a })
+}
+
+priv fn go_days(year: i32, month: u8, day: u8) -> i64 {
+    std.time.days_from_civil(std.time.Date { year, month: std.time.Month(month), day: std.time.Day(day) })
+}
+
+/// `CET` or `<+03>`
+priv fn rule_name(r: [u8], mut at: u64) -> Option<ZoneSpan> {
+    let from: u64 = at
+    if go_has(r, at, '<') {
+        let end: u64 = std.bytes.find_byte(r, at, r.len, '>')
+        if end == r.len { return .None }
+        at = end + 1
+        return .Some(ZoneSpan { name: from + 1, name_end: end })
+    }
+    while at < r.len && !go_digit(r, at) && r[at] != ',' && r[at] != '-' && r[at] != '+' { at += 1 }
+    if at < from + 3 { return .None }
+    .Some(ZoneSpan { name: from, name_end: at })
+}
+
+/// `-1`, `+5:30` or `3:00:00`, in seconds
+priv fn rule_offset(r: [u8], mut at: u64) -> Option<i64> {
+    let neg: bool = go_has(r, at, '-')
+    if neg || go_has(r, at, '+') { at += 1 }
+    let v: i64 = rule_num(r, mut at, 0, 24 * 7)? * 3600
+    if go_has(r, at, ':') {
+        at += 1
+        v += rule_num(r, mut at, 0, 59)? * 60
+        if go_has(r, at, ':') {
+            at += 1
+            v += rule_num(r, mut at, 0, 59)?
+        }
+    }
+    .Some(if neg { - v } else { v })
+}
+
+priv fn rule_num(r: [u8], mut at: u64, min: i64, max: i64) -> Option<i64> {
+    if !go_digit(r, at) { return .None }
+    let v: i64 = 0
+    while go_digit(r, at) {
+        v = v * 10 + (r[at] - '0').to_i64()
+        if v > max { return .None }
+        at += 1
+    }
+    if v < min { .None } else { .Some(v) }
+}
+
+/// Reads a day with its time and gives the seconds from the start of the year.
+priv fn rule_read(r: [u8], mut at: u64, year: i32) -> Option<i64> {
+    let day: ZoneDay = .Plain { day: 0 }
+    if go_has(r, at, 'J') {
+        at += 1
+        day = .Julian { day: rule_num(r, mut at, 1, 365)? }
+    } else if go_has(r, at, 'M') {
+        at += 1
+        let month: i64 = rule_num(r, mut at, 1, 12)?
+        if !go_has(r, at, '.') { return .None }
+        at += 1
+        let week: i64 = rule_num(r, mut at, 1, 5)?
+        if !go_has(r, at, '.') { return .None }
+        at += 1
+        day = .Weekday { month, week, day: rule_num(r, mut at, 0, 6)? }
+    } else { day = .Plain { day: rule_num(r, mut at, 0, 365)? } }
+    let time: i64 = 7200
+    if go_has(r, at, '/') {
+        at += 1
+        time = rule_offset(r, mut at)?
+    }
+    .Some(rule_time(year, day, time))
+}
+
+priv fn rule_time(year: i32, on: ZoneDay, time: i64) -> i64 {
+    let days: i64 = match on {
+        .Julian(day) => if std.time.is_leap(year) && day >= 60 { day } else { day - 1 },
+        .Plain(day) => day,
+        .Weekday { month, week, day } => {
+            let m: u8 = month.to_u8()
+            let d: i64 = std.i64.rem_floor(day - rule_weekday(year.to_i64(), month), 7)
+            let size: i64 = std.time.days_in_month(year, std.time.Month(m)).to_i64()
+            for _ in 1..week { if d + 7 < size { d += 7 } }
+            go_days(year, m, 1) - go_days(year, 1, 1) + d
+        }
+    }
+    days * DAY + time
+}
+
+/// The weekday a month starts with, 0 is Sunday. Zeller's congruence, wrong for years before 0 just like in Go.
+priv fn rule_weekday(year: i64, month: i64) -> i64 {
+    let m: i64 = (month + 9) % 12 + 1
+    let y: i64 = if month <= 2 { year - 1 } else { year }
+    let century: i64 = y / 100
+    y %= 100
+    std.i64.rem_floor((26 * m - 2) / 10 + 1 + y + y / 4 + century / 4 - 2 * century, 7)
+}
+
+/// 0 is Sunday
+priv fn go_weekday(days: i64) -> i64 { std.i64.rem_floor(days + 4, 7) }

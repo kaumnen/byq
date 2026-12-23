@@ -1,0 +1,459 @@
+/// Operators on whole maps and sequences.
+namespace byq
+
+priv fn run_list(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    match x.op {
+        .Contains => return op_cross(mut e, c.reading(), x, false)?
+        .Pick | .Omit => return op_pick(mut e, c, x)?
+        .MapValues => { map_values(mut e, c, x)?; return c }
+        .Flatten => {
+            for i in 0..c.len {
+                let id: u32 = e.pool[c.at + i]
+                if !(e.kind(id) is .Seq) { fail Bad { msg: "only arrays are supported for flatten" } }
+                e.flatten(id, x.num)
+            }
+            return c
+        }
+        .SortKeys => {
+            for i in 0..c.len {
+                let one: Ctx = e.one(c.reading(), e.pool[c.at + i])
+                let r: Ctx = run(mut e, one, x.rhs)?
+                for k in 0..r.len { let id: u32 = e.pool[r.at + k]; if e.kind(id) is .Map { e.sort_keys(id) } }
+            }
+            return c
+        }
+        _ => {}
+    }
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let mark: u64 = e.pool.len()
+        let new: u32 = match x.op {
+            .Map | .Filter => map_one(mut e, c, id, x)?
+            .ToEntries => e.to_entries(id)?
+            .FromEntries => e.from_entries(id)?
+            .WithEntries => with_entries(mut e, c, id, x)?
+            .Pivot => e.pivot(id)?
+            .Unique | .UniqueBy | .GroupBy => group(mut e, c, id, x)?
+            .Sort | .SortBy => sort_by(mut e, c, id, x)?
+            .First => first(mut e, c, id, x)?
+            .Reverse => {
+                if !(e.kind(id) is .Seq) { fail Bad { msg: "the node is not an array (it's a ${e.tag_name(id)})" } }
+                let style: u8 = e.t.nodes[id].style
+                let items: Vec<u32> = e.children(id)
+                items.reverse()
+                e.seq_like(id, style, items)
+            }
+            .Shuffle => {
+                if !(e.kind(id) is .Seq) { fail Bad { msg: "the node is not an array (it's a ${e.tag_name(id)})" } }
+                let items: Vec<u32> = e.children(id)
+                let n: u64 = items.len()
+                while n > 1 { let k: u64 = random_below(n)?; n -= 1; items.swap(k, n) }
+                let new: u32 = e.copy_bare(id)
+                let w: Tail = Tail { parent: new }
+                for k in 0..items.len() { e.add_item(mut w, items[k]) }
+                new
+            }
+            _ => fail Unsupported { what: "this operator" }
+        }
+        if new != 0 { out.push(new) }
+        e.pool.truncate(mark)
+    }
+    e.list(c, out)
+}
+
+priv fn random_below(n: u64) -> u64 needs { std.sys.Random } fails { Bad } {
+    let b: Vec<u8> = std.sys.Random.bytes(8) catch { _ => fail Bad { msg: "no random numbers" } }
+    let x: u64 = 0
+    for i in 0..b.len() { x = x << 8 | b[i].to_u64() }
+    x % n
+}
+
+/// A new sequence with copies of `items` in the place of `id`, with its comments.
+priv fn Eval.seq_like(mut e: Eval, id: u32, style: u8, items: Vec<u32>) -> u32 {
+    let new: u32 = e.replacement(id, .Seq, yaml.TAG_SEQ, yaml.Text {})
+    e.t.nodes[new].style = style
+    e.take_comments(new, id)
+    let w: Tail = Tail { parent: new }
+    for i in 0..items.len() { e.add_item(mut w, items[i]) }
+    new
+}
+
+// `map`, `filter`, `map_values`
+
+priv fn map_one(mut e: Eval, c: Ctx, id: u32, x: Exp) -> u32 needs { World } fails { Bad, Unsupported } {
+    let from: u64 = e.pool.len()
+    e.splat(id, 0)?
+    let all: Ctx = e.since(c, from)
+    if all.len == 0 && x.op == Op.Map { return e.twin(id) }
+    let r: Ctx = if x.op == Op.Map { run(mut e, all, x.rhs)? } else { op_select(mut e, all, x)? }
+    let new: u32 = e.collect(r)
+    e.t.nodes[new].style = e.t.nodes[id].style
+    new
+}
+
+priv fn map_values(mut e: Eval, c: Ctx, x: Exp) needs { World } fails { Bad, Unsupported } {
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let from: u64 = e.pool.len()
+        e.splat(id, 0)?
+        let n: u64 = e.pool.len() - from
+        // all of them first, so that every one sees the old values
+        let new: Vec<u32> = []
+        for k in 0..n {
+            let mark: u64 = e.pool.len()
+            let one: Ctx = e.one(c, e.pool[from + k])
+            let r: Ctx = run(mut e, one, x.rhs)?
+            new.push(e.at(r, 0))
+            e.pool.truncate(mark)
+        }
+        let k: u64 = n
+        while k > 0 {
+            k -= 1
+            let child: u32 = e.pool[from + k]
+            if new[k] != 0 { e.update(child, new[k], 0)?; continue }
+            match e.kind(id) {
+                .Map => e.delete_value(id, child)
+                .Seq => if e.step(child) is .Some(s) { e.delete_item(id, s) }
+                _ => {}
+            }
+        }
+        e.pool.truncate(from)
+    }
+}
+
+/// Takes out the pair of `value`.
+priv fn Eval.delete_value(mut e: Eval, map: u32, value: u32) {
+    let old: Vec<u32> = e.children(map)
+    let gone: u64 = old.len()
+    for i in 0..old.len() / 2 { if old[i * 2 + 1] == value { gone = i * 2; break } }
+    if gone == old.len() { return }
+    e.t.nodes[map].child = 0
+    let w: Tail = Tail { parent: map }
+    for i in 0..old.len() { if i != gone && i != gone + 1 { e.link(mut w, old[i]) } }
+    e.move_key_comment(map)
+}
+
+/// The first child, or the first one `x.rhs` is true for.
+priv fn first(mut e: Eval, c: Ctx, id: u32, x: Exp) -> u32 needs { World } fails { Bad, Unsupported } {
+    if x.rhs == 0 { return e.first(id) }
+    let from: u64 = e.pool.len()
+    e.splat(id, 0)?
+    let end: u64 = e.pool.len()
+    for i in from..end {
+        let child: u32 = e.pool[i]
+        let one: Ctx = e.one(c, child)
+        let r: Ctx = run(mut e, one, x.rhs)?
+        if e.any_truthy(r) { return child }
+        e.pool.truncate(end)
+    }
+    0
+}
+
+// Entries.
+
+priv fn Eval.to_entries(mut e: Eval, id: u32) -> u32 fails { Bad } {
+    let map: bool = e.kind(id) is .Map
+    if !map && !(e.kind(id) is .Seq) {
+        if e.is_null(id) { return 0 }
+        fail Bad { msg: "${e.tag_name(id)} has no keys" }
+    }
+    let list: u32 = e.replacement(id, .Seq, yaml.TAG_SEQ, yaml.Text {})
+    e.take_comments(list, id)
+    let key_name: yaml.Text = e.t.keep("key")
+    let value_name: yaml.Text = e.t.keep("value")
+    let w: Tail = Tail { parent: list }
+    let k: u32 = e.first(id)
+    while k != 0 {
+        let key: u32 = 0
+        if map {
+            key = e.copy_deep(k)
+            k = e.next(k)
+        } else {
+            let text: yaml.Text = e.int_text(w.count.to_i64())
+            key = e.t.add(yaml.Node { tag: yaml.TAG_INT, text: text })
+        }
+        let value: u32 = e.copy_deep(k)
+        let pair: u32 = e.t.add(yaml.Node { kind: .Map, tag: yaml.TAG_MAP })
+        let v: Tail = Tail { parent: pair }
+        let first: u32 = e.t.add(yaml.Node { tag: yaml.TAG_STR, text: key_name })
+        e.link_pair(mut v, first, key)
+        let second: u32 = e.t.add(yaml.Node { tag: yaml.TAG_STR, text: value_name })
+        e.link_pair(mut v, second, value)
+        e.link_item(mut w, pair)
+        k = e.next(k)
+    }
+    list
+}
+
+priv fn Eval.from_entries(mut e: Eval, id: u32) -> u32 fails { Bad, Unsupported } {
+    if !(e.kind(id) is .Seq) { fail Bad { msg: "from entries only runs against arrays" } }
+    let new: u32 = e.copy_bare(id)
+    e.t.nodes[new].kind = .Map
+    e.t.nodes[new].tag = yaml.TAG_MAP
+    let w: Tail = Tail { parent: new }
+    let key_name: yaml.Text = e.t.keep("key")
+    let value_name: yaml.Text = e.t.keep("value")
+    let k: u32 = e.first(id)
+    let i: u32 = 0
+    while k != 0 {
+        let key: u32 = e.entry_part(k, key_name, i)?
+        let value: u32 = e.entry_part(k, value_name, i)?
+        e.add_pair(mut w, key, value)
+        k = e.next(k)
+        i += 1
+    }
+    new
+}
+
+priv fn Eval.entry_part(mut e: Eval, entry: u32, name: yaml.Text, i: u32) -> u32 fails { Bad, Unsupported } {
+    if e.kind(entry) is .Seq && e.first(entry) != 0 { fail Unsupported { what: "entries that are lists" } }
+    let from: u64 = e.pool.len()
+    e.lookup(entry, name, 0)?
+    let n: u64 = e.pool.len() - from
+    if n != 1 {
+        let what: str = std.text.from_utf8_lossy(e.text(name))
+        fail Bad { msg: "expected to find one '$what' entry but found $n in position $i" }
+    }
+    let found: u32 = e.pool[from]
+    e.pool.truncate(from)
+    found
+}
+
+priv fn with_entries(mut e: Eval, c: Ctx, id: u32, x: Exp) -> u32 needs { World } fails { Bad, Unsupported } {
+    let list: u32 = e.to_entries(id)?
+    if list == 0 { return 0 }
+    let new: u32 = e.t.add(yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ })
+    let w: Tail = Tail { parent: new }
+    let k: u32 = e.first(list)
+    while k != 0 {
+        let next: u32 = e.next(k)
+        let mark: u64 = e.pool.len()
+        let one: Ctx = e.one(c, k)
+        let r: Ctx = run(mut e, one, x.rhs)?
+        for i in 0..r.len { let item: u32 = e.pool[r.at + i]; e.add_item(mut w, item) }
+        e.pool.truncate(mark)
+        k = next
+    }
+    e.take_comments(new, list)
+    if e.t.nodes[new].extra != 0 {
+        let more: yaml.Extra = e.t.extra(new)
+        more.line = yaml.Text {}
+        e.t.set_extra(new, more)
+    }
+    e.from_entries(new)?
+}
+
+// `pick` and `omit`
+
+priv fn op_pick(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let r: Ctx = run(mut e, c, x.rhs)?
+    let which: Vec<u32> = e.children(e.at(r, 0))
+    let pick: bool = x.op == Op.Pick
+    if !pick && which.len() == 0 { return c }
+    let from: u64 = e.pool.len()
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let kind: yaml.Kind = e.kind(id)
+        if !(kind is .Map | .Seq) {
+            if !pick { return c }
+            fail Bad { msg: "cannot pick indices from type ${e.tag_name(id)}" }
+        }
+        let old: Vec<u32> = e.children(id)
+        let new: u32 = e.copy_bare(id)
+        let w: Tail = Tail { parent: new }
+        if pick {
+            for k in 0..which.len() {
+                if kind is .Map {
+                    let key: u32 = e.find_key(id, which[k])?
+                    if key != 0 { let value: u32 = e.next(key); e.add_pair(mut w, key, value) }
+                } else {
+                    let .Some(n) = yq_int(e.value(which[k])) else {
+                        fail Bad { msg: "cannot index array with ${std.text.from_utf8_lossy(e.value(which[k]))}" }
+                    }
+                    if n >= 0 && n < old.len().to_i64() { e.add_item(mut w, old[n.to_u64()]) }
+                }
+            }
+        } else if kind is .Map {
+            for k in 0..old.len() / 2 { if !e.is_in(old[k * 2], which)? { e.add_pair(mut w, old[k * 2], old[k * 2 + 1]) } }
+        } else {
+            for k in 0..old.len() { if !e.has_index(which, k.to_i64())? { e.add_item(mut w, old[k]) } }
+        }
+        e.pool.push(new)
+    }
+    e.since(c, from)
+}
+
+priv fn Eval.is_in(e: Eval, id: u32, list: Vec<u32>) -> bool fails { Unsupported } {
+    for i in 0..list.len() { if e.same(list[i], id)? { return true } }
+    false
+}
+
+priv fn Eval.has_index(e: Eval, list: Vec<u32>, index: i64) -> bool fails { Unsupported } {
+    let text: str = "$index"
+    for i in 0..list.len() {
+        if e.kind(list[i]) is .Scalar && e.value(list[i]).eq(text) && e.guess(list[i])? == yaml.TAG_INT { return true }
+    }
+    false
+}
+
+// `unique`, `unique_by` and `group_by`
+
+/// What a result is grouped by.
+priv fn Eval.group_name(e: Eval, id: u32, whole: bool) -> str fails { Bad, Unsupported } {
+    if id == 0 { return "null" }
+    if !whole || e.kind(id) is .Scalar { return std.text.from_utf8_lossy(e.value(id)) }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    yaml.emit(e.t, e.src.view_of(), id, yaml.Look {}, mut b)?
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+priv fn group(mut e: Eval, c: Ctx, id: u32, x: Exp) -> u32 needs { World } fails { Bad, Unsupported } {
+    let unique: bool = x.op != Op.GroupBy
+    if !(e.kind(id) is .Seq) {
+        fail Bad { msg: if unique { "only arrays are supported for unique" } else { "only arrays are supported for group by" } }
+    }
+    let seen: Map<str, u64> = Map.new()
+    let groups: Vec<Vec<u32>> = []
+    let k: u32 = e.first(id)
+    while k != 0 {
+        let mark: u64 = e.pool.len()
+        let one: Ctx = e.one(c.reading(), k)
+        let r: Ctx = run(mut e, one, x.rhs)?
+        let name: str = e.group_name(e.at(r, 0), unique)?
+        e.pool.truncate(mark)
+        let at: u64 = seen.get(name) ?? groups.len()
+        if at == groups.len() { seen.insert(name, at); groups.push([k]) }
+        else if !unique { groups[at].push(k) }
+        k = e.next(k)
+    }
+    if unique {
+        let items: Vec<u32> = []
+        for i in 0..groups.len() { items.push(groups[i][0]) }
+        let style: u8 = e.t.nodes[id].style
+        return e.seq_like(id, style, items)
+    }
+    let new: u32 = e.replacement(id, .Seq, yaml.TAG_SEQ, yaml.Text {})
+    let w: Tail = Tail { parent: new }
+    for i in 0..groups.len() {
+        let list: u32 = e.t.add(yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ })
+        let v: Tail = Tail { parent: list }
+        for j in 0..groups[i].len() { e.add_item(mut v, groups[i][j]) }
+        e.link_item(mut w, list)
+    }
+    new
+}
+
+// `flatten` and `pivot`
+
+priv fn Eval.flatten(mut e: Eval, id: u32, depth: i64) {
+    if depth == 0 || !(e.kind(id) is .Seq) { return }
+    let items: Vec<u32> = []
+    let k: u32 = e.first(id)
+    while k != 0 {
+        if e.kind(k) is .Seq {
+            e.flatten(k, depth - 1)
+            let inner: Vec<u32> = e.children(k)
+            for i in 0..inner.len() { items.push(inner[i]) }
+        } else { items.push(k) }
+        k = e.next(k)
+    }
+    e.t.nodes[id].child = 0
+    let w: Tail = Tail { parent: id }
+    for i in 0..items.len() { e.add_item(mut w, items[i]) }
+}
+
+/// Rows to columns. 0 in `cols` is a hole.
+priv fn Eval.pivot(mut e: Eval, id: u32) -> u32 fails { Bad, Unsupported } {
+    if e.tag(id) != yaml.TAG_SEQ { fail Bad { msg: "cannot pivot node of type ${e.tag_name(id)}" } }
+    let rows: Vec<u32> = e.children(id)
+    let tag: u16 = if rows.len() == 0 { 0 } else { e.tag(rows[0]) }
+    for i in 1..rows.len() {
+        if e.tag(rows[i]) != tag {
+            fail Bad { msg: "sequence contains elements of ${e.tag_name(rows[0])} and ${e.tag_name(rows[i])} types" }
+        }
+    }
+    let map: bool = tag == yaml.TAG_MAP
+    if !map && tag != yaml.TAG_SEQ { fail Bad { msg: "can only pivot elements of !!seq or !!map types" } }
+    let cols: Vec<Vec<u32>> = []
+    let names: Vec<yaml.Text> = []
+    let seen: Map<str, u64> = Map.new()
+    for i in 0..rows.len() {
+        let k: u32 = e.first(rows[i])
+        let j: u64 = 0
+        while k != 0 {
+            let at: u64 = j
+            if map {
+                let name: str = std.text.from_utf8_lossy(e.value(k))
+                at = seen.get(name) ?? cols.len()
+                if at == cols.len() { names.push(e.t.nodes[k].text); seen.insert(name, at) }
+                k = e.next(k)
+            }
+            if at == cols.len() { cols.push([]) }
+            while cols[at].len() < i { cols[at].push(0) }
+            cols[at].push(k)
+            k = e.next(k)
+            j += 1
+        }
+    }
+    let new: u32 = e.t.add(yaml.Node { kind: if map { .Map } else { .Seq } })
+    let w: Tail = Tail { parent: new }
+    for i in 0..cols.len() {
+        let col: u32 = e.t.add(yaml.Node { kind: .Seq })
+        let v: Tail = Tail { parent: col }
+        for j in 0..std.num.max(cols[i].len(), rows.len()) {
+            let item: u32 = if j < cols[i].len() { cols[i][j] } else { 0 }
+            if item != 0 { e.add_item(mut v, item); continue }
+            let hole: u32 = e.t.add(yaml.Node { tag: yaml.TAG_NULL })
+            e.link_item(mut v, hole)
+        }
+        if map {
+            let key: u32 = e.t.add(yaml.Node { tag: yaml.TAG_STR, text: names[i] })
+            e.link_pair(mut w, key, col)
+        } else { e.link_item(mut w, col) }
+    }
+    new
+}
+
+// `contains`
+
+priv fn calc_contains(mut e: Eval, l: u32, r: u32) -> u32 fails { Bad, Unsupported } {
+    if e.kind(l) != e.kind(r) { fail Bad { msg: "${e.tag_name(r)} cannot check contained in ${e.tag_name(l)}" } }
+    e.bool_at(l, e.contains(l, r)?)
+}
+
+priv fn Eval.contains(e: Eval, l: u32, r: u32) -> bool fails { Bad, Unsupported } {
+    match e.kind(l) {
+        .Map => {
+            if !(e.kind(r) is .Map) { return false }
+            let k: u32 = e.first(r)
+            while k != 0 {
+                let v: u32 = e.next(k)
+                let found: u32 = e.find_key(l, k)?
+                if found == 0 || !e.contains(e.next(found), v)? { return false }
+                k = e.next(v)
+            }
+            true
+        }
+        .Seq => {
+            if !(e.kind(r) is .Seq) { return e.has_item(l, r)? }
+            let k: u32 = e.first(r)
+            while k != 0 { if !e.has_item(l, k)? { return false }; k = e.next(k) }
+            true
+        }
+        .Scalar => {
+            if !(e.kind(r) is .Scalar) || e.tag(l) != e.tag(r) { return false }
+            if e.is_null(l) { return true }
+            let a: [u8] = e.value(l)
+            let b: [u8] = e.value(r)
+            if e.tag(l) == yaml.TAG_STR { contains(a, b) } else { a.eq(b) }
+        }
+        .Alias => fail Bad { msg: "aliases not yet supported for contains" }
+    }
+}
+
+priv fn Eval.has_item(e: Eval, seq: u32, id: u32) -> bool fails { Bad, Unsupported } {
+    let k: u32 = e.first(seq)
+    while k != 0 { if e.contains(k, id)? { return true }; k = e.next(k) }
+    false
+}

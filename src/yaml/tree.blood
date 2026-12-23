@@ -84,8 +84,9 @@ pub struct Extra {
 pub struct Origin {
     pub doc: u32 = 0
     pub file: u32 = 0
-    /// where its file starts in the input
+    /// where the parser started, and the number of that line, 0 for a node that was made here
     pub from: u32 = 0
+    pub line: u32 = 0
     /// what yq cut off before the first document
     pub lead: Text = Text {}
     /// `eval-all`: operators see all roots at once

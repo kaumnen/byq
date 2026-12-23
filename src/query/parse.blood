@@ -1,0 +1,228 @@
+/// Turns tokens into a tree, by yq's `lexer.go`, `expression_postfix.go` and `expression_parser.go`.
+namespace byq
+
+priv const SUGAR_ROOT: i64 = 0
+priv const SUGAR_ARRAY_TO_MAP: i64 = 1
+
+/// An operator with a higher number takes its arguments first.
+priv fn exp_precedence(op: Op) -> u8 {
+    match op {
+        .IfElse => 4
+        .IfThen => 5
+        .Block | .Union => 10
+        .CreateMap => 15
+        .Or | .And => 20
+        .Pipe => 30
+        .Reduce => 35
+        .Assign | .AddAssign | .SubtractAssign | .AssignAttributes | .AssignStyle | .AssignTag | .AssignComment
+        | .AssignAnchor | .AssignAlias | .Bind | .Equals | .NotEquals | .Compare | .Min | .Max | .Delete => 40
+        .Multiply | .MultiplyAssign | .Divide | .Modulo | .Add | .Subtract | .Alternative => 42
+        .ShortPipe => 45
+        .Map | .Filter | .Pick | .Omit | .Eval | .MapValues | .ToEntries | .With | .SplitDoc | .GetPath | .DelPaths
+        | .Explode | .SortBy | .First | .Reverse | .Sort | .Shuffle | .SortKeys | .Split | .Load | .LoadString
+        | .Keys | .Env | .Select | .Unique | .UniqueBy | .GroupBy | .Flatten | .Pivot => 52
+        .Variable | .Path | .Dot => 55
+        _ => 50
+    }
+}
+
+priv fn exp_arity(op: Op) -> u8 {
+    match op {
+        .Or | .And | .Reduce | .IfThen | .IfElse | .Block | .Union | .Pipe | .ShortPipe | .Bind | .CreateMap | .Index
+        | .Assign | .AddAssign | .SubtractAssign | .MultiplyAssign | .AssignAttributes | .AssignStyle | .AssignTag
+        | .AssignComment | .AssignAnchor | .AssignAlias | .Multiply | .Divide | .Modulo | .Add | .Subtract
+        | .Alternative | .Equals | .NotEquals | .Compare => 2
+        .Collect | .Map | .Filter | .Error | .Pick | .Omit | .Eval | .MapValues | .FormatTime | .WithTimeFormat
+        | .TimeZone | .Contains | .AnyIf | .AllIf | .WithEntries | .With | .SetPath | .DelPaths | .Explode | .SortBy
+        | .First | .SortKeys | .Join | .Substitute | .Match | .Capture | .Test | .StartsWith | .EndsWith | .Split
+        | .Load | .LoadString | .System | .Select | .Has | .UniqueBy | .GroupBy | .Delete => 1
+        _ => 0
+    }
+}
+
+/// `.a` and `[0]` right behind it belong to it: yq's `CheckForPostTraverse`
+priv fn exp_goes_on(k: LexToken) -> bool {
+    match k.kind {
+        .Close | .CloseList | .CloseObject => true
+        .Operator => match k.exp.op {
+            .Map | .Filter | .Pick | .Omit | .Eval | .MapValues | .ToEntries | .With | .SplitDoc | .GetPath
+            | .DelPaths | .Explode | .SortBy | .First | .Reverse | .Sort | .Shuffle | .SortKeys | .Split | .Load
+            | .Keys | .Env | .Select | .Unique | .UniqueBy | .GroupBy | .Flatten | .Pivot
+            | .Path | .Variable | .Parent => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+/// What `tag` turns into when a `=` follows.
+priv fn exp_assigned(op: Op) -> Option<Op> {
+    match op {
+        .Comment => .Some(.AssignComment)
+        .Style => .Some(.AssignStyle)
+        .Tag => .Some(.AssignTag)
+        .Anchor => .Some(.AssignAnchor)
+        .Alias => .Some(.AssignAlias)
+        _ => .None
+    }
+}
+
+priv struct ExpBuilder {
+    /// operators and brackets that wait for what comes next
+    priv open: Vec<LexToken> = []
+    /// expressions nobody has taken yet
+    priv done: Vec<u32> = []
+}
+
+/// Adds the expression to `exps` and returns its index, 0 when the text is empty.
+pub fn parse_expression(src: [u8], mut t: yaml.Tree, mut exps: Vec<Exp>) -> u32 fails { Bad, Unsupported } {
+    let tokens: Vec<LexToken> = lex_all(src, mut t)?
+    let n: u64 = tokens.len()
+    // yq puts brackets around everything
+    tokens.push(LexToken { kind: .Close })
+    let b: ExpBuilder = ExpBuilder {}
+    b.open.push(LexToken { kind: .Open })
+    let i: u64 = 0
+    while i < n {
+        let next: LexToken = tokens[i + 1]
+        let k: LexToken = tokens[i]
+        if exp_is_open_slice(tokens, i) { exp_put(mut b, lex_value("0", yaml.TAG_INT, mut t), mut t, mut exps)? }
+        if k.kind == .OpenDotList {
+            exp_put(mut b, lex_op(.Dot), mut t, mut exps)?
+            exp_put(mut b, lex_op(.Index), mut t, mut exps)?
+            k.kind = .OpenList
+        } else if next.kind == .Operator && next.exp.op == .Assign && k.kind == .Operator {
+            if exp_assigned(k.exp.op) is .Some(op) {
+                k.exp.op = op
+                k.exp.update = next.exp.update
+                i += 1
+            }
+        }
+        exp_put(mut b, k, mut t, mut exps)?
+        if exp_follows(k, next) is .Some(op) { exp_put(mut b, lex_op(op), mut t, mut exps)? }
+        i += 1
+    }
+    exp_put(mut b, tokens[n], mut t, mut exps)?
+    if b.open.len() > 0 { fail Bad { msg: "bad expression, probably missing a close bracket" } }
+    if b.done.len() > 1 { fail Bad { msg: "bad expression, please check expression syntax" } }
+    if b.done.len() == 0 { 0 } else { b.done[0] }
+}
+
+/// `[:2]` behind something, the start is left out
+priv fn exp_is_open_slice(tokens: Vec<LexToken>, i: u64) -> bool {
+    if i == 0 || tokens[i].kind != .Operator || tokens[i].exp.op != .CreateMap { return false }
+    if tokens[i - 1].kind == .OpenDotList { return true }
+    if i < 2 || tokens[i - 1].kind != .OpenList { return false }
+    tokens[i - 2].kind is .Operator | .CloseList | .CloseObject
+}
+
+/// What yq adds between two tokens.
+priv fn exp_follows(k: LexToken, next: LexToken) -> Option<Op> {
+    let close: bool = next.kind == .CloseList
+    if k.kind == .OpenList && close || k.kind == .OpenObject && next.kind == .CloseObject { return .Some(.Empty) }
+    if k.kind == .Operator && k.exp.op == .CreateMap && close { return .Some(.Length) }
+    if !exp_goes_on(k) { return .None }
+    if next.kind == .OpenList { return .Some(.Index) }
+    if next.kind == .OpenDotList || next.kind == .Operator && next.exp.op == .Path { return .Some(.ShortPipe) }
+    .None
+}
+
+/// The next token in yq's `ConvertToPostfix`.
+priv fn exp_put(mut b: ExpBuilder, k: LexToken, mut t: yaml.Tree, mut exps: Vec<Exp>) fails { Bad, Unsupported } {
+    match k.kind {
+        .Open | .OpenList | .OpenDotList | .OpenObject => { b.open.push(k) }
+        .Close => {
+            exp_close(mut b, .Open, mut t, mut exps)?
+            exp_check_end(b.open[b.open.len() - 1].step, k.step)?
+            b.open.truncate(b.open.len() - 1)
+        }
+        .CloseList => {
+            exp_close(mut b, .OpenList, mut t, mut exps)?
+            b.open.truncate(b.open.len() - 1)
+            exp_add(mut b, Exp { op: .Collect }, mut t, mut exps)?
+            let n: u64 = b.open.len()
+            if n > 0 && b.open[n - 1].kind == .Operator && b.open[n - 1].exp.op == .Index {
+                b.open[n - 1].exp.flags = k.exp.flags
+                exp_finish(mut b, mut t, mut exps)?
+            }
+        }
+        .CloseObject => {
+            exp_close(mut b, .OpenObject, mut t, mut exps)?
+            b.open.truncate(b.open.len() - 1)
+            exp_add(mut b, Exp { op: .CollectObject }, mut t, mut exps)?
+            exp_add(mut b, Exp { op: .ShortPipe }, mut t, mut exps)?
+        }
+        .Operator => {
+            if k.step != .None { exp_check_step(mut b, k.step)? }
+            let p: u8 = exp_precedence(k.exp.op)
+            loop {
+                let n: u64 = b.open.len()
+                if n == 0 || b.open[n - 1].kind != .Operator || exp_precedence(b.open[n - 1].exp.op) <= p { break }
+                exp_finish(mut b, mut t, mut exps)?
+                continue
+            }
+            b.open.push(k)
+        }
+    }
+}
+
+/// Finishes everything back to the bracket that opens it.
+priv fn exp_close(mut b: ExpBuilder, opener: LexKind, mut t: yaml.Tree, mut exps: Vec<Exp>) fails { Bad, Unsupported } {
+    while b.open.len() > 0 {
+        let kind: LexKind = b.open[b.open.len() - 1].kind
+        if kind == opener { return }
+        if kind != .Operator { fail Bad { msg: "bad expression, could not find a matching close bracket" } }
+        exp_finish(mut b, mut t, mut exps)?
+    }
+    fail Bad { msg: "bad expression, got a close bracket without a matching open bracket" }
+}
+
+/// Takes the last waiting operator.
+priv fn exp_finish(mut b: ExpBuilder, mut t: yaml.Tree, mut exps: Vec<Exp>) fails { Bad, Unsupported } {
+    let last: u64 = b.open.len() - 1
+    let x: Exp = b.open[last].exp
+    b.open.truncate(last)
+    exp_add(mut b, x, mut t, mut exps)?
+}
+
+/// Gives an operator its arguments.
+priv fn exp_add(mut b: ExpBuilder, op: Exp, mut t: yaml.Tree, mut exps: Vec<Exp>) fails { Bad, Unsupported } {
+    let x: Exp = op
+    if x.op == .Sugar {
+        x.rhs = parse_expression(exp_sugar(x.num), mut t, mut exps)?
+        x.num = 0
+    }
+    let wants: u64 = exp_arity(x.op).to_u64()
+    let has: u64 = b.done.len()
+    // `first` alone is fine
+    if has < wants && x.op != .First { fail Bad { msg: "bad expression, expected $wants args but there is $has" } }
+    if wants > 0 && has > 0 {
+        x.rhs = b.done[has - 1]
+        if wants == 2 { x.lhs = b.done[has - 2] }
+        b.done.truncate(has - wants)
+    }
+    b.done.push(exps.len().to_u32())
+    exps.push(x)
+}
+
+priv fn exp_sugar(which: i64) -> str {
+    if which == SUGAR_ROOT { "parent(-1)" } else { "(.[] | select(. != null) ) as $$i ireduce({}; .[$$i | key] = $$i)" }
+}
+
+/// `then` comes after `if` or `elif`, the others after `then`.
+priv fn exp_check_step(mut b: ExpBuilder, step: LexStep) fails { Bad } {
+    let at: u64 = b.open.len()
+    while at > 0 && b.open[at - 1].kind == .Operator { at -= 1 }
+    let last: LexStep = if at == 0 { .None } else { b.open[at - 1].step }
+    if last == .None { fail Bad { msg: "bad expression, `then`, `elif` or `else` without `if`" } }
+    let ok: bool = if step == .Then { last is .If | .Elif } else { last is .Then }
+    if !ok { fail Bad { msg: "bad expression, wrong order of `then`, `elif` and `else`" } }
+    b.open[at - 1].step = step
+}
+
+priv fn exp_check_end(opened: LexStep, closed: LexStep) fails { Bad } {
+    if opened == .None && closed == .None { return }
+    if opened == .None { fail Bad { msg: "bad expression, got `end` without `if`" } }
+    if closed == .None { fail Bad { msg: "bad expression, could not find matching `end`" } }
+    if opened != .Then && opened != .Else { fail Bad { msg: "bad expression, `if` or `elif` needs a `then`" } }
+}

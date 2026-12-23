@@ -1,0 +1,90 @@
+namespace byq
+
+priv struct Parsed {
+    priv t: yaml.Tree
+    priv exps: Vec<Exp>
+    priv root: Exp
+}
+
+priv fn exp_parse(src: str) -> Parsed fails { Bad, Unsupported } {
+    let t: yaml.Tree = yaml.Tree.new()
+    let exps: Vec<Exp> = [Exp {}]
+    let root: u32 = parse_expression(src, mut t, mut exps)?
+    let x: Exp = exps[root]
+    Parsed { t: t, exps: exps, root: x }
+}
+
+priv fn exp_refuses(src: str) -> bool {
+    try { let _: Parsed = exp_parse(src)?; false } catch {
+        Bad { .. } => true
+        Unsupported { .. } => false
+    }
+}
+
+priv fn exp_left(p: Parsed, x: Exp) -> Exp { p.exps[x.lhs] }
+priv fn exp_right(p: Parsed, x: Exp) -> Exp { p.exps[x.rhs] }
+
+test "nothing is no expression" {
+    let t: yaml.Tree = yaml.Tree.new()
+    let exps: Vec<Exp> = [Exp {}]
+    assert parse_expression(" # only this", mut t, mut exps)? == 0
+    // brackets are only counted
+    assert parse_expression(")(", mut t, mut exps)? == 0
+    assert parse_expression(".", mut t, mut exps)? == 1
+}
+
+test "what binds tighter" {
+    let p: Parsed = exp_parse(".a = 1 + 2 | .b, .c")?
+    assert p.root.op == .Union
+    let pipe: Exp = exp_left(p, p.root)
+    assert pipe.op == .Pipe && exp_left(p, pipe).op == .Assign && exp_right(p, exp_left(p, pipe)).op == .Add
+    // the same number goes to the right
+    let q: Parsed = exp_parse("5 - 2 - 1")?
+    assert exp_right(q, q.root).op == .Subtract
+}
+
+test "slices get their missing ends" {
+    let p: Parsed = exp_parse(".a[:]?")?
+    assert p.root.op == .Index && p.root.flags == OPTIONAL && exp_left(p, p.root).op == .Path
+    let pair: Exp = exp_right(p, exp_right(p, p.root))
+    assert pair.op == .CreateMap && exp_right(p, pair).op == .Length
+    let zero: yaml.Node = p.t.nodes[exp_left(p, pair).node]
+    assert zero.tag == yaml.TAG_INT && p.t.bytes("", zero.text).eq("0")
+}
+
+test "an attribute with a = behind it is an assignment" {
+    let p: Parsed = exp_parse(".a tag |= \"!x\"")?
+    assert p.root.op == .AssignTag && p.root.update && p.root.flags == 0
+    // it needs something on its left
+    assert exp_refuses(".a | tag = \"!x\"")
+}
+
+test "flags" {
+    let p: Parsed = exp_parse(".a *=+nd? .b")?
+    assert p.root.op == .MultiplyAssign
+    assert p.root.flags == NO_ALIAS | EXACT | APPEND | ONLY_NULL | DEEP_ARRAYS | NO_CREATE
+    let q: Parsed = exp_parse(".a |=cc .b")?
+    assert q.root.op == .Assign && q.root.update && q.root.flags == KEEP_ANCHOR | CLOBBER_TAGS
+    assert exp_parse("envsubst(ne, ff)")?.root.flags == NO_EMPTY | FAIL_FAST
+    assert exp_parse("envsubst(nenu)")?.root.flags == 0
+}
+
+test "short words for longer expressions" {
+    let p: Parsed = exp_parse("root")?
+    assert p.root.op == .Sugar && exp_right(p, p.root).op == .Parent && exp_right(p, p.root).num == -1
+    let q: Parsed = exp_parse("array_to_map")?
+    assert exp_right(q, q.root).op == .Reduce
+}
+
+test "arguments and brackets have to fit" {
+    assert exp_refuses("1 +") && exp_refuses("select") && exp_refuses(". .")
+    assert !exp_refuses("first") && exp_refuses(".a | first")
+    assert exp_refuses("(.a") && exp_refuses(".a)") && exp_refuses("[.a)") && exp_refuses("{a: 1]")
+}
+
+test "if, then, elif, else and end come in order" {
+    assert !exp_refuses("if . then 1 elif . then 2 else 3 end")
+    assert !exp_refuses("if . then 1 end.a")
+    assert exp_refuses("if . end") && exp_refuses("if . else 1 end") && exp_refuses("(. then 1)")
+    assert exp_refuses("if . then 1 else 2 else 3 end") && exp_refuses("(if . then 1) end")
+}

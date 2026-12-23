@@ -1,0 +1,268 @@
+/// The words of the expression language.
+namespace byq
+
+priv struct LexWord {
+    /// `?` is an optional underscore. After a `(` comes an argument.
+    priv name: str
+    priv op: Op
+    priv flags: u32 = 0
+    priv num: i64 = 0
+    priv format: Format = .Yaml
+}
+
+/// In the order yq tries them. `ascii_upcase` and `ascii_downcase` are not here because `as` always comes first.
+priv const LEX_WORDS: [LexWord; 147] = [
+    LexWord { name: "line?comment", op: .Comment, flags: LINE_COMMENT },
+    LexWord { name: "lineComment", op: .Comment, flags: LINE_COMMENT },
+    LexWord { name: "head?comment", op: .Comment, flags: HEAD_COMMENT },
+    LexWord { name: "headComment", op: .Comment, flags: HEAD_COMMENT },
+    LexWord { name: "foot?comment", op: .Comment, flags: FOOT_COMMENT },
+    LexWord { name: "footComment", op: .Comment, flags: FOOT_COMMENT },
+    LexWord { name: "as", op: .Bind },
+    LexWord { name: "ref", op: .Bind, flags: BY_REF },
+    LexWord { name: "length", op: .Length },
+    LexWord { name: "line", op: .Line },
+    LexWord { name: "column", op: .Column },
+    LexWord { name: "eval", op: .Eval },
+    LexWord { name: "to?number", op: .ToNumber },
+    LexWord { name: "map?values", op: .MapValues },
+    LexWord { name: "map", op: .Map },
+    LexWord { name: "filter", op: .Filter },
+    LexWord { name: "pick", op: .Pick },
+    LexWord { name: "omit", op: .Omit },
+    LexWord { name: "flatten(", op: .Flatten },
+    LexWord { name: "flatten", op: .Flatten, num: -1 },
+    LexWord { name: "format_datetime", op: .FormatTime },
+    LexWord { name: "now", op: .Now },
+    LexWord { name: "tz", op: .TimeZone },
+    LexWord { name: "from?unix", op: .FromUnix },
+    LexWord { name: "to?unix", op: .ToUnix },
+    LexWord { name: "with_dtf", op: .WithTimeFormat },
+    LexWord { name: "error", op: .Error },
+    LexWord { name: "shuffle", op: .Shuffle },
+    LexWord { name: "sortKeys", op: .SortKeys },
+    LexWord { name: "sort?keys", op: .SortKeys },
+    LexWord { name: "array?to?map", op: .Sugar, num: SUGAR_ARRAY_TO_MAP },
+    LexWord { name: "root", op: .Sugar, num: SUGAR_ROOT },
+    LexWord { name: "to?yaml(", op: .Encode },
+    LexWord { name: "to?xml(", op: .Encode, format: .Xml },
+    LexWord { name: "to?json(", op: .Encode, format: .Json },
+    LexWord { name: "from?yaml", op: .Decode },
+    LexWord { name: "@yamld", op: .Decode },
+    LexWord { name: "from?json", op: .Decode },
+    LexWord { name: "@jsond", op: .Decode },
+    LexWord { name: "to?yaml", op: .Encode, num: 2 },
+    LexWord { name: "@yaml", op: .Encode, num: 2 },
+    LexWord { name: "to?json", op: .Encode, num: 2, format: .Json },
+    LexWord { name: "@json", op: .Encode, format: .Json },
+    LexWord { name: "from?props", op: .Decode, format: .Props },
+    LexWord { name: "@propsd", op: .Decode, format: .Props },
+    LexWord { name: "to?props", op: .Encode, num: 2, format: .Props },
+    LexWord { name: "@props", op: .Encode, num: 2, format: .Props },
+    LexWord { name: "from?xml", op: .Decode, format: .Xml },
+    LexWord { name: "@xmld", op: .Decode, format: .Xml },
+    LexWord { name: "to?xml", op: .Encode, num: 2, format: .Xml },
+    LexWord { name: "@xml", op: .Encode, format: .Xml },
+    LexWord { name: "from?csv", op: .Decode, format: .Csv },
+    LexWord { name: "@csvd", op: .Decode, format: .Csv },
+    LexWord { name: "to?csv", op: .Encode, format: .Csv },
+    LexWord { name: "@csv", op: .Encode, format: .Csv },
+    LexWord { name: "from?tsv", op: .Decode, format: .Tsv },
+    LexWord { name: "@tsvd", op: .Decode, format: .Tsv },
+    LexWord { name: "to?tsv", op: .Encode, format: .Tsv },
+    LexWord { name: "@tsv", op: .Encode, format: .Tsv },
+    LexWord { name: "@base64urld", op: .Decode, format: .Base64Url },
+    LexWord { name: "@base64url", op: .Encode, format: .Base64Url },
+    LexWord { name: "@base64d", op: .Decode, format: .Base64 },
+    LexWord { name: "@base64", op: .Encode, format: .Base64 },
+    LexWord { name: "@urid", op: .Decode, format: .Uri },
+    LexWord { name: "@uri", op: .Encode, format: .Uri },
+    LexWord { name: "@sh", op: .Encode, format: .Sh },
+    LexWord { name: "load?xml", op: .Load, format: .Xml },
+    LexWord { name: "xml?load", op: .Load, format: .Xml },
+    LexWord { name: "load?base64", op: .Load, format: .Base64 },
+    LexWord { name: "load?props", op: .Load, format: .Props },
+    LexWord { name: "load?str", op: .LoadString },
+    LexWord { name: "str?load", op: .LoadString },
+    LexWord { name: "load", op: .Load },
+    LexWord { name: "system", op: .System },
+    LexWord { name: "splitDoc", op: .SplitDoc },
+    LexWord { name: "split?doc", op: .SplitDoc },
+    LexWord { name: "select", op: .Select },
+    LexWord { name: "has", op: .Has },
+    LexWord { name: "unique?by", op: .UniqueBy },
+    LexWord { name: "unique", op: .Unique },
+    LexWord { name: "group?by", op: .GroupBy },
+    LexWord { name: "explode", op: .Explode },
+    LexWord { name: "or", op: .Or },
+    LexWord { name: "and", op: .And },
+    LexWord { name: "not", op: .Not },
+    LexWord { name: "ireduce", op: .Reduce },
+    LexWord { name: "join", op: .Join },
+    LexWord { name: "sub", op: .Substitute },
+    LexWord { name: "match", op: .Match },
+    LexWord { name: "capture", op: .Capture },
+    LexWord { name: "test", op: .Test },
+    LexWord { name: "startswith", op: .StartsWith },
+    LexWord { name: "endswith", op: .EndsWith },
+    LexWord { name: "sort?by", op: .SortBy },
+    LexWord { name: "sort", op: .Sort },
+    LexWord { name: "first", op: .First },
+    LexWord { name: "reverse", op: .Reverse },
+    LexWord { name: "any_c", op: .AnyIf },
+    LexWord { name: "any", op: .Any },
+    LexWord { name: "all_c", op: .AllIf },
+    LexWord { name: "all", op: .All },
+    LexWord { name: "contains", op: .Contains },
+    LexWord { name: "split", op: .Split },
+    LexWord { name: "parents", op: .Parents },
+    LexWord { name: "parent(", op: .Parent },
+    LexWord { name: "parent", op: .Parent, num: 1 },
+    LexWord { name: "keys", op: .Keys },
+    LexWord { name: "key", op: .Key },
+    LexWord { name: "is?key", op: .IsKey },
+    LexWord { name: "file?name", op: .FileName },
+    LexWord { name: "fileName", op: .FileName },
+    LexWord { name: "file?index", op: .FileIndex },
+    LexWord { name: "fileIndex", op: .FileIndex },
+    LexWord { name: "fi", op: .FileIndex },
+    LexWord { name: "path", op: .GetPath },
+    LexWord { name: "set?path", op: .SetPath },
+    LexWord { name: "del?paths", op: .DelPaths },
+    LexWord { name: "to?entries", op: .ToEntries },
+    LexWord { name: "toEntries", op: .ToEntries },
+    LexWord { name: "from?entries", op: .FromEntries },
+    LexWord { name: "fromEntries", op: .FromEntries },
+    LexWord { name: "with?entries", op: .WithEntries },
+    LexWord { name: "withEntries", op: .WithEntries },
+    LexWord { name: "with", op: .With },
+    LexWord { name: "collect", op: .Collect },
+    LexWord { name: "del", op: .Delete },
+    LexWord { name: "style", op: .Style },
+    LexWord { name: "tag", op: .Tag },
+    LexWord { name: "type", op: .Tag },
+    LexWord { name: "kind", op: .Kind },
+    LexWord { name: "anchor", op: .Anchor },
+    LexWord { name: "alias", op: .Alias },
+    LexWord { name: "comments", op: .AssignComment, flags: LINE_COMMENT | HEAD_COMMENT | FOOT_COMMENT },
+    LexWord { name: "documentIndex", op: .DocIndex },
+    LexWord { name: "document?index", op: .DocIndex },
+    LexWord { name: "di", op: .DocIndex },
+    LexWord { name: "upcase", op: .ChangeCase, flags: UPPER },
+    LexWord { name: "downcase", op: .ChangeCase },
+    LexWord { name: "trim", op: .Trim },
+    LexWord { name: "to?string", op: .ToString },
+    LexWord { name: "strenv(", op: .Env, flags: AS_STRING },
+    LexWord { name: "env(", op: .Env },
+    LexWord { name: "envsubst(", op: .EnvSubst },
+    LexWord { name: "envsubst", op: .EnvSubst },
+    LexWord { name: "min", op: .Min },
+    LexWord { name: "max", op: .Max },
+    LexWord { name: "pivot", op: .Pivot },
+]
+
+/// Where the name ends in `s`, 0 when it is something else.
+@inline
+priv fn lex_match(s: [u8], from: u64, name: [u8]) -> u64 {
+    let at: u64 = from
+    for c in name {
+        if c == '?' {
+            if lex_has(s, at, '_') { at += 1 }
+            continue
+        }
+        if !lex_has(s, at, c) { return 0 }
+        at += 1
+    }
+    at
+}
+
+priv fn lex_word(s: [u8], mut at: u64, mut t: yaml.Tree) -> LexToken fails { Bad } {
+    for w in LEX_WORDS {
+        let name: [u8] = w.name
+        if name[0] != s[at] { continue }
+        let end: u64 = lex_match(s, at, name)
+        if end == 0 { continue }
+        let x: Exp = Exp { op: w.op, flags: w.flags, num: w.num, format: w.format }
+        if (s[end - 1] == '(' || w.op == .AssignComment) && !lex_argument(s, mut end, mut x, mut t)? { continue }
+        at = end
+        return LexToken { exp: x }
+    }
+    lex_keyword(s, mut at, mut t)?
+}
+
+/// Reads what has to come after some words. False when it is not there, then it is a different word.
+priv fn lex_argument(s: [u8], mut at: u64, mut x: Exp, mut t: yaml.Tree) -> bool fails { Bad } {
+    if x.op is .AssignComment {
+        at = lex_skip_blanks(s, at)
+        x.update = lex_has(s, at, '|')
+        if x.update { at += 1 }
+        at += 1
+        return lex_has(s, at - 1, '=')
+    }
+    let from: u64 = at
+    if x.op is .Env {
+        let end: u64 = std.bytes.find_byte(s, from, s.len, ')')
+        if end == from || end >= s.len { return false }
+        x.text = t.keep(s[from..end])
+        at = end + 1
+        return true
+    }
+    if x.op is .EnvSubst { return lex_envsubst(s, mut at, mut x) }
+    let negative: bool = x.op is .Parent && lex_has(s, at, '-')
+    if negative { at += 1 }
+    let end: u64 = lex_skip_digits(s, at)
+    if end == at || !lex_has(s, end, ')') { return false }
+    x.num = lex_int(s[at..end], 10, negative)?
+    at = end + 1
+    true
+}
+
+/// `(ne|nu|ff| |,)+\)`. Only options that stand alone count: yq takes `nenu` and ignores it.
+priv fn lex_envsubst(s: [u8], mut at: u64, mut x: Exp) -> bool {
+    let from: u64 = at
+    while at < s.len && s[at] != ')' {
+        if lex_is_comma(s, at) { at += 1; continue }
+        let flag: u32 = if at + 1 < s.len { lex_option(s[at], s[at + 1]) } else { 0 }
+        if flag == 0 { return false }
+        let starts: bool = at == from || lex_is_comma(s, at - 1)
+        at += 2
+        if starts && (lex_is_comma(s, at) || lex_has(s, at, ')')) { x.flags |= flag }
+    }
+    at += 1
+    at <= s.len && at > from + 1
+}
+
+priv fn lex_is_comma(s: [u8], at: u64) -> bool { lex_has(s, at, ' ') || lex_has(s, at, ',') }
+
+priv fn lex_option(a: u8, b: u8) -> u32 {
+    if a == 'n' && b == 'e' { return NO_EMPTY }
+    if a == 'n' && b == 'u' { return NO_UNSET }
+    if a == 'f' && b == 'f' { FAIL_FAST } else { 0 }
+}
+
+/// What yq tries after all other words.
+priv fn lex_keyword(s: [u8], mut at: u64, mut t: yaml.Tree) -> LexToken fails { Bad } {
+    let from: u64 = at
+    let rest: [u8] = s[from..]
+    at += 4
+    if rest.starts_with("then") { return LexToken { step: .Then, exp: Exp { op: .IfThen } } }
+    if rest.starts_with("elif") { return LexToken { step: .Elif, exp: Exp { op: .IfElse } } }
+    if rest.starts_with("else") { return LexToken { step: .Else, exp: Exp { op: .IfElse } } }
+    if lex_any_case(rest, "true") { return lex_value(rest[..4], yaml.TAG_BOOL, mut t) }
+    if lex_any_case(rest, "null") { return lex_value(rest[..4], yaml.TAG_NULL, mut t) }
+    if lex_any_case(rest, "false") {
+        at = from + 5
+        return lex_value(rest[..5], yaml.TAG_BOOL, mut t)
+    }
+    at = from + 3
+    if rest.starts_with("end") { return LexToken { kind: .Close, step: .End } }
+    at = from + 2
+    if rest.starts_with("if") { return LexToken { kind: .Open, step: .If } }
+    fail lex_bad(s, from)
+}
+
+priv fn lex_any_case(s: [u8], word: [u8]) -> bool {
+    if s.len < word.len { return false }
+    for i in 0..word.len { if s[i] | 0x20 != word[i] { return false } }
+    true
+}

@@ -57,7 +57,12 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
     let later: bool = o.together && index > 0
     let lead: Lead = if later { Lead { text: std.bytes.Bytes.new() } } else { read_lead(b) }
     let parser: yaml.Parser = if later { yaml.Parser.whole(from) } else { yaml.Parser.new(lead.from, lead.line) }
-    let at: yaml.Origin = yaml.Origin { file: index.to_u32(), from: from.to_u32(), together: o.together }
+    let at: yaml.Origin = yaml.Origin {
+        file: index.to_u32()
+        from: if later { from.to_u32() } else { lead.from.to_u32() }
+        line: lead.line.to_u32()
+        together: o.together
+    }
     loop {
         if !o.together { w.e.clear() }
         let root: Option<u32> = parser.next(w.e.src.view_of(), mut w.e.t)?

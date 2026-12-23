@@ -39,13 +39,13 @@ pub fn Printer.node(mut p: Printer, mut e: Eval, id: u32, o: Opts) fails { Bad, 
         from += 4
     }
     p.last_doc = home.doc
-    put_lead(mut p.out, e.text(lead), o)
+    put_lead(mut p.out, e.text(lead), o.no_doc)
     if n.kind is .Scalar && o.unwrap {
         p.out.push_bytes(e.value(id))
         if lead.len == 0 || n.text.len > 0 { p.out.push_str(if contains(e.text(lead), "\r\n") { "\r\n" } else { "\n" }) }
     } else {
         yaml.emit(e.t, e.src.view_of(), id, o.look, mut p.out)?
-        put_lead(mut p.out, e.text(e.t.extra(id).foot), o)
+        put_lead(mut p.out, e.text(e.t.extra(id).foot), o.no_doc)
     }
     end(mut p, from, o)?
 }
@@ -69,13 +69,13 @@ priv fn end(mut p: Printer, from: u64, o: Opts) fails { Bad } {
 priv fn contains(b: [u8], what: [u8]) -> bool { std.bytes.find(b, 0, b.len, what) < b.len }
 
 /// Lines of comments, directives and marks. Anything else becomes a comment.
-priv fn put_lead(mut out: std.bytes.Bytes, b: [u8], o: Opts) {
+priv fn put_lead(mut out: std.bytes.Bytes, b: [u8], no_doc: bool) {
     let at: u64 = 0
     while at < b.len {
         let nl: u64 = std.bytes.find_byte(b, at, b.len, '\n')
         let line: [u8] = b[at..std.num.min(nl + 1, b.len)]
         if contains(line, MARK) {
-            if !o.no_doc { out.push_str(if std.bytes.ends_with(line, "\r\n") { "---\r\n" } else { "---\n" }) }
+            if !no_doc { out.push_str(if std.bytes.ends_with(line, "\r\n") { "---\r\n" } else { "---\n" }) }
         } else {
             if !is_break_only(line) && line[0] != '%' && !after_space(line, "#") { out.push_str("# ") }
             out.push_bytes(line)

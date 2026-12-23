@@ -1,0 +1,121 @@
+namespace byq
+
+/// `CET-1CEST` with a first change in 1980, before that it is `LMT`.
+priv fn time_test_file() -> Vec<u8> {
+    let w: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..2 {
+        w.push_str("TZif2")
+        for _ in 0..15 { w.push_byte(0) }
+        // the first block is empty
+        for n in [0u32, 0, 0, 1, 3, 13] { w.push_u32_be(if i == 0 { 0 } else { n }) }
+    }
+    w.push_u64_be(315532800)
+    w.push_byte(1)
+    for (offset, summer, name) in [(1172u32, 0u8, 9u8), (3600, 0, 0), (7200, 1, 4)] {
+        w.push_u32_be(offset)
+        w.push_byte(summer)
+        w.push_byte(name)
+    }
+    w.push_str("CET\0CEST\0LMT\0\nCET-1CEST,M3.5.0,M10.5.0/3\n")
+    w.into_vec()
+}
+
+priv fn time_test_dirs() needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/usr/share/zoneinfo/Europe")?
+    std.sys.Fs.write("/usr/share/zoneinfo/Europe/Belgrade", time_test_file())?
+    std.sys.Fs.write("/usr/share/zoneinfo/Broken", b"TZif2")?
+}
+
+/// Reads `text`, adds `more` and shows it, `bad` when Go gives an error.
+priv fn time_shown(layout: str, text: str, more: str, show: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.Malformed } {
+    let z: Zones = Zones.new()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    try { parse_date_time(layout, text, mut z)?.add(go_duration(more)?).format(show, z, mut out) } catch {
+        Bad { .. } => return "bad"
+        Unsupported { .. } => return "unsupported"
+    }
+    out.to_str()?
+}
+
+priv fn time_reads(layout: str, text: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.Malformed } {
+    time_shown(layout, text, "0", "2006-01-02T15:04:05.999999999Z07:00")?
+}
+
+test "elements of a layout" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed } {
+        let t: str = "2009-02-04T21:05:07.0120Z"
+        assert time_shown(RFC3339, t, "0", "Monday Mon January Jan 1 01")? == "Wednesday Wed February Feb 2 02"
+        assert time_shown(RFC3339, t, "0", "2 _2 02 __2 002")? == "4  4 04  35 035"
+        assert time_shown(RFC3339, t, "0", "15 3 03 4 04 5 05 2006 06 PM pm")? == "21 9 09 5 05 7 07 2009 09 PM pm"
+        assert time_shown(RFC3339, t, "0", ".000 .999 ,000 ,99 .0000x .09")? == ".012 .012 ,012 ,01 .0120x .09"
+        assert time_shown(RFC3339, t, "0", "Month Janet MST Z07 -0700 _2006 007")? == "Month Janet UTC Z +0000 _2009 007"
+        let west: str = "2009-02-04T21:05:07-03:30"
+        assert time_shown(RFC3339, west, "0", "MST Z07:00:00 -070000 -07")? == "-0330 -03:30:00 -033000 -03"
+    }
+}
+
+test "times yq reads and refuses" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed } {
+        assert time_reads(RFC3339, "2024-02-29")? == "2024-02-29T00:00:00Z"
+        assert time_reads(RFC3339, "2023-02-29")? == "bad"
+        assert time_reads(RFC3339, "2023-01-01T5:00:00,5+24:00")? == "2023-01-01T05:00:00.5+24:00"
+        assert time_reads(RFC3339, "2023-01-01T24:00:00Z")? == "bad"
+        assert time_reads(RFC3339, "2023-01-01T00:00:00Z ")? == "bad"
+        assert time_reads("Jan _2  2006 3PM", "fEB  3 2001     12AM")? == "2001-02-03T00:00:00Z"
+        assert time_reads("06 002", "68 366")? == "2068-12-31T00:00:00Z"
+        assert time_reads("06 002", "69 366")? == "bad"
+        assert time_reads("2006-01 002", "2001-02 031")? == "bad"
+        assert time_reads("15h MST", "3h GMT+5")? == "0000-01-01T08:00:00+05:00"
+        assert time_reads("15h MST", "3h GMT+000000000000005")? == "unsupported"
+        assert time_reads("15h MST", "3h Mst")? == "bad"
+    }
+}
+
+test "durations" {
+    assert go_duration("1h15m30.918273645s")? == 4530918273645
+    assert go_duration("-1.5µs")? == -1500
+    assert go_duration(".5h.5m")? == 1830000000000
+    assert go_duration("-9223372036854775808ns")? == std.i64.MIN
+    for text in ["", "3", "-", ".s", "1d", "1h ", "9223372036854775808ns"] {
+        assert (try go_duration(text)).is_err()
+    }
+}
+
+test "the local zone counts when a time is read" {
+    let env: std.sys.EnvMap = std.sys.EnvMap.from([("TZ", ":Europe/Belgrade")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env), std.sys.Clock.Fixed } {
+        time_test_dirs()?
+        // summer time starts in between
+        assert time_shown(RFC3339, "2021-03-28T01:30:00+01:00", "1h", RFC3339)? == "2021-03-28T03:30:00+02:00"
+        assert time_shown(RFC3339, "2021-03-28T01:30:00+02:00", "1h", RFC3339)? == "2021-03-28T02:30:00+02:00"
+        assert time_shown(RFC3339, "2021-07-01T00:00:00+02:00", "0", "MST")? == "CEST"
+        assert time_reads("2006-01-02 MST", "2021-07-01 CEST")? == "2021-07-01T00:00:00+02:00"
+        assert time_reads("2006-01-02 MST", "2021-07-01 EST")? == "2021-07-01T00:00:00Z"
+    }
+}
+
+test "zones from files" {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed } {
+        time_test_dirs()?
+        let z: Zones = Zones.new()
+        let id: u32 = z.load("Europe/Belgrade")?
+        assert z.load("Europe/Belgrade")? == id
+        assert z.load("")? == ZONE_UTC && z.load("UTC")? == ZONE_UTC && z.load("Local")? == ZONE_LOCAL
+        for name in ["Nope", "Europe", "Broken", "../zoneinfo/Europe/Belgrade", "/usr/share/zoneinfo/Europe/Belgrade"] {
+            let found: Option<u32> = try z.load(name)
+            assert found is .None
+        }
+        let shown: Vec<str> = []
+        for unix in [0.0f64, 1698541199.999, 1698541200.0, -0.001] {
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            go_time_from_unix(unix, mut z)?.in_zone(id).format("06-01-02 15:04:05.999 MST -07:00:00", z, mut out)
+            shown.push(out.to_str()?)
+        }
+        assert shown[0] == "70-01-01 00:19:32 LMT +00:19:32"
+        assert shown[1] == "23-10-29 02:59:59.999 CEST +02:00:00"
+        assert shown[2] == "23-10-29 02:00:00 CET +01:00:00"
+        assert shown[3] == "70-01-01 00:19:31.999 LMT +00:19:32"
+    }
+}

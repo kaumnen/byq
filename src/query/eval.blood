@@ -46,6 +46,8 @@ pub struct Eval {
     priv slots: Vec<u32> = []
     priv slots_from: u64 = 0
     priv slots_used: u64 = 0
+    /// where lines start, filled when someone asks
+    priv lines: Vec<u32> = []
 }
 
 pub fn Eval.new() -> Eval {
@@ -268,6 +270,7 @@ priv fn bind_all(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad
 /// `lhs as $x ireduce (start; next)`
 priv fn op_reduce(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
     if e.exps[x.lhs].op != Op.Bind { fail Bad { msg: "reduce must be given a variables assignment" } }
+    if e.exps[e.exps[x.lhs].rhs].op != Op.Variable { fail Unsupported { what: "ireduce without a variable" } }
     if e.exps[x.rhs].op != Op.Block { fail Bad { msg: "reduce must be given a block" } }
     if e.is_together(c) { return reduce_all(mut e, c, x)? }
     let out: Vec<u32> = []

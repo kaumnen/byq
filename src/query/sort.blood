@@ -1,0 +1,180 @@
+/// `sort`, `sort_by` and `sort_keys`.
+namespace byq
+
+priv struct Sort {
+    /// what gets sorted
+    priv items: Vec<u32> = []
+    /// what each one is sorted by: a range of `by`
+    priv keys: Vec<Range> = []
+    priv by: Vec<u32> = []
+}
+
+@derive(Copy)
+priv struct Range { priv at: u64 = 0, priv len: u64 = 0 }
+
+priv fn sort_by(mut e: Eval, c: Ctx, id: u32, x: Exp) -> u32 needs { World } fails { Bad, Unsupported } {
+    let map: bool = e.kind(id) is .Map
+    if !map && !(e.kind(id) is .Seq) { fail Bad { msg: "the node is not an array or map (it's a ${e.tag_name(id)})" } }
+    let s: Sort = Sort {}
+    let k: u32 = e.first(id)
+    if map { k = e.next(k) }
+    while k != 0 {
+        let mark: u64 = e.pool.len()
+        let one: Ctx = e.one(c.reading(), k)
+        let r: Ctx = run(mut e, one, x.rhs)?
+        s.items.push(k)
+        s.keys.push(Range { at: s.by.len(), len: r.len.to_u64() })
+        e.gather(r, mut s.by)
+        e.pool.truncate(mark)
+        k = e.next(k)
+        if map && k != 0 { k = e.next(k) }
+    }
+    s.stable(e, c)?
+    let new: u32 = e.copy_bare(id)
+    let w: Tail = Tail { parent: new }
+    for i in 0..s.items.len() {
+        let item: u32 = s.items[i]
+        if map { let key: u32 = e.t.nodes[item].key; e.add_pair(mut w, key, item) } else { e.add_item(mut w, item) }
+    }
+    new
+}
+
+priv fn Sort.less(s: Sort, e: Eval, c: Ctx, i: u64, j: u64) -> bool fails { Bad, Unsupported } {
+    let a: Range = s.keys[i]
+    let b: Range = s.keys[j]
+    for k in 0..std.num.min(a.len, b.len) {
+        let n: i32 = e.order(c, s.by[a.at + k], s.by[b.at + k])?
+        if n != 0 { return n < 0 }
+    }
+    a.len < b.len
+}
+
+/// yq's order of two nodes: null, false, true, the rest
+priv fn Eval.order(e: Eval, c: Ctx, l: u32, r: u32) -> i32 fails { Bad, Unsupported } {
+    let a: u16 = e.guess(l)?
+    let b: u16 = e.guess(r)?
+    if c.layout.len > 0 && a == yaml.TAG_STR || a == yaml.TAG_TIMESTAMP && b == yaml.TAG_TIMESTAMP {
+        fail Unsupported { what: "sorting dates" }
+    }
+    if a == yaml.TAG_NULL || b == yaml.TAG_NULL {
+        return if a != yaml.TAG_NULL { 1 } else if b != yaml.TAG_NULL { -1 } else { text_order(e.value(l), e.value(r)) }
+    }
+    if a == yaml.TAG_BOOL || b == yaml.TAG_BOOL {
+        if a != yaml.TAG_BOOL { return 1 }
+        if b != yaml.TAG_BOOL { return -1 }
+        let x: bool = e.truthy(l)
+        return if x == e.truthy(r) { 0 } else if x { 1 } else { -1 }
+    }
+    if a == yaml.TAG_INT && b == yaml.TAG_INT {
+        if go_parse_int(e.value(l)) is .Some(x) { if go_parse_int(e.value(r)) is .Some(y) {
+            return if x.value < y.value { -1 } else if x.value > y.value { 1 } else { 0 }
+        } }
+        fail Unsupported { what: "sorting these numbers" }
+    }
+    if (a == yaml.TAG_INT || a == yaml.TAG_FLOAT) && (b == yaml.TAG_INT || b == yaml.TAG_FLOAT) {
+        if go_parse_float(e.value(l)) is .Some(x) { if go_parse_float(e.value(r)) is .Some(y) {
+            return if x == y { 0 } else if x < y { -1 } else { 1 }
+        } }
+        // yq crashes
+        fail Unsupported { what: "sorting these numbers" }
+    }
+    text_order(e.value(l), e.value(r))
+}
+
+priv fn text_order(a: [u8], b: [u8]) -> i32 {
+    for i in 0..std.num.min(a.len, b.len) { if a[i] != b[i] { return if a[i] < b[i] { -1 } else { 1 } } }
+    if a.len < b.len { -1 } else if a.len > b.len { 1 } else { 0 }
+}
+
+// Go's `sort.Stable`, step by step: numbers next to strings have no real order, so the way there matters.
+
+priv fn Sort.swap(mut s: Sort, i: u64, j: u64) { s.items.swap(i, j); s.keys.swap(i, j) }
+
+priv fn Sort.stable(mut s: Sort, e: Eval, c: Ctx) fails { Bad, Unsupported } {
+    let n: u64 = s.items.len()
+    let size: u64 = 20
+    let a: u64 = 0
+    while a + size <= n { s.insertion(e, c, a, a + size)?; a += size }
+    s.insertion(e, c, a, n)?
+    while size < n {
+        a = 0
+        while a + 2 * size <= n { s.merge(e, c, a, a + size, a + 2 * size)?; a += 2 * size }
+        if a + size < n { s.merge(e, c, a, a + size, n)? }
+        size *= 2
+    }
+}
+
+priv fn Sort.insertion(mut s: Sort, e: Eval, c: Ctx, from: u64, to: u64) fails { Bad, Unsupported } {
+    for i in from + 1..to {
+        let j: u64 = i
+        while j > from && s.less(e, c, j, j - 1)? { s.swap(j, j - 1); j -= 1 }
+    }
+}
+
+priv fn Sort.merge(mut s: Sort, e: Eval, c: Ctx, a: u64, m: u64, b: u64) fails { Bad, Unsupported } {
+    if m - a == 1 {
+        let i: u64 = m
+        let j: u64 = b
+        while i < j { let h: u64 = (i + j) / 2; if s.less(e, c, h, a)? { i = h + 1 } else { j = h } }
+        let k: u64 = a
+        while k + 1 < i { s.swap(k, k + 1); k += 1 }
+        return
+    }
+    if b - m == 1 {
+        let i: u64 = a
+        let j: u64 = m
+        while i < j { let h: u64 = (i + j) / 2; if !s.less(e, c, m, h)? { i = h + 1 } else { j = h } }
+        let k: u64 = m
+        while k > i { s.swap(k, k - 1); k -= 1 }
+        return
+    }
+    let mid: u64 = (a + b) / 2
+    let n: u64 = mid + m
+    let start: u64 = if m > mid { n - b } else { a }
+    let r: u64 = if m > mid { mid } else { m }
+    let p: u64 = n - 1
+    while start < r {
+        let h: u64 = (start + r) / 2
+        if !s.less(e, c, p - h, h)? { start = h + 1 } else { r = h }
+    }
+    let end: u64 = n - start
+    if start < m && m < end { s.rotate(start, m, end) }
+    if a < start && start < mid { s.merge(e, c, a, start, mid)? }
+    if mid < end && end < b { s.merge(e, c, mid, end, b)? }
+}
+
+priv fn Sort.swap_range(mut s: Sort, a: u64, b: u64, n: u64) { for i in 0..n { s.swap(a + i, b + i) } }
+
+priv fn Sort.rotate(mut s: Sort, a: u64, m: u64, b: u64) {
+    let i: u64 = m - a
+    let j: u64 = b - m
+    while i != j {
+        if i > j { s.swap_range(m - i, m, j); i -= j } else { s.swap_range(m - i, m + j - i, i); j -= i }
+    }
+    s.swap_range(m - i, m, i)
+}
+
+/// Sorts the pairs of a map by the bytes of their keys.
+pub fn Eval.sort_keys(mut e: Eval, map: u32) {
+    let old: Vec<u32> = e.children(map)
+    let keys: Vec<u32> = []
+    for i in 0..old.len() / 2 { keys.push(old[i * 2]) }
+    keys.sort_by(|a: u32, b: u32| -> std.Ordering {
+        let n: i32 = text_order(e.value(a), e.value(b))
+        if n < 0 { .Less } else if n > 0 { .Greater } else { .Equal }
+    })
+    e.t.nodes[map].child = 0
+    let w: Tail = Tail { parent: map }
+    let i: u64 = 0
+    while i < keys.len() {
+        let end: u64 = i + 1
+        while end < keys.len() && e.value(keys[end]).eq(e.value(keys[i])) { end += 1 }
+        // of the same key yq takes the last one, as many times as it is there
+        let k: u32 = keys[end - 1]
+        let v: u32 = e.next(k)
+        for _ in i + 1..end { e.link(mut w, e.copy_deep(k)); e.link(mut w, e.copy_deep(v)) }
+        e.link(mut w, k)
+        e.link(mut w, v)
+        i = end
+    }
+}

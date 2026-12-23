@@ -1,0 +1,344 @@
+/// Operators about where a node is: paths, parents, keys, `del`.
+namespace byq
+
+priv fn run_place(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    match x.op {
+        .Delete => {
+            let r: Ctx = run(mut e, c.reading(), x.rhs)?
+            e.delete(c, r)?
+        }
+        .Has => op_has(mut e, c, x)?
+        .With => {
+            let block: Exp = e.exps[x.rhs]
+            if block.op != Op.Block { fail Bad { msg: "with must be given a block (;)" } }
+            let l: Ctx = run(mut e, c, block.lhs)?
+            for i in 0..l.len {
+                let one: Ctx = e.one(l, e.pool[l.at + i])
+                run(mut e, one, block.rhs)?
+            }
+            c
+        }
+        .Eval => op_eval(mut e, c, x)?
+        .Error => {
+            let r: Ctx = run(mut e, c.reading(), x.rhs)?
+            fail Bad { msg: if r.len == 0 { "aborted" } else { std.text.from_utf8_lossy(e.value(e.at(r, 0))) } }
+        }
+        .SetPath => op_set_path(mut e, c, x)?
+        .DelPaths => op_del_paths(mut e, c, x)?
+        _ => {
+            let from: u64 = e.pool.len()
+            for i in 0..c.len {
+                let id: u32 = e.pool[c.at + i]
+                let new: u32 = e.place(id, i, x)?
+                if new != 0 { e.pool.push(new) }
+            }
+            e.since(c, from)
+        }
+    }
+}
+
+/// Operators with one result for each node, 0 for none.
+priv fn Eval.place(mut e: Eval, id: u32, i: u32, x: Exp) -> u32 fails { Bad, Unsupported } {
+    match x.op {
+        .Key => e.key_node(id)
+        .IsKey => e.bool_at(id, e.t.nodes[id].key == yaml.IS_KEY)
+        .Parent => e.parent(id, x.num)
+        .Parents => {
+            let list: u32 = e.t.add(yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ })
+            let w: Tail = Tail { parent: list }
+            let up: u32 = e.t.nodes[id].parent
+            while up != 0 { e.add_item(mut w, up); up = e.t.nodes[up].parent }
+            list
+        }
+        .GetPath => {
+            let list: u32 = e.replacement(id, .Seq, yaml.TAG_SEQ, yaml.Text {})
+            let w: Tail = Tail { parent: list }
+            let steps: Vec<Step> = e.path(id)
+            for k in 0..steps.len() { let part: u32 = e.step_node(steps[k]); e.link_item(mut w, part) }
+            list
+        }
+        .Keys => e.keys(id)?
+        .Length => {
+            let n: u32 = match e.kind(id) {
+                .Scalar => if e.is_null(id) { 0 } else { e.t.nodes[id].text.len }
+                .Map => e.count(id) / 2
+                .Seq => e.count(id)
+                .Alias => 0
+            }
+            e.int_at(id, n.to_i64())
+        }
+        .SplitDoc => {
+            let o: yaml.Origin = e.origin(id)
+            o.doc = i
+            e.set_origin(id, o)
+            e.t.nodes[id].parent = 0
+            id
+        }
+        _ => fail Unsupported { what: "this operator" }
+    }
+}
+
+/// An index has no node of its own.
+priv fn Eval.key_node(mut e: Eval, id: u32) -> u32 {
+    let n: yaml.Node = e.t.nodes[id]
+    if n.key == yaml.IS_KEY || n.key == 0 { return 0 }
+    if n.key & yaml.AT_INDEX == 0 { return n.key }
+    let text: yaml.Text = e.int_text(index_of(n.key).to_i64())
+    // yq says yes to `is_key` for an index that was read from a file
+    let key: u32 = if n.key & NEW_INDEX == NEW_INDEX { 0 } else { yaml.IS_KEY }
+    e.t.add(yaml.Node { tag: yaml.TAG_INT, text: text, parent: n.parent, key: key })
+}
+
+/// `level` up, a negative one counts from the root.
+priv fn Eval.parent(e: Eval, id: u32, level: i64) -> u32 {
+    let n: i64 = level
+    if n < 0 {
+        let up: u32 = e.t.nodes[id].parent
+        n += 1
+        while up != 0 { n += 1; up = e.t.nodes[up].parent }
+    }
+    let at: u32 = id
+    while n > 0 && at != 0 { at = e.t.nodes[at].parent; n -= 1 }
+    at
+}
+
+priv fn Eval.step_node(mut e: Eval, s: Step) -> u32 {
+    let text: yaml.Text = if s.is_int { e.int_text(s.num) } else { s.text }
+    e.t.add(yaml.Node { tag: if s.is_int { yaml.TAG_INT } else { yaml.TAG_STR }, text: text })
+}
+
+priv fn Eval.keys(mut e: Eval, id: u32) -> u32 fails { Bad } {
+    let kind: yaml.Kind = e.kind(id)
+    if !(kind is .Map | .Seq) {
+        fail Bad { msg: "cannot get keys of ${e.tag_name(id)}, keys only works for maps and arrays" }
+    }
+    let list: u32 = e.t.add(yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ })
+    let w: Tail = Tail { parent: list }
+    let k: u32 = e.first(id)
+    while k != 0 {
+        if kind is .Map {
+            e.add_item(mut w, k)
+            k = e.next(k)
+        } else {
+            let text: yaml.Text = e.int_text(w.count.to_i64())
+            let n: u32 = e.t.add(yaml.Node { tag: yaml.TAG_INT, text: text })
+            e.link_item(mut w, n)
+        }
+        k = e.next(k)
+    }
+    list
+}
+
+priv fn op_has(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let r: Ctx = run(mut e, c.reading(), x.rhs)?
+    let want: yaml.Text = if r.len == 0 { e.null } else { e.t.nodes[e.at(r, 0)].text }
+    let is_int: bool = r.len > 0 && e.tag(e.at(r, 0)) == yaml.TAG_INT
+    let from: u64 = e.pool.len()
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let has: bool = match e.kind(id) {
+            .Map => {
+                let k: u32 = e.first(id)
+                while k != 0 && !e.value(k).eq(e.text(want)) { k = e.next(e.next(k)) }
+                k != 0
+            }
+            .Seq => if is_int {
+                let n: i64 = plain_int(e.text(want))?
+                n >= 0 && n < e.count(id).to_i64()
+            } else { false }
+            _ => false
+        }
+        let new: u32 = e.bool_at(id, has)
+        e.pool.push(new)
+    }
+    e.since(c, from)
+}
+
+/// Go's `strconv.ParseInt(s, 10, 64)`
+priv fn plain_int(b: [u8]) -> i64 fails { Bad } {
+    for i in 0..b.len {
+        if b[i] >= '0' && b[i] <= '9' { continue }
+        if i > 0 || (b[i] != '-' && b[i] != '+') { fail Bad { msg: "invalid number" } }
+    }
+    if yq_int(b) is .Some(n) { n } else { fail Bad { msg: "invalid number" } }
+}
+
+priv fn op_eval(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let r: Ctx = run(mut e, c.reading(), x.rhs)?
+    let exps: Vec<u32> = []
+    for i in 0..r.len {
+        let text: Vec<u8> = e.value(e.pool[r.at + i]).to_vec()
+        let id: u32 = parse_expression(text.view_of(), mut e.t, mut e.exps)?
+        exps.push(id)
+    }
+    let out: Vec<u32> = []
+    for _ in 0..c.len {
+        for k in 0..exps.len() { let r: Ctx = run(mut e, c, exps[k])?; e.gather(r, mut out) }
+    }
+    e.list(c, out)
+}
+
+// `del`
+
+/// Takes `gone` out of their parents. Gives what is left of `c`.
+pub fn Eval.delete(mut e: Eval, c: Ctx, gone: Ctx) -> Ctx fails { Bad, Unsupported } {
+    // backwards, so that indexes stay right
+    let i: u32 = gone.len
+    while i > 0 {
+        i -= 1
+        let id: u32 = e.pool[gone.at + i]
+        let parent: u32 = e.t.nodes[id].parent
+        if parent == 0 {
+            // a whole document, yq is done after that
+            let left: Vec<u32> = []
+            for k in 0..c.len { let other: u32 = e.pool[c.at + k]; if other != id { left.push(other) } }
+            return e.list(c, left)
+        }
+        let .Some(s) = e.step(id) else { fail Unsupported { what: "deleting a node without a key" } }
+        match e.kind(parent) {
+            .Map => e.delete_key(parent, s)
+            .Seq => e.delete_item(parent, s)
+            _ => fail Bad { msg: "cannot delete nodes from parent of tag ${e.tag_name(parent)}" }
+        }
+    }
+    c
+}
+
+priv fn Eval.delete_key(mut e: Eval, map: u32, s: Step) {
+    let k: u32 = e.first(map)
+    e.t.nodes[map].child = 0
+    let w: Tail = Tail { parent: map }
+    while k != 0 {
+        let v: u32 = e.next(k)
+        let next: u32 = e.next(v)
+        // yq compares numbers with text here, so keys that are numbers stay
+        if s.is_int || !e.value(k).eq(e.text(s.text)) { e.link(mut w, k); e.link(mut w, v) }
+        k = next
+    }
+    e.move_key_comment(map)
+}
+
+pub fn Eval.delete_item(mut e: Eval, seq: u32, s: Step) {
+    let k: u32 = e.first(seq)
+    let gone: i64 = if s.is_int { s.num } else { canonical_index(e.text(s.text)) }
+    e.t.nodes[seq].child = 0
+    let w: Tail = Tail { parent: seq }
+    let i: i64 = 0
+    while k != 0 {
+        let next: u32 = e.next(k)
+        if i != gone {
+            let key: u32 = e.t.nodes[k].key
+            if key >= yaml.AT_INDEX { e.t.nodes[k].key = (key & NEW_INDEX) | w.count }
+            e.link(mut w, k)
+        }
+        i += 1
+        k = next
+    }
+    e.move_key_comment(seq)
+}
+
+/// The index `b` is the text of, or -1.
+priv fn canonical_index(b: [u8]) -> i64 {
+    if b.len == 0 || b.len > 9 || (b[0] == '0' && b.len > 1) { return -1 }
+    let n: i64 = 0
+    for i in 0..b.len {
+        if b[i] < '0' || b[i] > '9' { return -1 }
+        n = n * 10 + (b[i] - '0').to_i64()
+    }
+    n
+}
+
+/// A collection that is empty now goes behind its key, and gets the comment from there.
+/// yq's `normaliseEmptyCollectionMapKeyComment`
+pub fn Eval.move_key_comment(mut e: Eval, id: u32) {
+    if e.first(id) != 0 || e.t.extra(id).line.len != 0 { return }
+    let key: u32 = e.t.nodes[id].key
+    if key >= yaml.IS_KEY { key = 0 }
+    let parent: u32 = e.t.nodes[id].parent
+    if parent != 0 && e.kind(parent) is .Map {
+        let k: u32 = e.first(parent)
+        while k != 0 {
+            if e.next(k) == id { key = k; break }
+            k = e.next(e.next(k))
+        }
+    }
+    if key == 0 { return }
+    let theirs: yaml.Extra = e.t.extra(key)
+    if theirs.line.len == 0 { return }
+    let mine: yaml.Extra = e.t.extra(id)
+    mine.line = theirs.line
+    theirs.line = yaml.Text {}
+    e.t.set_extra(id, mine)
+    e.t.set_extra(key, theirs)
+    e.t.nodes[id].style = yaml.FLOW
+}
+
+// `setpath` and `delpaths`
+
+priv fn Eval.steps_of(e: Eval, name: str, id: u32) -> Vec<Step> fails { Bad } {
+    if !(e.kind(id) is .Seq) { fail Bad { msg: "$name: expected path array, but got ${e.tag_name(id)} instead" } }
+    let out: Vec<Step> = []
+    let k: u32 = e.first(id)
+    while k != 0 {
+        let tag: u16 = e.tag(k)
+        let text: yaml.Text = e.t.nodes[k].text
+        if tag == yaml.TAG_STR { out.push(Step { text: text }) }
+        else if tag == yaml.TAG_INT {
+            let .Some(n) = yq_int(e.text(text)) else { fail Bad { msg: "$name: could not parse an int" } }
+            out.push(Step { is_int: true, num: n })
+        } else {
+            fail Bad { msg: "$name: expected either a !!str or !!int in the path, found ${e.tag_name(k)} instead" }
+        }
+        k = e.next(k)
+    }
+    out
+}
+
+/// What is at `steps` in every node of `c`.
+pub fn Eval.walk(mut e: Eval, c: Ctx, steps: Vec<Step>) -> Ctx fails { Bad, Unsupported } {
+    let at: Ctx = c
+    for i in 0..steps.len() {
+        let from: u64 = e.pool.len()
+        for k in 0..at.len { let id: u32 = e.pool[at.at + k]; e.traverse(c, id, steps[i], 0)? }
+        at = e.since(c, from)
+    }
+    at
+}
+
+priv fn op_set_path(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let block: Exp = e.exps[x.rhs]
+    if block.op != Op.Block { fail Bad { msg: "SETPATH must be given a block (;)" } }
+    let p: Ctx = run(mut e, c.reading(), block.lhs)?
+    if p.len != 1 { fail Bad { msg: "SETPATH: expected single path but found ${p.len} results instead" } }
+    let steps: Vec<Step> = e.steps_of("SETPATH", e.at(p, 0))?
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let one: Ctx = e.one(c.reading(), id)
+        let r: Ctx = run(mut e, one, block.rhs)?
+        if r.len != 1 { fail Bad { msg: "SETPATH: expected single value on RHS but found ${r.len}" } }
+        let to: Ctx = e.walk(one.writing(), steps)?
+        for k in 0..to.len { let target: u32 = e.pool[to.at + k]; e.update(target, e.at(r, 0), 0)? }
+    }
+    c
+}
+
+priv fn op_del_paths(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let p: Ctx = run(mut e, c.reading(), x.rhs)?
+    if p.len != 1 { fail Bad { msg: "DELPATHS: expected single value but found ${p.len}" } }
+    let list: u32 = e.at(p, 0)
+    if e.tag(list) != yaml.TAG_SEQ {
+        fail Bad { msg: "DELPATHS: expected a sequence of sequences, but found ${e.tag_name(list)}" }
+    }
+    let left: Ctx = c
+    let k: u32 = e.first(list)
+    while k != 0 {
+        if e.tag(k) != yaml.TAG_SEQ {
+            fail Bad { msg: "DELPATHS: expected a sequence, but its a ${e.tag_name(k)}. Note that delpaths takes an array of path arrays, e.g. [[\"a\", \"b\"]]" }
+        }
+        let steps: Vec<Step> = e.steps_of("DELPATHS", k)?
+        let gone: Ctx = e.walk(left.reading(), steps)?
+        left = e.delete(left, gone)?
+        k = e.next(k)
+    }
+    left
+}

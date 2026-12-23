@@ -1,0 +1,68 @@
+namespace byq
+
+priv fn lex_ops(src: str) -> Vec<Op> fails { Bad, Unsupported } {
+    let t: yaml.Tree = yaml.Tree.new()
+    let ops: Vec<Op> = []
+    for k in lex_all(src, mut t)? { ops.push(k.exp.op) }
+    ops
+}
+
+priv fn lex_refuses(src: str) -> bool {
+    try { let _: Vec<Op> = lex_ops(src)?; false } catch {
+        Bad { .. } => true
+        Unsupported { .. } => false
+    }
+}
+
+priv fn lex_text(src: str) -> str fails { Bad, Unsupported, std.Malformed } {
+    let t: yaml.Tree = yaml.Tree.new()
+    let k: LexToken = lex_all(src, mut t)?[0]
+    std.bytes.to_str(t.bytes("", k.exp.text))?
+}
+
+test "the first rule wins and a word can end anywhere" {
+    let ops: Vec<Op> = lex_ops("keysdel sort_keysfilter")?
+    assert ops.len() == 4 && ops[0] == .Keys && ops[1] == .Delete && ops[2] == .SortKeys && ops[3] == .Filter
+    assert lex_refuses("ascii_downcase")
+    assert lex_ops("downcase")?[0] == .ChangeCase
+    assert lex_ops("env(A)")?[0] == .Env
+    assert lex_refuses("env()")
+}
+
+test "a path stops at some characters only" {
+    assert lex_text(".a-b*\"c\t")? == "a-b*\"c\t"
+    assert lex_text(".\"a.b\"?")? == "a.b"
+    // even in quotes a space ends it
+    assert lex_text(".\"a .b")? == "\"a" && lex_refuses(".\"a b\"")
+    assert lex_ops(".a+.b")?.len() == 2
+    assert lex_ops(". .. ...")?.len() == 3
+}
+
+test "a minus before a digit belongs to the number" {
+    assert lex_ops("3-1")?.len() == 2
+    assert lex_ops("3 - 1")?.len() == 3
+    assert lex_ops("1.5e3 -2e-1 0x1F")?.len() == 3
+    // only one digit before the exponent
+    assert lex_refuses("12e3")
+}
+
+test "numbers that don't fit" {
+    assert !lex_refuses("9223372036854775807") && lex_refuses("9223372036854775808")
+    assert !lex_refuses("-9223372036854775808") && lex_refuses("-9223372036854775809")
+    assert lex_refuses("0x8000000000000000")
+    assert lex_refuses("1e400") && !lex_refuses("1e-400")
+    assert lex_refuses("flatten(9223372036854775808)")
+}
+
+test "escapes in strings" {
+    assert lex_text(r#""a\n\"\\ \x é""#)? == "a\n\"\\ \\x é"
+    assert lex_text(r#""\(.a) \\(.a)""#)? == r"\(.a) \\(.a)"
+    assert lex_refuses("\"a")
+    assert lex_refuses("\"a\\\n\"")
+}
+
+test "blanks and comments" {
+    assert lex_ops("# one\n.a # two")?.len() == 1
+    assert lex_ops("1\r\n==\r\n1")?.len() == 3
+    assert lex_refuses("1\r\n+ 1")
+}

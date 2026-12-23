@@ -21,7 +21,7 @@ test "yaml on the line of the separator" {
 
 priv fn printed_lead(b: [u8], o: Opts) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    put_lead(mut out, b, o)
+    put_lead(mut out, b, o.no_doc)
     out.into_str_lossy()
 }
 

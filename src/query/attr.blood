@@ -1,0 +1,353 @@
+/// Operators for what else a node has: style, tag, comments, anchor, line.
+namespace byq
+
+priv fn run_attr(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    match x.op {
+        .AssignStyle | .AssignTag | .AssignComment | .AssignAnchor | .AssignAlias => return op_assign_attr(mut e, c, x)?
+        .Explode => {
+            for i in 0..c.len {
+                let one: Ctx = e.one(c, e.pool[c.at + i])
+                let r: Ctx = run(mut e, one, x.rhs)?
+                for k in 0..r.len { let id: u32 = e.pool[r.at + k]; e.explode(id)? }
+            }
+            return c
+        }
+        _ => {}
+    }
+    let from: u64 = e.pool.len()
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let new: u32 = match x.op {
+            .Line => { let p: Spot = e.spot(id)?; e.int_at(id, p.line) }
+            .Column => { let p: Spot = e.spot(id)?; e.int_at(id, p.col) }
+            .DocIndex => e.int_at(id, e.home(id).doc.to_i64())
+            .FileIndex => e.int_at(id, e.home(id).file.to_i64())
+            .Comment => { let text: std.bytes.Bytes = e.comment(id, x.flags); e.str_at(id, text.view_of()) }
+            _ => { let text: yaml.Text = e.attr(id, x); e.replacement(id, .Scalar, yaml.TAG_STR, text) }
+        }
+        e.pool.push(new)
+    }
+    e.since(c, from)
+}
+
+priv fn Eval.attr(mut e: Eval, id: u32, x: Exp) -> yaml.Text {
+    match x.op {
+        .Tag => e.tag_text(id)
+        .Anchor => e.t.extra(id).anchor
+        // of any node, as in yq
+        .Alias => e.t.nodes[id].text
+        .FileName => {
+            let o: yaml.Origin = e.home(id)
+            if o.line == 0 { yaml.Text {} } else { let name: str = e.files[o.file].clone(); e.t.keep(name) }
+        }
+        .Kind => {
+            let name: str = match e.kind(id) { .Map => "map", .Seq => "seq", .Scalar => "scalar", .Alias => "alias" }
+            e.t.keep(name)
+        }
+        _ => e.t.keep(style_name(e.t.nodes[id].style))
+    }
+}
+
+priv fn style_name(style: u8) -> str {
+    match style {
+        0 => ""
+        yaml.TAGGED => "tagged"
+        yaml.DOUBLE => "double"
+        yaml.SINGLE => "single"
+        yaml.LITERAL => "literal"
+        yaml.FOLDED => "folded"
+        yaml.FLOW => "flow"
+        _ => "<unknown>"
+    }
+}
+
+priv fn style_of(name: [u8]) -> u8 fails { Bad } {
+    if name.len == 0 { return 0 }
+    if name.eq("tagged") { return yaml.TAGGED }
+    if name.eq("double") { return yaml.DOUBLE }
+    if name.eq("single") { return yaml.SINGLE }
+    if name.eq("literal") { return yaml.LITERAL }
+    if name.eq("folded") { return yaml.FOLDED }
+    if name.eq("flow") { return yaml.FLOW }
+    let shown: str = std.text.from_utf8_lossy(name)
+    fail Bad { msg: "unknown style $shown" }
+}
+
+/// `style = "x"`, `tag |= "x"` and the others
+priv fn op_assign_attr(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let text: yaml.Text = yaml.Text {}
+    if !x.update {
+        let r: Ctx = run(mut e, c.reading(), x.rhs)?
+        if r.len > 0 { text = e.t.nodes[e.at(r, 0)].text }
+        if x.op == Op.AssignStyle { style_of(e.text(text))? }
+    }
+    let l: Ctx = run(mut e, c.writing(), x.lhs)?
+    for i in 0..l.len {
+        let id: u32 = e.pool[l.at + i]
+        if x.update {
+            let one: Ctx = e.one(c.reading(), id)
+            let r: Ctx = run(mut e, one, x.rhs)?
+            // without a result it stays what it was for the node before
+            if r.len > 0 { text = e.t.nodes[e.at(r, 0)].text }
+        }
+        e.set_attr(id, x, text)?
+    }
+    c
+}
+
+priv fn Eval.set_attr(mut e: Eval, id: u32, x: Exp, text: yaml.Text) fails { Bad, Unsupported } {
+    match x.op {
+        .AssignStyle => { e.t.nodes[id].style = style_of(e.text(text))? }
+        .AssignTag => { e.t.nodes[id].tag = e.tag_from(id, text)? }
+        .AssignAnchor => {
+            let more: yaml.Extra = e.t.extra(id)
+            more.anchor = text
+            e.t.set_extra(id, more)
+        }
+        .AssignAlias => {
+            if text.len == 0 { return }
+            if !(e.kind(id) is .Alias) { e.t.nodes[id].child = 0; e.t.nodes[id].tag = e.tag(id) }
+            e.t.nodes[id].kind = .Alias
+            e.t.nodes[id].text = text
+        }
+        _ => {
+            let more: yaml.Extra = e.t.extra(id)
+            if x.flags & LINE_COMMENT != 0 { more.line = text }
+            if x.flags & HEAD_COMMENT != 0 { more.head = text }
+            if x.flags & FOOT_COMMENT != 0 { more.foot = text }
+            e.t.set_extra(id, more)
+            if x.flags & HEAD_COMMENT != 0 {
+                let kept: std.bytes.Bytes = marks_of(e.text(e.origin(id).lead))
+                let lead: yaml.Text = if kept.len() == 0 { yaml.Text {} } else { e.t.keep(kept.view_of()) }
+                e.set_lead(id, lead)
+            }
+        }
+    }
+}
+
+priv fn Eval.tag_from(mut e: Eval, id: u32, text: yaml.Text) -> u16 fails { Unsupported } {
+    if text.len == 0 {
+        if e.kind(id) is .Scalar { fail Unsupported { what: "an empty tag on a scalar" } }
+        return 0
+    }
+    if e.text(text).starts_with("tag:yaml.org,2002:") { fail Unsupported { what: "tags in long form" } }
+    for i in 1..yaml.TAG_OTHER.to_u64() { if e.text(text).eq(yaml.CORE_NAMES[i]) { return i.to_u16() } }
+    let name: Vec<u8> = e.text(text).to_vec()
+    e.t.tag_id(e.src.view_of(), name.view_of(), text)?
+}
+
+// Comments.
+
+priv fn Eval.comment(e: Eval, id: u32, flags: u32) -> std.bytes.Bytes {
+    let x: yaml.Extra = e.t.extra(id)
+    let lead: yaml.Text = e.origin(id).lead
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    if flags & LINE_COMMENT != 0 { b.push_bytes(e.text(x.line)) }
+    else if flags & HEAD_COMMENT != 0 && lead.len > 0 {
+        put_lead(mut b, e.text(lead), true)
+        if b.len() > 0 && b.byte(b.len() - 1) == '\n' { b.truncate(b.len() - 1) }
+    }
+    else if flags & HEAD_COMMENT != 0 { b.push_bytes(e.text(x.head)) }
+    else if flags & FOOT_COMMENT != 0 { b.push_bytes(e.text(x.foot)) }
+    without_pound(b.view_of())
+}
+
+/// Takes `# ` from the start of every line.
+priv fn without_pound(b: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < b.len {
+        if (i == 0 || b[i - 1] == '\n') && b[i] == '#' && i + 1 < b.len && b[i + 1] == ' ' { i += 2; if i >= b.len { break } }
+        out.push_byte(b[i])
+        i += 1
+    }
+    out
+}
+
+/// The lines with `---` and `%YAML`. yq's `structuralLeadingContent`
+priv fn marks_of(b: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < b.len {
+        let end: u64 = std.num.min(std.bytes.find_byte(b, at, b.len, '\n') + 1, b.len)
+        let line: [u8] = b[at..end]
+        if trim(line).eq(MARK) || after_space(line, "%YAML") { out.push_bytes(line) }
+        at = end
+    }
+    out
+}
+
+// Line and column.
+
+@derive(Copy)
+priv struct Spot { priv line: i64 = 0, priv col: i64 = 0 }
+
+priv fn Eval.spot(mut e: Eval, id: u32) -> Spot fails { Unsupported } {
+    let pos: u32 = e.t.nodes[id].pos
+    if pos == yaml.NO_POS { return Spot {} }
+    if pos == yaml.FAR_POS { fail Unsupported { what: "the line of a node from another input" } }
+    let o: yaml.Origin = e.home(id)
+    if o.line == 0 { fail Unsupported { what: "the line of a node that was taken out" } }
+    if e.lines.len() == 0 || e.lines[0] != o.from { e.find_lines(o.from)? }
+    // the last line that starts before it
+    let lo: u64 = 0
+    let hi: u64 = e.lines.len()
+    while lo + 1 < hi {
+        let mid: u64 = (lo + hi) / 2
+        if e.lines[mid] <= pos { lo = mid } else { hi = mid }
+    }
+    let col: i64 = 1
+    let b: [u8] = e.src.view_range(e.lines[lo].to_u64(), pos.to_u64())
+    for i in 0..b.len { if b[i] & 0xc0 != 0x80 { col += 1 } }
+    Spot { line: o.line.to_i64() + lo.to_i64(), col: col }
+}
+
+/// Where lines start, beginning with the first one of a file.
+priv fn Eval.find_lines(mut e: Eval, from: u32) fails { Unsupported } {
+    e.lines.clear()
+    e.lines.push(from)
+    let b: [u8] = e.src.view_of()
+    for i in from.to_u64()..b.len {
+        let c: u8 = b[i]
+        if c == '\n' { e.lines.push(i.to_u32() + 1) }
+        else if (c == '\r' && (i + 1 == b.len || b[i + 1] != '\n')) || (c == 0xc2 && i + 1 < b.len && b[i + 1] == 0x85)
+            || (c == 0xe2 && i + 2 < b.len && b[i + 1] == 0x80 && (b[i + 2] == 0xa8 || b[i + 2] == 0xa9)) {
+            fail Unsupported { what: "line numbers with odd line breaks" }
+        }
+    }
+}
+
+// Aliases and merge keys.
+
+/// Puts what aliases and merge keys stand for in their place. yq's `explodeNode`
+pub fn Eval.explode(mut e: Eval, id: u32) fails { Bad, Unsupported } {
+    if e.t.nodes[id].extra != 0 {
+        let x: yaml.Extra = e.t.extra(id)
+        x.anchor = yaml.Text {}
+        e.t.set_extra(id, x)
+    }
+    match e.kind(id) {
+        .Scalar => {}
+        .Seq => {
+            let k: u32 = e.first(id)
+            while k != 0 { e.explode(k)?; k = e.next(k) }
+        }
+        .Alias => {
+            let to: u32 = e.t.nodes[id].child
+            if to == 0 { return }
+            let n: yaml.Node = e.t.nodes[to]
+            e.t.nodes[id].child = 0
+            e.t.nodes[id].kind = n.kind
+            e.t.nodes[id].style = n.style
+            e.t.nodes[id].tag = n.tag
+            e.t.nodes[id].text = n.text
+            let w: Tail = Tail { parent: id }
+            e.add_all(mut w, to)
+        }
+        .Map => {
+            let k: u32 = e.first(id)
+            while k != 0 && !e.value(k).eq("<<") { k = e.next(e.next(k)) }
+            if k != 0 { return if e.merge_to_spec { e.expand_merge(id)? } else { e.expand_merge_old(id)? } }
+            k = e.first(id)
+            while k != 0 { e.explode(k)?; k = e.next(k) }
+        }
+    }
+}
+
+/// yq's `fixedReconstructAliasedMap`: keys that are there win
+priv fn Eval.expand_merge(mut e: Eval, map: u32) fails { Bad, Unsupported } {
+    let old: Vec<u32> = e.children(map)
+    let new: Vec<u32> = []
+    for i in 0..old.len() / 2 {
+        let k: u32 = old[i * 2]
+        let v: u32 = old[i * 2 + 1]
+        if e.tag(k) != yaml.TAG_MERGE {
+            e.explode(k)?
+            e.explode(v)?
+            new.push(k)
+            new.push(v)
+            continue
+        }
+        let from: u32 = e.target(v)
+        let items: Vec<u32> = if e.kind(from) is .Seq { e.children(from) } else { [from] }
+        for j in 0..items.len() {
+            let to: u32 = e.target(items[j])
+            if to == 0 { fail Unsupported { what: "an alias that points nowhere" } }
+            let item: u32 = e.twin(to)
+            e.explode(item)?
+            if !(e.kind(item) is .Map) {
+                fail Bad { msg: "can only use merge anchors with maps (!!map) or sequences (!!seq) of maps, but got sequence containing ${e.tag_name(item)}" }
+            }
+            let pairs: Vec<u32> = e.children(item)
+            let have: u64 = new.len()
+            for p in 0..pairs.len() / 2 {
+                let name: u32 = pairs[p * 2]
+                if e.has_key(old, old.len(), name) || e.has_key(new, have, name) { continue }
+                new.push(name)
+                new.push(pairs[p * 2 + 1])
+            }
+        }
+    }
+    e.t.nodes[map].child = 0
+    let w: Tail = Tail { parent: map }
+    for i in 0..new.len() { e.t.nodes[new[i]].parent = map; e.link(mut w, new[i]) }
+}
+
+/// Is one of the keys in the first `n` of `list` the same as `key`?
+priv fn Eval.has_key(e: Eval, list: Vec<u32>, n: u64, key: u32) -> bool {
+    for i in 0..n / 2 { if e.value(list[i * 2]).eq(e.value(key)) { return true } }
+    false
+}
+
+/// yq's `reconstructAliasedMap`: the last one wins
+priv fn Eval.expand_merge_old(mut e: Eval, map: u32) fails { Bad, Unsupported } {
+    let old: Vec<u32> = e.children(map)
+    let new: Vec<u32> = []
+    for i in 0..old.len() / 2 {
+        let k: u32 = old[i * 2]
+        let v: u32 = old[i * 2 + 1]
+        if !e.value(k).eq("<<") { e.override_entry(old, k, v, i * 2, mut new)?; continue }
+        if e.kind(v) is .Seq {
+            let items: Vec<u32> = e.children(v)
+            let j: u64 = items.len()
+            // yq uses the index in this list where it should be the one in the map
+            while j > 0 { j -= 1; e.apply_alias(old, items[j], j, mut new)? }
+        } else { e.apply_alias(old, v, i * 2, mut new)? }
+    }
+    e.t.nodes[map].child = 0
+    let w: Tail = Tail { parent: map }
+    for i in 0..new.len() / 2 { e.add_pair(mut w, new[i * 2], new[i * 2 + 1]) }
+}
+
+@inline
+priv fn Eval.has_target(e: Eval, id: u32) -> bool { e.kind(id) is .Alias && e.t.nodes[id].child != 0 }
+
+priv fn Eval.apply_alias(mut e: Eval, old: Vec<u32>, alias: u32, start: u64, mut new: Vec<u32>) fails { Bad, Unsupported } {
+    if !e.has_target(alias) { return }
+    let to: u32 = e.target(alias)
+    if !(e.kind(to) is .Map) {
+        fail Bad { msg: "can only use merge anchors with maps (!!map) or sequences (!!seq) of maps, but got sequence containing ${e.tag_name(to)}" }
+    }
+    let pairs: Vec<u32> = e.children(to)
+    for i in 0..pairs.len() / 2 { e.override_entry(old, pairs[i * 2], pairs[i * 2 + 1], start, mut new)? }
+}
+
+priv fn Eval.override_entry(mut e: Eval, old: Vec<u32>, key: u32, value: u32, start: u64, mut new: Vec<u32>)
+    fails { Bad, Unsupported } {
+    e.explode(value)?
+    if !e.has_target(key) {
+        for i in 0..new.len() / 2 {
+            let k: u32 = new[i * 2]
+            if !e.has_target(k) && e.value(k).eq(e.value(key)) { new[i * 2 + 1] = value; return }
+        }
+    }
+    let i: u64 = start + 2
+    while i < old.len() {
+        // it comes again later
+        if !e.has_target(old[i]) && e.value(old[i]).eq(e.value(key)) { return }
+        i += 2
+    }
+    e.explode(key)?
+    new.push(key)
+    new.push(value)
+}

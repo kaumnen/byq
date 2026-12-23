@@ -1,0 +1,344 @@
+/// Tokens of an expression, by the rules of yq's `lexer_participle.go`.
+///
+/// The first rule that matches wins, not the longest, and a word can end anywhere:
+/// `ascii_downcase` is `as` and then an error, `keysdel` is `keys` and `del`.
+namespace byq
+
+@derive(Copy, Eq)
+priv enum LexKind {
+    Operator
+    Open, Close
+    OpenList
+    /// `]`, or `]?` with the flag `OPTIONAL`
+    CloseList
+    /// `.[`
+    OpenDotList
+    OpenObject, CloseObject
+}
+
+/// The words of an `if` block. `If` is on an `Open`, `End` on a `Close`.
+@derive(Copy, Eq)
+priv enum LexStep { None, If, Then, Elif, Else, End }
+
+@derive(Copy)
+priv struct LexToken {
+    priv kind: LexKind = .Operator
+    priv step: LexStep = .None
+    priv exp: Exp = Exp {}
+}
+
+@inline(always)
+priv fn lex_is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Go's `\s`
+@inline(always)
+priv fn lex_is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x0c }
+
+@inline
+priv fn lex_has(s: [u8], at: u64, c: u8) -> bool { at < s.len && s[at] == c }
+
+priv fn lex_skip_blanks(s: [u8], from: u64) -> u64 {
+    let at: u64 = from
+    while at < s.len && lex_is_blank(s[at]) { at += 1 }
+    at
+}
+
+priv fn lex_skip_digits(s: [u8], from: u64) -> u64 {
+    let at: u64 = from
+    while at < s.len && lex_is_digit(s[at]) { at += 1 }
+    at
+}
+
+priv fn lex_op(op: Op) -> LexToken { LexToken { exp: Exp { op: op } } }
+
+priv fn lex_all(s: [u8], mut t: yaml.Tree) -> Vec<LexToken> fails { Bad, Unsupported } {
+    let out: Vec<LexToken> = Vec.with_capacity<LexToken>(s.len / 3 + 4)
+    let at: u64 = 0
+    while at < s.len {
+        if s[at] == '#' {
+            while at < s.len && s[at] != '\n' { at += 1 }
+            continue
+        }
+        let word: u64 = lex_skip_blanks(s, at)
+        if lex_compare(s, word) is .Some(found) {
+            out.push(found.0)
+            at = lex_skip_blanks(s, found.1)
+            continue
+        }
+        if word > at {
+            // these two only go with a comparison
+            for i in at..word {
+                if s[i] == '\r' || s[i] == 0x0c { fail lex_bad(s, i) }
+            }
+            at = word
+            continue
+        }
+        out.push(lex_next(s, mut at, mut t)?)
+    }
+    out
+}
+
+@cold
+priv fn lex_bad(s: [u8], at: u64) -> Bad {
+    let rest: str = std.text.from_utf8_lossy(s[at..std.num.min(at + 16, s.len)])
+    Bad { msg: "invalid expression at '$rest'" }
+}
+
+/// `==`, `!=`, `>=`, `<=`, `>` or `<`, and where it ends
+priv fn lex_compare(s: [u8], at: u64) -> Option<(LexToken, u64)> {
+    if at >= s.len { return .None }
+    let c: u8 = s[at]
+    let equal: bool = lex_has(s, at + 1, '=')
+    if c == '=' || c == '!' {
+        if !equal { return .None }
+        return .Some((lex_op(if c == '=' { .Equals } else { .NotEquals }), at + 2))
+    }
+    if c != '>' && c != '<' { return .None }
+    let flags: u32 = if c == '>' { GREATER } else { 0 }
+    if !equal { return .Some((LexToken { exp: Exp { op: .Compare, flags: flags } }, at + 1)) }
+    .Some((LexToken { exp: Exp { op: .Compare, flags: flags | OR_EQUAL } }, at + 2))
+}
+
+priv fn lex_next(s: [u8], mut at: u64, mut t: yaml.Tree) -> LexToken fails { Bad, Unsupported } {
+    let from: u64 = at
+    at += 1
+    match s[from] {
+        '(' => LexToken { kind: .Open }
+        ')' => LexToken { kind: .Close }
+        '[' => LexToken { kind: .OpenList }
+        ']' => {
+            let optional: bool = lex_has(s, at, '?')
+            if optional { at += 1 }
+            LexToken { kind: .CloseList, exp: Exp { flags: if optional { OPTIONAL } else { 0 } } }
+        }
+        '{' => LexToken { kind: .OpenObject }
+        '}' => LexToken { kind: .CloseObject }
+        ',' => lex_op(.Union)
+        ';' => lex_op(.Block)
+        '%' => lex_op(.Modulo)
+        ':' => {
+            at = lex_skip_blanks(s, at)
+            lex_op(.CreateMap)
+        }
+        '.' => lex_dot(s, mut at, mut t)
+        '|' => if lex_has(s, at, '=') { lex_assign(s, mut at, true) } else { lex_op(.Pipe) }
+        '=' => {
+            at = from
+            lex_assign(s, mut at, false)
+        }
+        '*' => lex_multiply(s, mut at)
+        '/' => lex_double(s, mut at, '/', .Alternative, .Divide)
+        '+' => lex_double(s, mut at, '=', .AddAssign, .Add)
+        '-' => {
+            if at < s.len && lex_is_digit(s[at]) {
+                at = from
+                return lex_number(s, mut at, mut t)?
+            }
+            lex_double(s, mut at, '=', .SubtractAssign, .Subtract)
+        }
+        '$' => {
+            while at < s.len && lex_in_name(s[at]) { at += 1 }
+            if at == from + 1 { fail lex_bad(s, from) }
+            LexToken { exp: Exp { op: .Variable, text: t.keep(s[from + 1..at]) } }
+        }
+        '"' => lex_string(s, mut at, mut t)?
+        '~' => lex_value(s[from..at], yaml.TAG_NULL, mut t)
+        _ => {
+            at = from
+            if lex_is_digit(s[from]) { lex_number(s, mut at, mut t)? } else { lex_word(s, mut at, mut t)? }
+        }
+    }
+}
+
+priv fn lex_double(s: [u8], mut at: u64, second: u8, long: Op, short: Op) -> LexToken {
+    if !lex_has(s, at, second) { return lex_op(short) }
+    at += 1
+    lex_op(long)
+}
+
+priv fn lex_in_name(c: u8) -> bool {
+    lex_is_digit(c) || (c | 0x20) >= 'a' && (c | 0x20) <= 'z' || c == '_' || c == '-'
+}
+
+/// `=` or the `=` of `|=`, with any number of `c` behind it
+priv fn lex_assign(s: [u8], mut at: u64, update: bool) -> LexToken {
+    at += 1
+    let flags: u32 = KEEP_ANCHOR
+    while lex_has(s, at, 'c') {
+        flags |= CLOBBER_TAGS
+        at += 1
+    }
+    LexToken { exp: Exp { op: .Assign, update: update, flags: flags } }
+}
+
+priv fn lex_multiply(s: [u8], mut at: u64) -> LexToken {
+    let op: Op = .Multiply
+    if lex_has(s, at, '=') {
+        op = .MultiplyAssign
+        at += 1
+    }
+    let flags: u32 = NO_ALIAS | EXACT
+    while at < s.len {
+        match s[at] {
+            '+' => { flags |= APPEND }
+            '?' => { flags |= NO_CREATE }
+            'n' => { flags |= ONLY_NULL }
+            'd' => { flags |= DEEP_ARRAYS }
+            'c' => { flags |= CLOBBER_TAGS }
+            // yq takes this one too, and it means nothing
+            '|' => {}
+            _ => { break }
+        }
+        at += 1
+    }
+    LexToken { exp: Exp { op: op, flags: flags } }
+}
+
+priv fn lex_ends_path(c: u8) -> bool {
+    match c {
+        ' ' | ';' | '}' | '{' | ':' | '[' | ']' | ',' | '|' | '.' | '(' | ')' | '=' | '\n' | '!' => true
+        _ => false
+    }
+}
+
+/// `at` is behind the first dot.
+priv fn lex_dot(s: [u8], mut at: u64, mut t: yaml.Tree) -> LexToken {
+    let from: u64 = at
+    if lex_has(s, at, '[') {
+        at += 1
+        return LexToken { kind: .OpenDotList }
+    }
+    if lex_has(s, at, '.') {
+        let keys: bool = lex_has(s, at + 1, '.')
+        at += if keys { 2 } else { 1 }
+        return LexToken { exp: Exp { op: .Descend, flags: if keys { NO_ALIAS | WITH_KEYS } else { NO_ALIAS } } }
+    }
+    if lex_has(s, at, '"') {
+        let end: u64 = at + 1
+        while end < s.len && s[end] != ' ' && s[end] != '"' { end += 1 }
+        if end > at + 1 && lex_has(s, end, '"') {
+            let optional: bool = lex_has(s, end + 1, '?')
+            at = if optional { end + 2 } else { end + 1 }
+            return lex_path(s[from + 1..end], optional, mut t)
+        }
+    }
+    while at < s.len && !lex_ends_path(s[at]) { at += 1 }
+    if at == from { return lex_op(.Dot) }
+    let optional: bool = s[at - 1] == '?'
+    lex_path(s[from..if optional { at - 1 } else { at }], optional, mut t)
+}
+
+priv fn lex_path(key: [u8], optional: bool, mut t: yaml.Tree) -> LexToken {
+    LexToken { exp: Exp { op: .Path, text: t.keep(key), flags: if optional { OPTIONAL } else { 0 } } }
+}
+
+priv fn lex_value(b: [u8], tag: u16, mut t: yaml.Tree) -> LexToken {
+    let text: yaml.Text = t.keep(b)
+    LexToken { exp: Exp { op: .Value, node: t.add(yaml.Node { text: text, tag: tag }) } }
+}
+
+/// Go's `strconv.ParseInt`, `digits` has nothing else in it.
+priv fn lex_int(digits: [u8], base: u64, negative: bool) -> i64 fails { Bad } {
+    let max: u64 = if negative { 1u64 << 63 } else { (1u64 << 63) - 1 }
+    let v: u64 = 0
+    for c in digits {
+        let d: u64 = if lex_is_digit(c) { (c - '0').to_u64() } else { ((c | 0x20) - 'a').to_u64() + 10 }
+        if v > (max - d) / base { fail Bad { msg: "number out of range" } }
+        v = v * base + d
+    }
+    if !negative { return v.to_i64() }
+    if v == max { std.i64.MIN } else { 0 - v.to_i64() }
+}
+
+/// Behind `at` is a digit, or a minus and a digit.
+priv fn lex_number(s: [u8], mut at: u64, mut t: yaml.Tree) -> LexToken fails { Bad } {
+    let from: u64 = at
+    if s[from] == '0' && (lex_has(s, from + 1, 'x') || lex_has(s, from + 1, 'X')) {
+        let end: u64 = from + 2
+        while end < s.len && (lex_is_digit(s[end]) || (s[end] | 0x20) >= 'a' && (s[end] | 0x20) <= 'f') { end += 1 }
+        if end > from + 2 {
+            at = end
+            let _: i64 = lex_int(s[from + 2..end], 16, false)?
+            return lex_value(s[from..end], yaml.TAG_INT, mut t)
+        }
+    }
+    let negative: bool = s[from] == '-'
+    let digits: u64 = if negative { from + 1 } else { from }
+    let end: u64 = lex_float_end(s, digits)
+    if end > 0 {
+        at = end
+        let v: f64 = std.num.parse_f64_bytes(s[from..end]) catch { std.Malformed { .. } => fail lex_bad(s, from) }
+        if v.abs().to_bits() >= std.f64.INF { fail Bad { msg: "number out of range" } }
+        return lex_value(s[from..end], yaml.TAG_FLOAT, mut t)
+    }
+    at = lex_skip_digits(s, digits)
+    let _: i64 = lex_int(s[digits..at], 10, negative)?
+    lex_value(s[from..at], yaml.TAG_INT, mut t)
+}
+
+/// Where `[1-9](\.\d+)?[Ee][-+]?\d+` or `\d+\.\d+` ends, 0 when it is neither.
+/// So there is only one digit before the dot when there is an exponent.
+priv fn lex_float_end(s: [u8], from: u64) -> u64 {
+    let whole: u64 = lex_skip_digits(s, from)
+    let end: u64 = whole
+    if lex_has(s, whole, '.') {
+        end = lex_skip_digits(s, whole + 1)
+        if end == whole + 1 { return 0 }
+    }
+    if whole == from + 1 && s[from] != '0' && (lex_has(s, end, 'e') || lex_has(s, end, 'E')) {
+        let at: u64 = if lex_has(s, end + 1, '-') || lex_has(s, end + 1, '+') { end + 2 } else { end + 1 }
+        let last: u64 = lex_skip_digits(s, at)
+        if last > at { return last }
+    }
+    if end > whole { end } else { 0 }
+}
+
+/// `at` is behind the first quote.
+priv fn lex_string(s: [u8], mut at: u64, mut t: yaml.Tree) -> LexToken fails { Bad, Unsupported } {
+    let from: u64 = at
+    while at < s.len && s[at] != '"' {
+        if s[at] == '\\' {
+            at += 1
+            if lex_has(s, at, '\n') { fail lex_bad(s, from - 1) }
+        }
+        at += 1
+    }
+    if at >= s.len { fail lex_bad(s, from - 1) }
+    let text: yaml.Text = lex_unescape(s[from..at], mut t)?
+    at += 1
+    LexToken { exp: Exp { op: .Interpolate, text: text } }
+}
+
+/// yq's `processEscapeCharacters`: an escape it does not know stays as it is, and so does `\\(`.
+priv fn lex_unescape(b: [u8], mut t: yaml.Tree) -> yaml.Text fails { Unsupported } {
+    // Go would put U+FFFD there
+    if !b.is_valid_utf8() { fail Unsupported { what: "strings that are not UTF-8" } }
+    let slash: u64 = std.bytes.find_byte(b, 0, b.len, '\\')
+    if slash == b.len { return t.keep(b) }
+    let start: u64 = t.side.len()
+    t.side.push_bytes(b[..slash])
+    let i: u64 = slash
+    while i < b.len {
+        let c: u8 = b[i]
+        i += 1
+        if c != '\\' || i == b.len {
+            t.side.push_byte(c)
+            continue
+        }
+        let plain: u8 = match b[i] {
+            '\\' => {
+                if lex_has(b, i + 1, '(') { t.side.push_byte('\\') }
+                '\\'
+            }
+            '"' => '"', 'n' => '\n', 't' => '\t', 'r' => '\r', 'f' => 0x0c, 'v' => 0x0b, 'b' => 0x08, 'a' => 0x07
+            _ => 0
+        }
+        if plain == 0 {
+            t.side.push_byte(c)
+            continue
+        }
+        t.side.push_byte(plain)
+        i += 1
+    }
+    yaml.Text { at: start.to_u32() | yaml.SIDE, len: (t.side.len() - start).to_u32() }
+}

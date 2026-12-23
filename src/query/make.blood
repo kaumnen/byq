@@ -63,6 +63,7 @@ priv fn calc(mut e: Eval, c: Ctx, x: Exp, l: u32, r: u32) -> u32 needs { World }
             l
         }
         .Multiply => e.multiply(c, l, r, x.flags)?
+        .Contains => calc_contains(mut e, l, r)?
         _ => calc_more(mut e, c, x, l, r)?
     }
 }
@@ -162,7 +163,7 @@ priv fn op_create_map(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails 
         let v: Tail = Tail { parent: maps }
         for k in 0..r.len {
             let map: u32 = e.pool[r.at + k]
-            if home.doc != 0 || home.file != 0 { e.set_origin(map, yaml.Origin { doc: home.doc, file: home.file }) }
+            if home.line != 0 { e.set_origin(map, yaml.Origin { doc: home.doc, file: home.file, from: home.from, line: home.line }) }
             e.link_item(mut v, map)
         }
         e.link_item(mut w, maps)
@@ -323,7 +324,6 @@ priv fn Eval.merge(mut e: Eval, to: Ctx, r: u32, flags: u32) fails { Bad, Unsupp
     let end: u64 = e.pool.len()
     for i in mark..end {
         let k: u32 = e.pool[i]
-        if e.tag(k) == yaml.TAG_MERGE { continue }
         let s: Step = e.step(k) ?? Step {}
         let from: u64 = e.pool.len()
         let only_keys: u32 = if e.t.nodes[k].key == yaml.IS_KEY { WITH_KEYS | NO_VALUES } else { 0 }
