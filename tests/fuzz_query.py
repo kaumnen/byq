@@ -9,7 +9,7 @@ from run import HERE, UNSUPPORTED, argv, execute, verdict
 
 TIMEOUT = 4
 ENV = {"NAME": "cat", "NUM": "3", "MAP": "{a: 1, b: [x]}"}
-FLAGS = ["ea", "-o json", "-o json -I 0", "-N", "-r=false", "-P", "--yaml-fix-merge-anchor-to-spec", "-I4", "-0", "-e"]
+FLAGS = ["ea", "-o json", "-o json -I 0", "-N", "-r=false", "-P", "--yaml-fix-merge-anchor-to-spec", "-I4", "-0", "-e", "-C"]
 DOCS = [
     """# about
 name: web  # the name
