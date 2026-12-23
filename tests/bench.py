@@ -2,7 +2,7 @@
 """Time a binary and similar tools on 11 MB of yaml: bench.py BINARY
 
 Downloads the tools into .cache, prints the table of the readme."""
-import hashlib, io, json, os, platform, shutil, subprocess, sys, tarfile, tempfile, time, urllib.request, zipfile
+import hashlib, io, json, os, platform, subprocess, sys, tarfile, tempfile, time, urllib.request, zipfile
 
 import fetch
 
@@ -28,14 +28,11 @@ TOOLS = {
         "dasel": (DASEL + "linux_amd64", "faa0c23edcd91c400a9ce401a0b2ab0840a969b0c287fef6a79db498e0724001"),
     },
 }
-# needs jq
-PYTHON_YQ = ["yq==4.4.5", "PyYAML==6.0.5", "xmltodict==1.1.1", "tomlkit==0.15.3", "argcomplete==3.9.3"]
 NAMES = {
     "jaq": "[jaq](https://github.com/01mf02/jaq) 3.2.0",
     "gojq": "[gojq](https://github.com/itchyny/gojq) 0.12.21",
     "dasel": "[dasel](https://github.com/TomWright/dasel) 3.12.1",
     "yq": f"[yq](https://github.com/mikefarah/yq) {fetch.VERSION}",
-    "yq, python": "[yq](https://github.com/kislyuk/yq) 4.4.5, python",
 }
 READ, CHANGE = ".info.version", '.info.version = "2"'
 TASKS = {
@@ -45,7 +42,6 @@ TASKS = {
         "gojq": ["--yaml-input", READ],
         "dasel": ["-i", "yaml", "-o", "json", READ[1:]],
         "yq": [READ],
-        "yq, python": [READ],
     },
     "change a value": {
         "uq": [CHANGE],
@@ -53,7 +49,6 @@ TASKS = {
         "gojq": ["--yaml-input", "--yaml-output", CHANGE],
         "dasel": ["-i", "yaml", "-o", "yaml", "--root", CHANGE[1:]],
         "yq": [CHANGE],
-        "yq, python": ["-Y", CHANGE],
     },
     "to json": {
         "uq": ["-o", "json", "."],
@@ -61,7 +56,6 @@ TASKS = {
         "gojq": ["--yaml-input", "."],
         "dasel": ["-i", "yaml", "-o", "json"],
         "yq": ["-o", "json", "."],
-        "yq, python": ["."],
     },
 }
 
@@ -83,15 +77,6 @@ def download(name, url, sha):
             f.write(data)
         os.chmod(path + ".tmp", 0o755)
         os.replace(path + ".tmp", path)
-    return path
-
-
-def python_yq():
-    venv = os.path.join(DIR, "venv")
-    path = os.path.join(venv, "bin", "yq")
-    if not os.path.exists(path):
-        subprocess.run([sys.executable, "-m", "venv", "--clear", venv], check=True)
-        subprocess.run([os.path.join(venv, "bin", "pip"), "install", "-q", "--disable-pip-version-check", "--no-deps", *PYTHON_YQ], check=True)
     return path
 
 
@@ -126,10 +111,6 @@ def main():
     bins = {"uq": os.path.abspath(sys.argv[1])}
     bins.update((name, download(name, *where)) for name, where in TOOLS[system].items())
     bins["yq"] = fetch.yq()
-    if shutil.which("jq"):
-        bins["yq, python"] = python_yq()
-    else:
-        print("no jq, skipping the python yq", file=sys.stderr)
 
     best, notes = {}, []
     with tempfile.TemporaryDirectory() as tmp:

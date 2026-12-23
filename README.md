@@ -9,10 +9,10 @@ An extremely fast command line processor for yaml, json, xml, toml and more, wri
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/speed-dark.svg">
-    <img src="docs/speed-light.svg" alt="uq is the fastest of six tools at reading a value, changing a value and converting to json, the numbers are in the table below" width="720">
+    <img src="docs/speed-light.svg" alt="uq is the fastest of five tools at reading a value, changing a value and converting to json, the numbers are in the table below" width="720">
   </picture>
 </p>
-<p align="center"><i>11 MB of yaml on an M1 Pro, the cut bars are too long to show</i></p>
+<p align="center"><i>11 MB of yaml on an M1 Pro</i></p>
 
 - queries, edits, merges and converts files
 - keeps comments, anchors and the order of keys
@@ -68,20 +68,19 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 | [gojq](https://github.com/itchyny/gojq) 0.12.21 | 378 ms | 1.0 s | 421 ms |
 | [dasel](https://github.com/TomWright/dasel) 3.12.1 | 426 ms | 975 ms | 612 ms |
 | [yq](https://github.com/mikefarah/yq) 4.55.1 | 349 ms | 781 ms | 804 ms |
-| [yq](https://github.com/kislyuk/yq) 4.4.5, python | 2.3 s | 15.7 s | 2.6 s |
 
-The file is [GitHub's OpenAPI description](https://github.com/github/rest-api-description). `python3 tests/bench.py ./uq` downloads all of this and measures it on your machine. On small files all of them take a few milliseconds, the python one 50.
+The file is [GitHub's OpenAPI description](https://github.com/github/rest-api-description). `python3 tests/bench.py ./uq` downloads all of this and measures it on your machine. On small files all of them take a few milliseconds.
 
-| | uq | jaq | gojq | dasel | yq | yq, python |
-|---|:-:|:-:|:-:|:-:|:-:|:-:|
-| keeps comments | ✓ | | | | ✓ | ✓ |
-| edits files in place | ✓ | ✓ | | | ✓ | ✓ |
-| xml, toml | ✓ | ✓ | | ✓ | ✓ | ✓ |
-| csv | ✓ | ✓ | | ✓ | ✓ | |
-| ini | ✓ | | | ✓ | ✓ | |
-| lua, properties | ✓ | | | | ✓ | |
-| hcl (terraform) | writes | | | ✓ | ✓ | |
-| jq's whole language | | ✓ | ✓ | | | ✓ |
+| | uq | jaq | gojq | dasel | yq |
+|---|:-:|:-:|:-:|:-:|:-:|
+| keeps comments | ✓ | | | | ✓ |
+| edits files in place | ✓ | ✓ | | | ✓ |
+| xml, toml | ✓ | ✓ | | ✓ | ✓ |
+| csv | ✓ | ✓ | | ✓ | ✓ |
+| ini | ✓ | | | ✓ | ✓ |
+| lua, properties | ✓ | | | | ✓ |
+| hcl (terraform) | writes | | | ✓ | ✓ |
+| jq's whole language | | ✓ | ✓ | | |
 
 ## GitHub Actions
 
