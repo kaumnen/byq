@@ -11,7 +11,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/speed-dark.svg">
-    <img src="docs/speed-light.svg" alt="uq is the fastest of five tools at reading a value, changing a value and converting to json, the numbers are in the table below" width="720">
+    <img src="docs/speed-light.svg" alt="Time for 11 MB of yaml. read a value: uq 47 ms, jaq 146 ms, yq 348 ms, gojq 380 ms, dasel 415 ms; change a value: uq 81 ms, jaq 212 ms, yq 784 ms, dasel 993 ms, gojq 1.0 s; to json: uq 63 ms, jaq 208 ms, gojq 417 ms, dasel 598 ms, yq 795 ms" width="720">
   </picture>
 </p>
 <p align="center"><i>11 MB of yaml on an M1 Pro</i></p>
@@ -63,26 +63,17 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 
 ## Compared
 
-| | read a value | change a value | to json |
-|---|---:|---:|---:|
-| **uq** | **47 ms** | **80 ms** | **64 ms** |
-| [jaq](https://github.com/01mf02/jaq) 3.2.0 | 145 ms | 211 ms | 209 ms |
-| [gojq](https://github.com/itchyny/gojq) 0.12.21 | 378 ms | 1.0 s | 421 ms |
-| [dasel](https://github.com/TomWright/dasel) 3.12.1 | 426 ms | 975 ms | 612 ms |
-| [yq](https://github.com/mikefarah/yq) 4.55.1 | 349 ms | 781 ms | 804 ms |
+| | memory | size | keeps comments | edits in place | formats besides yaml and json |
+|---|---:|---:|:-:|:-:|---|
+| **uq** | **52 MB** | **1.8 MB** | ✓ | ✓ | toml, xml, csv, tsv, ini, lua, properties, writes hcl |
+| [jaq](https://github.com/01mf02/jaq) 3.2.0 | 148 MB | 3.9 MB | | ✓ | toml, xml, csv, tsv, cbor |
+| [gojq](https://github.com/itchyny/gojq) 0.12.21 | 897 MB | 5.8 MB | | | |
+| [dasel](https://github.com/TomWright/dasel) 3.12.1 | 1.1 GB | 12 MB | | | toml, xml, csv, ini, hcl |
+| [yq](https://github.com/mikefarah/yq) 4.55.1 | 1.0 GB | 15 MB | ✓ | ✓ | toml, xml, csv, tsv, ini, lua, properties, hcl |
 
-The file is [GitHub's OpenAPI description](https://github.com/github/rest-api-description). `python3 tests/bench.py ./uq` downloads all of this and measures it on your machine. On small files all of them take a few milliseconds.
+The file here and in the chart is [GitHub's OpenAPI description](https://github.com/github/rest-api-description), 11 MB of yaml. Memory is what changing one value in it takes. `python3 tests/bench.py ./uq` measures it all on your machine.
 
-| | uq | jaq | gojq | dasel | yq |
-|---|:-:|:-:|:-:|:-:|:-:|
-| keeps comments | ✓ | | | | ✓ |
-| edits files in place | ✓ | ✓ | | | ✓ |
-| xml, toml | ✓ | ✓ | | ✓ | ✓ |
-| csv | ✓ | ✓ | | ✓ | ✓ |
-| ini | ✓ | | | ✓ | ✓ |
-| lua, properties | ✓ | | | | ✓ |
-| hcl (terraform) | writes | | | ✓ | ✓ |
-| jq's whole language | | ✓ | ✓ | | |
+On small files every tool takes a few milliseconds. For all of jq's language use jaq or gojq.
 
 ## GitHub Actions
 

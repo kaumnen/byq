@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Time a binary and similar tools on 11 MB of yaml: bench.py BINARY
 
-Downloads the tools into .cache, prints the table of the readme."""
+Downloads the tools into .cache, prints times for chart.py, memory and sizes."""
 import hashlib, io, json, os, platform, subprocess, sys, tarfile, tempfile, time, urllib.request, zipfile
 
 import fetch
@@ -83,11 +83,17 @@ def download(name, url, sha):
 def run(argv, source, out):
     with open(source, "rb") as i, open(out, "wb") as o:
         start = time.perf_counter()
-        p = subprocess.run(argv, stdin=i, stdout=o, stderr=subprocess.PIPE)
+        p = subprocess.Popen(argv, stdin=i, stdout=o)
+        _, status, usage = os.wait4(p.pid, 0)
         took = time.perf_counter() - start
+    p.returncode = os.waitstatus_to_exitcode(status)
     if p.returncode:
-        sys.exit(f"{' '.join(argv)}: exit {p.returncode} {p.stderr.decode(errors='replace')[:500]}")
-    return took
+        sys.exit(f"{' '.join(argv)}: exit {p.returncode}")
+    return took, usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+
+
+def megabytes(n):
+    return f"{n / 1e9:.1f} GB" if n >= 1e9 else f"{n / 1e6:.0f} MB" if n >= 1e7 else f"{n / 1e6:.1f} MB"
 
 
 def result(task, out, yq):
@@ -112,7 +118,7 @@ def main():
     bins.update((name, download(name, *where)) for name, where in TOOLS[system].items())
     bins["yq"] = fetch.yq()
 
-    best, notes = {}, []
+    best, memory, notes = {}, {}, []
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "out")
         for task, args in TASKS.items():
@@ -120,9 +126,10 @@ def main():
             # one run each in turns, so that a slow moment does not hit only one of them
             while left := [b for b in bins if spent[b] < SECONDS]:
                 for b in left:
-                    took = run([bins[b], *args[b]], source, out)
+                    took, used = run([bins[b], *args[b]], source, out)
                     spent[b] += took
                     best[b, task] = min(took, best.get((b, task), took))
+                    memory[b, task] = min(used, memory.get((b, task), used))
                     if b not in data:
                         data[b] = result(task, out, bins["yq"])
             notes += [(b, task) for b in bins if data[b] != data["yq"]]
@@ -134,6 +141,9 @@ def main():
         if b == "uq":
             cells = [f"**{c}**" for c in cells]
         print(f"| {NAMES.get(b, '**uq**')} | " + " | ".join(cells) + " |")
+    print("\n| | memory to change a value | size |\n|---|---:|---:|")
+    for b in bins:
+        print(f"| {NAMES.get(b, '**uq**')} | {megabytes(memory[b, 'change a value'])} | {megabytes(os.path.getsize(bins[b]))} |")
     if notes:
         print("\nNot the same data as yq: " + ", ".join(f"{b} ({task})" for b, task in notes))
     sys.exit(any(b == "uq" for b, _ in notes))

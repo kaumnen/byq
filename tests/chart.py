@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Draw docs/speed-*.svg from the table that bench.py prints and the readme has: chart.py"""
-import os, re
+"""Draw docs/speed-*.svg from what bench.py prints: bench.py BINARY | chart.py"""
+import os, re, sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # text, quiet text, uq, the others
@@ -16,15 +16,13 @@ def seconds(cell):
 
 
 def table():
-    with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as f:
-        rows = [[c.strip() for c in line.strip("|\n").split("|")] for line in f if re.search(r"read a value|\d m?s\b.*\|$", line)]
+    rows = [[c.strip() for c in line.strip("|\n").split("|")] for line in sys.stdin if re.search(r"read a value|\d m?s\b.*\|$", line)]
     names = [re.sub(r"\*|\[(.*?)\]\(.*?\) [\d.]+", r"\1", r[0]) for r in rows[1:]]
     return rows[0][1:], [(name, [c.strip("*") for c in r[1:]]) for name, r in zip(names, rows[1:])]
 
 
-def draw(theme):
+def draw(theme, tasks, rows):
     ink, quiet, ours, others = THEMES[theme]
-    tasks, rows = table()
     longest = max(seconds(c) for _, cells in rows for c in cells)
     width, height = COLUMN * len(tasks), TOP + ROW * len(rows) - (ROW - BAR)
     out, said = [], []
@@ -47,4 +45,5 @@ def draw(theme):
     return said
 
 
-print([draw(theme) for theme in THEMES][0])
+data = table()
+print([draw(theme, *data) for theme in THEMES][0])
