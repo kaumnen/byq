@@ -9,7 +9,13 @@ pub struct Opts {
     pub nul: bool = false
     pub exit_status: bool = false
     pub unwrap: bool = true
+    pub output: Format = .Yaml
+    pub input: Format = .Yaml
     pub look: yaml.Look = yaml.Look {}
+    /// spaces for json
+    pub indent: u32 = 2
+    pub pretty: bool = false
+    pub merge_to_spec: bool = false
     pub expr: str = ""
     pub files: Vec<str> = []
 }
@@ -61,16 +67,20 @@ priv fn parse_indent(v: str) -> u32 fails { Bad, Unsupported } {
     let b: [u8] = v
     if b.len > 1 && b[0] == '0' { fail Unsupported { what: "--indent $v" } }
     if b.len > 9 { fail Unsupported { what: "--indent $v" } }
-    let n: u32 = std.num.parse_u32(v) catch { _ => fail Bad { msg: "invalid indent \"$v\"" } }
-    // yq's yaml printer keeps it between 2 and 9
-    if n < 2 { 2 } else if n > 9 { 9 } else { n }
+    std.num.parse_u32(v) catch { _ => fail Bad { msg: "invalid indent \"$v\"" } }
 }
 
-priv fn is_yaml_name(v: str) -> bool { v == "yaml" || v == "y" || v == "yml" }
+priv fn known_format(v: str) -> Option<Format> {
+    match v {
+        "yaml" | "y" | "yml" => .Some(.Yaml)
+        "json" | "j" => .Some(.Json)
+        _ => .None
+    }
+}
 
 priv fn is_other_format(v: str) -> bool {
     match v {
-        "kyaml" | "ky" | "json" | "j" | "props" | "p" | "properties" | "csv" | "c" | "tsv" | "t" | "xml" | "x"
+        "kyaml" | "ky" | "props" | "p" | "properties" | "csv" | "c" | "tsv" | "t" | "xml" | "x"
         | "base64" | "base64url" | "uri" | "toml" | "hcl" | "h" | "tf" | "shell" | "s" | "sh" | "lua" | "l"
         | "ini" | "i" => true
         _ => false
@@ -83,6 +93,8 @@ priv struct Raw {
     priv o: Opts = Opts {}
     priv input: str = ""
     priv output: str = ""
+    priv unwrap: Option<bool> = .None
+    priv expr_file: str = ""
     priv words: Vec<str> = []
 }
 
@@ -90,14 +102,23 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
     match name {
         "output-format" => { r.output = v.clone() }
         "input-format" => { r.input = v.clone() }
-        "indent" => { r.o.look.indent = parse_indent(v)? }
+        "indent" => {
+            r.o.indent = parse_indent(v)?
+            // yq's yaml printer keeps it between 2 and 9
+            r.o.look.indent = std.num.max(std.num.min(r.o.indent, 9), 2)
+        }
+        "tojson" => if parse_bool(name, v)? { r.output = "json" }
+        "prettyPrint" => { r.o.pretty = parse_bool(name, v)? }
+        "expression" => { r.o.expr = v.clone() }
+        "from-file" => { r.expr_file = v.clone() }
+        "yaml-fix-merge-anchor-to-spec" => { r.o.merge_to_spec = parse_bool(name, v)? }
         "null-input" => { r.o.null_input = parse_bool(name, v)? }
         "no-doc" => { r.o.no_doc = parse_bool(name, v)? }
         "nul-output" => { r.o.nul = parse_bool(name, v)? }
         "exit-status" => { r.o.exit_status = parse_bool(name, v)? }
-        "unwrapScalar" => { r.o.unwrap = parse_bool(name, v)? }
+        "unwrapScalar" => { r.unwrap = .Some(parse_bool(name, v)?) }
         "yaml-compact-seq-indent" => { r.o.look.compact = parse_bool(name, v)? }
-        "verbose" | "no-colors" | "yaml-fix-merge-anchor-to-spec" => { let _: bool = parse_bool(name, v)? }
+        "verbose" | "no-colors" => { let _: bool = parse_bool(name, v)? }
         "header-preprocess" | "string-interpolation" => {
             if !parse_bool(name, v)? { fail Unsupported { what: "--$name=$v" } }
         }
@@ -169,7 +190,7 @@ pub fn parse_args(args: Vec<str>) -> Opts needs { std.sys.Fs } fails { Bad, Unsu
         } else { r.words.push(arg) }
     }
     split_words(mut r)?
-    check_formats(r)?
+    check_formats(mut r)?
     r.o
 }
 
@@ -179,35 +200,41 @@ priv fn split_words(mut r: Raw) needs { std.sys.Fs } fails { Bad, Unsupported } 
     let first_is_file: bool = n > 0 && is_file(r.words[0])
     if !r.o.null_input && n < 2 && !first_is_file && is_piped() && (n == 0 || r.words[0] != "-") { r.words.push("-") }
     let at: u64 = 0
-    if first_is_file {
-        if r.words[0].ends_with(".yq") { fail Unsupported { what: "expression files" } }
-    } else if r.words.len() > 0 && r.words[0] != "-" {
-        r.o.expr = r.words[0].clone()
-        at = 1
+    if r.expr_file == "" && first_is_file && r.words[0].ends_with(".yq") { r.expr_file = r.words[0].clone(); at = 1 }
+    if r.expr_file != "" { r.o.expr = read_expression(r.expr_file)? }
+    if r.o.expr == "" && at < r.words.len() && r.words[at] != "-" && !is_file(r.words[at]) {
+        r.o.expr = r.words[at].clone()
+        at += 1
     }
     while at < r.words.len() { r.o.files.push(r.words[at].clone()); at += 1 }
     if r.o.null_input && r.o.files.len() > 0 { fail Bad { msg: "cannot pass files in when using null-input flag" } }
     if !r.o.null_input && r.o.files.len() == 0 { fail Unsupported { what: "printing its help" } }
 }
 
-priv fn check_formats(r: Raw) fails { Bad, Unsupported } {
-    let input: str = r.input.clone()
-    if is_auto(input) {
-        input = "yaml"
-        if r.o.files.len() > 0 {
-            let ext: str = extension(r.o.files[0])
-            if is_other_format(ext) { input = ext }
+priv fn read_expression(path: str) -> str needs { std.sys.Fs } fails { Bad } {
+    try { std.text.replace(std.text.from_utf8_lossy(std.sys.Fs.read(path)?.view_of()), "\r\n", "\n") } catch {
+        std.sys.IoError { kind, .. } => {
+            let why: str = kind.message()
+            fail Bad { msg: "open $path: $why" }
         }
-        if is_auto(r.output) && !is_yaml_name(input) { fail Unsupported { what: "$input files" } }
     }
-    if !is_auto(r.output) && !is_yaml_name(r.output) {
-        if is_other_format(r.output) { fail Unsupported { what: "${r.output} output" } }
-        fail Bad { msg: "unknown format '${r.output}'" }
-    }
-    if !is_yaml_name(input) {
-        if is_other_format(input) { fail Unsupported { what: "$input files" } }
-        fail Bad { msg: "unknown format '$input'" }
-    }
+}
+
+priv fn format_of(v: str, use: str) -> Format fails { Bad, Unsupported } {
+    if known_format(v) is .Some(f) { return f }
+    if is_other_format(v) { fail Unsupported { what: "$v $use" } }
+    fail Bad { msg: "unknown format '$v'" }
+}
+
+priv fn check_formats(mut r: Raw) fails { Bad, Unsupported } {
+    if is_auto(r.input) {
+        let ext: str = if r.o.files.len() > 0 { extension(r.o.files[0]) } else { "" }
+        r.input = if known_format(ext) is .Some(_) || is_other_format(ext) { ext } else { "yaml" }
+        if is_auto(r.output) { r.output = r.input.clone() }
+    } else if is_auto(r.output) { r.output = "yaml" }
+    r.o.output = format_of(r.output, "output")?
+    r.o.input = format_of(r.input, "files")?
+    r.o.unwrap = r.unwrap ?? (r.o.output == Format.Yaml)
 }
 
 /// lower case, without the dot

@@ -7,43 +7,46 @@ priv const MARK: str = "$$yqDocSeparator$$"
 pub struct Printer {
     pub out: std.bytes.Bytes
     priv started: bool = false
-    priv first_file: u64 = 0
-    priv last_doc: u64 = 0
+    priv first_file: u32 = 0
+    priv last_doc: u32 = 0
     /// something other than null and false was printed, for `-e`
     pub matched: bool = false
 }
 
 pub fn Printer.new() -> Printer { Printer { out: std.bytes.Bytes.with_capacity(1 << 16) } }
 
-/// Where a result comes from.
-@derive(Copy)
-pub struct Place {
-    pub file: u64 = 0
-    pub doc: u64 = 0
-}
-
-pub fn Printer.node(mut p: Printer, t: yaml.Tree, src: [u8], root: u32, lead: [u8], at: Place, o: Opts) fails { Bad } {
-    if !p.started { p.started = true; p.first_file = at.file; p.last_doc = at.doc }
-    // yq never moves on from the first file here, so later files get a separator each time
-    if (p.last_doc != at.doc || p.first_file != at.file) && !std.bytes.starts_with(lead, MARK) && !o.no_doc {
-        p.out.push_str("---\n")
-    }
-    p.last_doc = at.doc
+/// Prints one result.
+pub fn Printer.node(mut p: Printer, mut e: Eval, id: u32, o: Opts) fails { Bad, Unsupported } {
+    let home: yaml.Origin = e.home(id)
+    let lead: yaml.Text = e.origin(id).lead
+    if !p.started { p.started = true; p.first_file = home.file; p.last_doc = home.doc }
+    let n: yaml.Node = e.t.nodes[id]
+    let tag: u16 = e.tag(id)
+    if tag != yaml.TAG_NULL && !(tag == yaml.TAG_BOOL && e.value(id).eq("false")) { p.matched = true }
     let from: u64 = p.out.len()
-    put_lead(mut p.out, lead, o)
-    let n: yaml.Node = t.nodes[root]
-    if n.kind is .Scalar {
-        let v: [u8] = t.bytes(src, n.text)
-        let tag: u16 = if n.tag == yaml.TAG_AUTO { yaml.resolve(v) } else { n.tag }
-        if tag != yaml.TAG_NULL && !(tag == yaml.TAG_BOOL && v.eq("false")) { p.matched = true }
-        if o.unwrap {
-            p.out.push_bytes(v)
-            if lead.len == 0 || v.len > 0 { p.out.push_str(if contains(lead, "\r\n") { "\r\n" } else { "\n" }) }
-            return end(mut p, from, o)?
-        }
-    } else if n.tag != yaml.TAG_NULL { p.matched = true }
-    yaml.emit(t, src, root, o.look, mut p.out)?
-    put_lead(mut p.out, t.bytes(src, t.extra(root).foot), o)
+    if o.output == Format.Json {
+        if n.kind is .Scalar && o.unwrap {
+            p.out.push_bytes(e.value(id))
+            p.out.push_byte('\n')
+        } else { fail Unsupported { what: "json output" } }
+        p.last_doc = home.doc
+        end(mut p, from, o)?
+        return
+    }
+    // yq never moves on from the first file here, so later files get a separator each time
+    if (p.last_doc != home.doc || p.first_file != home.file) && !e.text(lead).starts_with(MARK) && !o.no_doc {
+        p.out.push_str("---\n")
+        from += 4
+    }
+    p.last_doc = home.doc
+    put_lead(mut p.out, e.text(lead), o)
+    if n.kind is .Scalar && o.unwrap {
+        p.out.push_bytes(e.value(id))
+        if lead.len == 0 || n.text.len > 0 { p.out.push_str(if contains(e.text(lead), "\r\n") { "\r\n" } else { "\n" }) }
+    } else {
+        yaml.emit(e.t, e.src.view_of(), id, o.look, mut p.out)?
+        put_lead(mut p.out, e.text(e.t.extra(id).foot), o)
+    }
     end(mut p, from, o)?
 }
 

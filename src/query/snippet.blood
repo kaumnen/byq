@@ -1,0 +1,39 @@
+/// Yaml inside of strings.
+namespace byq
+
+/// Reads the first document of `b`, none when there is nothing. yq's `parseSnippet`
+pub fn read_snippet(b: [u8], mut t: yaml.Tree) -> Option<u32> fails { Bad, Unsupported } {
+    let lead: Lead = read_lead(b)
+    let p: yaml.Parser = yaml.Parser.new(lead.from, lead.line)
+    if p.next(b, mut t)? is .Some(id) { return .Some(id) }
+    if lead.text.len() == 0 { return .None }
+    .Some(t.add(yaml.Node { tag: yaml.TAG_NULL }))
+}
+
+/// The tag `b` has as yaml, none when it is not yaml.
+pub fn snippet_tag(b: [u8]) -> Option<u16> fails { Unsupported } {
+    if is_word(b) { return .Some(yaml.resolve(b)) }
+    let t: yaml.Tree = yaml.Tree.new()
+    let root: Option<u32> = try { read_snippet(b, mut t)? } catch {
+        Bad { .. } => .None
+        _ => ?
+    }
+    if root is .Some(id) {
+        let n: yaml.Node = t.nodes[id]
+        if n.tag >= yaml.TAG_OTHER { fail Unsupported { what: "a tag inside of a tagged value" } }
+        return .Some(if n.tag == yaml.TAG_AUTO && n.kind is .Scalar { yaml.resolve(t.bytes(b, n.text)) } else { n.tag })
+    }
+    .None
+}
+
+/// Plain text without anything that yaml looks at.
+priv fn is_word(b: [u8]) -> bool {
+    if b.len == 0 { return false }
+    for i in 0..b.len {
+        let c: u8 = b[i]
+        let fine: bool = (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z') || c == '_'
+            || (i > 0 && (c == '.' || c == '-' || c == '+' || c == '/'))
+        if !fine { return false }
+    }
+    true
+}

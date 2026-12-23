@@ -220,7 +220,7 @@ priv fn print_base64(b: [u8]) -> std.bytes.Bytes {
 priv const CORE_TAG: str = "tag:yaml.org,2002:"
 
 /// By the `TAG_` constants.
-priv const CORE_NAMES: [str; 11] = ["", "!!null", "!!bool", "!!str", "!!int", "!!float", "!!timestamp", "!!seq", "!!map", "!!binary", "!!merge"]
+pub const CORE_NAMES: [str; 11] = ["", "!!null", "!!bool", "!!str", "!!int", "!!float", "!!timestamp", "!!seq", "!!map", "!!binary", "!!merge"]
 
 /// How many bytes of a tag count towards the 128 a short key can have.
 priv fn tag_len(t: Tree, src: [u8], tag: u16) -> u64 {

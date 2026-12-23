@@ -1,0 +1,382 @@
+/// Finds nodes: `.a`, `.[1]`, `.[]`, `..` and slices.
+namespace byq
+
+/// How keys are compared.
+@derive(Copy, Eq)
+priv enum Want { All, Equal, Glob }
+
+/// What an alias stands for in the end.
+pub fn Eval.unalias(e: Eval, id: u32) -> u32 fails { Bad, Unsupported } {
+    let at: u32 = id
+    let steps: u64 = 0
+    while e.kind(at) is .Alias {
+        at = e.t.nodes[at].child
+        steps += 1
+        if at == 0 { fail Unsupported { what: "an alias that points nowhere" } }
+        if steps > e.t.nodes.len() { fail Bad { msg: "alias cycle detected" } }
+    }
+    at
+}
+
+priv fn op_path(mut e: Eval, c: Ctx, x: Exp) -> Ctx fails { Bad, Unsupported } {
+    let from: u64 = e.pool.len()
+    let s: Step = Step { text: x.text }
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        e.traverse(c, id, s, x.flags)?
+    }
+    e.since(c, from)
+}
+
+/// Adds what is at `s` in node `id` to the pool.
+pub fn Eval.traverse(mut e: Eval, c: Ctx, id: u32, s: Step, flags: u32) fails { Bad, Unsupported } {
+    let at: u32 = e.unalias(id)?
+    if e.is_null(at) && !c.readonly && !e.text(s.text).eq("[]") {
+        // it was added on the way here, now it is known what it has to be
+        e.t.nodes[at].kind = if s.is_int { .Seq } else { .Map }
+        e.t.nodes[at].tag = 0
+    }
+    match e.kind(at) {
+        .Map => {
+            let want: yaml.Text = if s.is_int { e.int_text(s.num) } else { s.text }
+            if e.lookup(at, want, flags)? || c.readonly || flags & NO_CREATE != 0 { return }
+            let tag: u16 = if e.text(want).eq("<<") { yaml.TAG_MERGE } else { yaml.TAG_STR }
+            let key: u32 = e.t.add(yaml.Node { text: want, tag: tag })
+            e.create(at, key, flags)
+        }
+        .Seq => {
+            if s.is_int { e.item(at, s.num)?; return }
+            e.item_at(at, s.text, flags)?
+        }
+        _ => {}
+    }
+}
+
+/// Adds a null under `key`.
+priv fn Eval.create(mut e: Eval, map: u32, key: u32, flags: u32) {
+    let w: Tail = e.tail(map)
+    if w.count == 0 { e.t.nodes[map].style = 0 }
+    let null: yaml.Text = e.null
+    let value: u32 = e.t.add(yaml.Node { text: null, tag: yaml.TAG_NULL })
+    e.link_pair(mut w, key, value)
+    if flags & WITH_KEYS != 0 { e.pool.push(key) }
+    if flags & NO_VALUES == 0 { e.pool.push(value) }
+}
+
+/// Adds what `map` has for a key to the pool, false when there is nothing.
+priv fn Eval.lookup(mut e: Eval, map: u32, want: yaml.Text, flags: u32) -> bool fails { Unsupported } {
+    let from: u64 = e.pool.len()
+    let how: Want = if flags & EXACT == 0 && is_glob(e.text(want)) { .Glob } else { .Equal }
+    e.gather_map(from, map, want, how, flags, 0)?
+    e.pool.len() > from
+}
+
+/// yq's `doTraverseMap`, `from` is where the results start in the pool
+priv fn Eval.gather_map(mut e: Eval, from: u64, map: u32, want: yaml.Text, how: Want, flags: u32, depth: u32)
+    fails { Unsupported } {
+    if depth > 200 { fail Unsupported { what: "merge keys this deep" } }
+    let follow: bool = flags & NO_ALIAS == 0
+    if follow && e.merge_to_spec {
+        let merged: Vec<u32> = []
+        let k: u32 = e.first(map)
+        while k != 0 {
+            let v: u32 = e.next(k)
+            if e.is_merge(k) { merged.push(v) }
+            k = e.next(v)
+        }
+        for i in 0..merged.len() { e.gather_merged(from, merged[merged.len() - 1 - i], want, how, flags, depth)? }
+    }
+    let k: u32 = e.first(map)
+    while k != 0 {
+        let v: u32 = e.next(k)
+        if v == 0 { return }
+        if follow && e.is_merge(k) && !e.value(k).eq(e.text(want)) {
+            if !e.merge_to_spec { e.gather_merged(from, v, want, how, flags, depth)? }
+        } else {
+            let found: bool = match how {
+                .All => true
+                .Equal => e.value(k).eq(e.text(want))
+                .Glob => glob(e.value(k), e.text(want))
+            }
+            if found {
+                if flags & WITH_KEYS != 0 { e.put(from, k) }
+                if flags & NO_VALUES == 0 { e.put(from, v) }
+            }
+        }
+        k = e.next(v)
+    }
+}
+
+/// yq's `traverseMergeAnchor`
+priv fn Eval.gather_merged(mut e: Eval, from: u64, id: u32, want: yaml.Text, how: Want, flags: u32, depth: u32)
+    fails { Unsupported } {
+    let at: u32 = e.target(id)
+    if e.kind(at) is .Map { e.gather_map(from, at, want, how, flags, depth + 1)?; return }
+    if !(e.kind(at) is .Seq) { return }
+    let items: Vec<u32> = e.children(at)
+    if e.merge_to_spec { items.reverse() }
+    for i in 0..items.len() {
+        let item: u32 = e.target(items[i])
+        if !(e.kind(item) is .Map) { return }
+        e.gather_map(from, item, want, how, flags, depth + 1)?
+    }
+}
+
+/// One step only, unlike `unalias`.
+@inline
+pub fn Eval.target(e: Eval, id: u32) -> u32 { if e.kind(id) is .Alias { e.t.nodes[id].child } else { id } }
+
+pub fn Eval.children(e: Eval, id: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let k: u32 = e.first(id)
+    while k != 0 { out.push(k); k = e.next(k) }
+    out
+}
+
+@inline
+pub fn Eval.is_merge(e: Eval, key: u32) -> bool {
+    let n: yaml.Node = e.t.nodes[key]
+    n.tag == yaml.TAG_MERGE || (n.tag == yaml.TAG_AUTO && n.text.len == 2 && n.kind is .Scalar && e.text(n.text).eq("<<"))
+}
+
+// A later node with the same key takes the place of the one before.
+
+/// The text that tells a result from others.
+@inline
+priv fn Eval.name(e: Eval, id: u32) -> yaml.Text {
+    let key: u32 = e.t.nodes[id].key
+    if key >= yaml.IS_KEY { e.t.nodes[id].text } else { e.t.nodes[key].text }
+}
+
+priv fn Eval.same_name(e: Eval, a: u32, b: u32) -> bool {
+    if (e.t.nodes[a].key == yaml.IS_KEY) != (e.t.nodes[b].key == yaml.IS_KEY) { return false }
+    let x: yaml.Text = e.name(a)
+    let y: yaml.Text = e.name(b)
+    x.len == y.len && e.text(x).eq(e.text(y))
+}
+
+priv fn Eval.put(mut e: Eval, from: u64, id: u32) {
+    let n: u64 = e.pool.len() - from
+    if n < 24 {
+        for i in from..from + n { if e.same_name(e.pool[i], id) { e.pool[i] = id; return } }
+        e.pool.push(id)
+        return
+    }
+    if e.slots_from != from || e.slots_used != n || n * 2 >= e.slots.len() {
+        e.slots = std.Vec.filled(1u64 << (64 - (n * 4 - 1).leading_zeros()), 0u32)
+        for i in from..from + n {
+            let at: u64 = e.slot(e.pool[i])
+            e.slots[at] = i.to_u32() + 1
+        }
+        e.slots_from = from
+        e.slots_used = n
+    }
+    let at: u64 = e.slot(id)
+    if e.slots[at] != 0 { e.pool[e.slots[at] - 1] = id; return }
+    e.pool.push(id)
+    e.slots[at] = e.pool.len().to_u32()
+    e.slots_used += 1
+}
+
+/// The slot that has `id` or is free for it.
+priv fn Eval.slot(e: Eval, id: u32) -> u64 {
+    let b: [u8] = e.text(e.name(id))
+    let h: u64 = if e.t.nodes[id].key == yaml.IS_KEY { 0x9e37_79b9_7f4a_7c15 } else { 0xcbf2_9ce4_8422_2325 }
+    for i in 0..b.len { h = (h ^ b[i].to_u64()).wrapping_mul(0x100_0000_01b3) }
+    let mask: u64 = e.slots.len() - 1
+    let at: u64 = (h ^ (h >> 32)) & mask
+    while e.slots[at] != 0 && !e.same_name(e.pool[e.slots[at] - 1], id) { at = (at + 1) & mask }
+    at
+}
+
+// Sequences.
+
+/// Item `index`, from the end when negative. Fills up with nulls to get there.
+priv fn Eval.item(mut e: Eval, seq: u32, index: i64) fails { Bad, Unsupported } {
+    let w: Tail = e.tail(seq)
+    if index >= w.count.to_i64() {
+        if index > 50_000_000 { fail Unsupported { what: "an index this big" } }
+        if w.count == 0 { e.t.nodes[seq].style = 0 }
+        let null: yaml.Text = e.null
+        while index >= w.count.to_i64() {
+            let id: u32 = e.t.add(yaml.Node { text: null, tag: yaml.TAG_NULL })
+            e.link_item(mut w, id)
+        }
+    }
+    let n: i64 = if index < 0 { index + w.count.to_i64() } else { index }
+    if n < 0 { fail Bad { msg: "index [$index] out of range, array size is ${w.count}" } }
+    let k: u32 = e.first(seq)
+    for _ in 0..n { k = e.next(k) }
+    e.pool.push(k)
+}
+
+priv fn Eval.item_at(mut e: Eval, seq: u32, index: yaml.Text, flags: u32) fails { Bad, Unsupported } {
+    if yq_int(e.text(index)) is .Some(n) { e.item(seq, n)?; return }
+    if flags & OPTIONAL != 0 { return }
+    let name: str = std.text.from_utf8_lossy(e.text(index))
+    fail Bad { msg: "cannot index array with '$name'" }
+}
+
+/// Adds all children of `id` to the pool, for a map the values. yq's `splat`
+pub fn Eval.splat(mut e: Eval, id: u32, flags: u32) fails { Bad, Unsupported } {
+    let at: u32 = e.unalias(id)?
+    if e.is_null(at) { e.t.nodes[at].tag = 0; e.t.nodes[at].kind = .Seq }
+    if e.kind(at) is .Map {
+        let from: u64 = e.pool.len()
+        e.gather_map(from, at, yaml.Text {}, .All, flags, 0)?
+        return
+    }
+    let k: u32 = e.first(at)
+    while k != 0 { e.pool.push(k); k = e.next(k) }
+}
+
+/// yq's `traverseArrayIndices` with at least one index
+priv fn Eval.by_indices(mut e: Eval, c: Ctx, id: u32, indices: Vec<u32>, flags: u32) fails { Bad, Unsupported } {
+    let at: u32 = e.unalias(id)?
+    if e.is_null(at) {
+        e.t.nodes[at].tag = 0
+        e.t.nodes[at].kind = if e.tag(indices[0]) == yaml.TAG_INT { .Seq } else { .Map }
+    }
+    let map: bool = e.kind(at) is .Map
+    if !map && !(e.kind(at) is .Seq) { return }
+    for i in 0..indices.len() {
+        let want: yaml.Text = e.t.nodes[indices[i]].text
+        if !map { e.item_at(at, want, flags)?; continue }
+        if e.lookup(at, want, flags)? || c.readonly || flags & NO_CREATE != 0 { continue }
+        let key: u32 = e.copy_deep(indices[i])
+        e.create(at, key, flags)
+    }
+}
+
+priv fn op_index(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let l: Ctx = run(mut e, c, x.lhs)?
+    let inner: Exp = e.exps[x.rhs]
+    if x.rhs != 0 && inner.rhs != 0 && e.exps[inner.rhs].op == Op.CreateMap {
+        let slice: Exp = e.exps[inner.rhs]
+        return op_slice(mut e, l, slice)?
+    }
+    let r: Ctx = run(mut e, c.reading(), x.rhs)?
+    let indices: Vec<u32> = e.children(e.at(r, 0))
+    let from: u64 = e.pool.len()
+    for i in 0..l.len {
+        let id: u32 = e.pool[l.at + i]
+        if indices.len() == 0 { e.splat(id, x.flags)? } else { e.by_indices(l, id, indices, x.flags)? }
+    }
+    e.since(c, from)
+}
+
+/// `.[from:to]`
+priv fn op_slice(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let first: i64 = slice_number(mut e, c, id, x.lhs)?
+        let last: i64 = slice_number(mut e, c, id, x.rhs)?
+        let text: bool = e.kind(id) is .Scalar && e.guess(id)? == yaml.TAG_STR
+        out.push(if text { e.slice_text(id, first, last)? } else { e.slice_items(id, first, last) })
+    }
+    e.list(c, out)
+}
+
+priv fn slice_number(mut e: Eval, c: Ctx, id: u32, exp: u32) -> i64 needs { World } fails { Bad, Unsupported } {
+    let one: Ctx = e.one(c, id)
+    let r: Ctx = run(mut e, one, exp)?
+    if r.len != 1 { fail Bad { msg: "expected to find 1 number, got ${r.len} instead" } }
+    if yq_int(e.value(e.at(r, 0))) is .Some(n) { return n }
+    let text: str = std.text.from_utf8_lossy(e.value(e.at(r, 0)))
+    fail Bad { msg: "'$text' is not a number" }
+}
+
+/// Counts from the end when negative, stays in the range.
+priv fn clamp_index(i: i64, len: u32) -> u32 {
+    let n: i64 = len.to_i64()
+    let at: i64 = if i < 0 { i.saturating_add(n) } else { i }
+    if at < 0 { 0 } else if at > n { len } else { at.to_u32() }
+}
+
+priv fn Eval.slice_items(mut e: Eval, id: u32, first: i64, last: i64) -> u32 {
+    let n: u32 = e.count(id)
+    let tag: u16 = e.tag(id)
+    let new: u32 = e.replacement(id, .Seq, tag, yaml.Text {})
+    let w: Tail = Tail { parent: new }
+    let k: u32 = e.first(id)
+    let from: u32 = clamp_index(first, n)
+    let to: u32 = clamp_index(last, n)
+    for i in 0..to {
+        if i >= from { e.add_item(mut w, k) }
+        k = e.next(k)
+    }
+    new
+}
+
+/// By characters, not bytes.
+priv fn Eval.slice_text(mut e: Eval, id: u32, first: i64, last: i64) -> u32 fails { Unsupported } {
+    let n: yaml.Node = e.t.nodes[id]
+    let b: [u8] = e.text(n.text)
+    if !std.bytes.is_valid_utf8(b) { fail Unsupported { what: "slices of text that is not UTF-8" } }
+    let len: u32 = 0
+    for i in 0..b.len { if b[i] & 0xc0 != 0x80 { len += 1 } }
+    let from: u32 = byte_of(b, clamp_index(first, len))
+    let to: u32 = std.num.max(byte_of(b, clamp_index(last, len)), from)
+    let text: yaml.Text = yaml.Text { at: n.text.at + from, len: to - from }
+    let new: u32 = e.replacement(id, .Scalar, e.tag(id), text)
+    e.t.nodes[new].style = n.style
+    new
+}
+
+/// Where character `n` starts.
+priv fn byte_of(b: [u8], n: u32) -> u32 {
+    let seen: u32 = 0
+    for i in 0..b.len {
+        if b[i] & 0xc0 == 0x80 { continue }
+        if seen == n { return i.to_u32() }
+        seen += 1
+    }
+    b.len.to_u32()
+}
+
+priv fn op_descend(mut e: Eval, c: Ctx, x: Exp) -> Ctx fails { Bad, Unsupported } {
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        e.descend(id, x.flags, mut out)?
+    }
+    e.list(c, out)
+}
+
+priv fn Eval.descend(mut e: Eval, id: u32, flags: u32, mut out: Vec<u32>) fails { Bad, Unsupported } {
+    out.push(id)
+    if e.first(id) == 0 { return }
+    let mark: u64 = e.pool.len()
+    e.splat(id, flags)?
+    let end: u64 = e.pool.len()
+    for i in mark..end { let k: u32 = e.pool[i]; e.descend(k, flags, mut out)? }
+    e.pool.truncate(mark)
+}
+
+// Keys with `*` and `?`.
+
+pub fn is_glob(b: [u8]) -> bool {
+    for i in 0..b.len { if b[i] == '*' || b[i] == '?' { return true } }
+    false
+}
+
+/// yq's `matchKey`
+pub fn glob(name: [u8], pattern: [u8]) -> bool {
+    let p: u64 = 0
+    let n: u64 = 0
+    let back_p: u64 = 0
+    // one more than where to go on after a `*`, 0 when there was none
+    let back_n: u64 = 0
+    while p < pattern.len || n < name.len {
+        if p < pattern.len {
+            let c: u8 = pattern[p]
+            if c == '*' { back_p = p; back_n = n + 1; p += 1; continue }
+            if n < name.len && (c == '?' || c == name[n]) { p += 1; n += 1; continue }
+        }
+        if back_n == 0 || back_n > name.len { return false }
+        p = back_p
+        n = back_n
+    }
+    true
+}

@@ -46,8 +46,8 @@ pub fn Parser.new(from: u64, line: u64) -> Parser {
 }
 
 /// For input that yq doesn't check for leading comments first.
-pub fn Parser.whole() -> Parser {
-    let p: Parser = Parser.new(0, 1)
+pub fn Parser.whole(from: u64) -> Parser {
+    let p: Parser = Parser.new(from, 1)
     p.whole = true
     p
 }
@@ -482,7 +482,7 @@ priv fn known_tag(b: [u8]) -> Option<u16> {
 }
 
 /// The number of tag `b`. `place` says where it is in the input, or that it has to be copied.
-priv fn Tree.tag_id(mut t: Tree, src: [u8], b: [u8], place: Text) -> u16 fails { byq.Unsupported } {
+pub fn Tree.tag_id(mut t: Tree, src: [u8], b: [u8], place: Text) -> u16 fails { byq.Unsupported } {
     if b.len > 2 && b[0] == '!' && b[1] == '!' { if known_tag(b[2..b.len]) is .Some(id) { return id } }
     for i in 0..t.tags.len() { if t.bytes(src, t.tags[i]).eq(b) { return TAG_OTHER + i.to_u16() } }
     if t.tags.len() >= 0xffff - TAG_OTHER.to_u64() { fail byq.Unsupported { what: "more than 65,000 different tags" } }

@@ -1,0 +1,294 @@
+/// Runs a parsed expression on nodes. A port of the engine of yq v4.55.1.
+namespace byq
+
+/// What operators may reach outside of byq.
+pub bundle World = { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live }
+
+/// Nodes an operator works on or gives back: a range of `Eval.pool`. Two of the same range are the same list.
+@derive(Copy)
+pub struct Ctx {
+    pub at: u32 = 0
+    pub len: u32 = 0
+    /// newest variable, index into `Eval.vars`
+    pub vars: u32 = 0
+    /// don't add what an expression looks for
+    pub readonly: bool = false
+    /// from `with_dtf`, empty for the usual one
+    pub layout: yaml.Text = yaml.Text {}
+}
+
+@derive(Copy)
+priv struct Var {
+    priv name: yaml.Text = yaml.Text {}
+    priv at: u32 = 0
+    priv len: u32 = 0
+    /// the one that was set before
+    priv older: u32 = 0
+}
+
+pub struct Eval {
+    pub t: yaml.Tree
+    pub src: Vec<u8> = []
+    pub exps: Vec<Exp> = [Exp {}]
+    pub pool: Vec<u32> = []
+    priv vars: Vec<Var> = [Var {}]
+    pub files: Vec<str> = []
+    /// `--yaml-fix-merge-anchor-to-spec`
+    pub merge_to_spec: bool = false
+    pub yes: yaml.Text
+    pub no: yaml.Text
+    pub null: yaml.Text
+    /// names of the tags before `TAG_OTHER`
+    priv tags: Vec<yaml.Text>
+    /// what stays when a document is done
+    priv keep: yaml.Size
+    /// finds keys in long results: hash table of places in the pool, plus one
+    priv slots: Vec<u32> = []
+    priv slots_from: u64 = 0
+    priv slots_used: u64 = 0
+}
+
+pub fn Eval.new() -> Eval {
+    let t: yaml.Tree = yaml.Tree.new()
+    let yes: yaml.Text = t.keep("true")
+    let no: yaml.Text = t.keep("false")
+    let null: yaml.Text = t.keep("null")
+    let tags: Vec<yaml.Text> = []
+    for i in 0..yaml.CORE_NAMES.len() { tags.push(t.keep(yaml.CORE_NAMES[i])) }
+    let keep: yaml.Size = t.size()
+    Eval { t: move t, yes, no, null, tags: move tags, keep }
+}
+
+/// Reads an expression that stays for all documents.
+pub fn Eval.parse(mut e: Eval, src: [u8]) -> u32 fails { Bad, Unsupported } {
+    let id: u32 = parse_expression(src, mut e.t, mut e.exps)?
+    e.keep = e.t.size()
+    id
+}
+
+/// Forgets the document.
+pub fn Eval.clear(mut e: Eval) {
+    e.t.cut(e.keep)
+    e.pool.clear()
+    e.vars.truncate(1)
+    e.slots.clear()
+}
+
+/// `c` with the nodes from `from` to the end of the pool.
+@inline
+pub fn Eval.since(e: Eval, c: Ctx, from: u64) -> Ctx {
+    Ctx { at: from.to_u32(), len: (e.pool.len() - from).to_u32(), ..c }
+}
+
+/// `c` with other nodes
+pub fn Eval.list(mut e: Eval, c: Ctx, ids: Vec<u32>) -> Ctx {
+    let from: u64 = e.pool.len()
+    e.pool.append_copy(ids)
+    e.since(c, from)
+}
+
+/// `c` with one node
+@inline
+pub fn Eval.one(mut e: Eval, c: Ctx, id: u32) -> Ctx {
+    e.pool.push(id)
+    Ctx { at: e.pool.len().to_u32() - 1, len: 1, ..c }
+}
+
+/// Node `i` of the list, 0 when it is shorter.
+@inline
+pub fn Eval.at(e: Eval, c: Ctx, i: u32) -> u32 { if i < c.len { e.pool[c.at + i] } else { 0 } }
+
+/// Adds the nodes of `c` to `to`.
+@inline
+pub fn Eval.gather(e: Eval, c: Ctx, mut to: Vec<u32>) { for i in 0..c.len { to.push(e.pool[c.at + i]) } }
+
+pub fn Ctx.reading(c: Ctx) -> Ctx { Ctx { readonly: true, ..c } }
+
+pub fn Ctx.writing(c: Ctx) -> Ctx { Ctx { readonly: false, ..c } }
+
+/// `eval-all`: all nodes are whole documents, operators see them at once.
+pub fn Eval.is_together(e: Eval, c: Ctx) -> bool {
+    for i in 0..c.len { if !e.origin(e.pool[c.at + i]).together { return false } }
+    true
+}
+
+pub fn run(mut e: Eval, c: Ctx, id: u32) -> Ctx needs { World } fails { Bad, Unsupported } {
+    if id == 0 { return c }
+    let x: Exp = e.exps[id]
+    match x.op {
+        .Dot => c
+        .Empty | .Block => Ctx { len: 0, ..c }
+        .Ref => e.one(c, x.node)
+        .Value => op_value(mut e, c, x)
+        .Variable => op_variable(e, c, x)
+        .Bind => fail Bad { msg: "must use variable with a pipe, e.g. `exp as $$x | ...`" }
+        .Sugar => run(mut e, c, x.rhs)?
+        .Pipe | .ShortPipe => op_pipe(mut e, c, x)?
+        .Union => op_union(mut e, c, x)?
+        .Reduce => op_reduce(mut e, c, x)?
+        .IfThen => op_if(mut e, c, x.lhs, x.rhs, 0, false)?
+        .IfElse => { let then: Exp = e.exps[x.lhs]; op_if(mut e, c, then.lhs, then.rhs, x.rhs, true)? }
+        .Select => op_select(mut e, c, x)?
+        .Path => op_path(mut e, c, x)?
+        .Index => op_index(mut e, c, x)?
+        .Descend => op_descend(mut e, c, x)?
+        .Collect => op_collect(mut e, c, x)?
+        .CreateMap => op_create_map(mut e, c, x)?
+        .CollectObject => op_collect_object(mut e, c)?
+        .Equals | .Alternative => op_cross(mut e, c, x, true)?
+        .NotEquals | .Or | .And => op_cross(mut e, c.reading(), x, true)?
+        .Not => op_not(mut e, c)
+        .Any | .AnyIf => op_any(mut e, c, x, true)?
+        .All | .AllIf => op_any(mut e, c, x, false)?
+        .Assign => op_assign(mut e, c, x)?
+        .Multiply => op_cross(mut e, c.reading(), x, false)?
+        .MultiplyAssign => op_assign_to(mut e, c, x, .Multiply)?
+        .Add => op_cross(mut e, c.reading(), x, c.len > 0)?
+        .AddAssign => op_assign_to(mut e, c, x, .Add)?
+        .AssignAttributes => fail Unsupported { what: "this operator" }
+        .Compare | .Min | .Max | .Subtract | .SubtractAssign | .Divide | .Modulo | .ToNumber
+        | .FormatTime | .WithTimeFormat | .Now | .TimeZone | .FromUnix | .ToUnix => run_math(mut e, c, x)?
+        .Style | .Tag | .Kind | .Comment | .Anchor | .Alias | .Explode | .Line | .Column | .DocIndex | .FileName | .FileIndex
+        | .AssignStyle | .AssignTag | .AssignComment | .AssignAnchor | .AssignAlias => run_attr(mut e, c, x)?
+        .Key | .IsKey | .Parent | .Parents | .GetPath | .SetPath | .DelPaths | .Delete | .Keys | .Has | .Length
+        | .With | .Eval | .Error | .SplitDoc => run_place(mut e, c, x)?
+        .Contains | .Map | .Filter | .MapValues | .Pick | .Omit | .ToEntries | .FromEntries | .WithEntries | .Pivot
+        | .Unique | .UniqueBy | .GroupBy | .Flatten | .Sort | .SortBy | .SortKeys | .First | .Reverse
+        | .Shuffle => run_list(mut e, c, x)?
+        .Interpolate | .Join | .Substitute | .Match | .Capture | .Test | .StartsWith | .EndsWith | .Split | .ChangeCase
+        | .Trim | .ToString => run_text(mut e, c, x)?
+        .Encode | .Decode | .Env | .EnvSubst | .Load | .LoadString | .System => run_io(mut e, c, x)?
+    }
+}
+
+priv fn op_value(mut e: Eval, c: Ctx, x: Exp) -> Ctx {
+    let from: u64 = e.pool.len()
+    for _ in 0..std.num.max(c.len, 1) { let id: u32 = e.twin(x.node); e.pool.push(id) }
+    e.since(c, from)
+}
+
+priv fn op_pipe(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    if e.exps[x.lhs].op == Op.Bind { return op_bind(mut e, c, x)? }
+    let l: Ctx = run(mut e, c, x.lhs)?
+    let r: Ctx = run(mut e, Ctx { at: l.at, len: l.len, ..c }, x.rhs)?
+    Ctx { at: r.at, len: r.len, ..c }
+}
+
+priv fn op_union(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let l: Ctx = run(mut e, c, x.lhs)?
+    let r: Ctx = run(mut e, c, x.rhs)?
+    // both changed the input and gave it back
+    if l.at == r.at && l.len == r.len { return l }
+    let from: u64 = e.pool.len()
+    for i in 0..l.len { let id: u32 = e.pool[l.at + i]; e.pool.push(id) }
+    for i in 0..r.len { let id: u32 = e.pool[r.at + i]; e.pool.push(id) }
+    e.since(l, from)
+}
+
+priv fn op_select(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let mark: u64 = e.pool.len()
+        let one: Ctx = e.one(c.reading(), id)
+        let r: Ctx = run(mut e, one, x.rhs)?
+        if e.any_truthy(r) { out.push(id) }
+        e.pool.truncate(mark)
+    }
+    e.list(c, out)
+}
+
+priv fn op_if(mut e: Eval, c: Ctx, cond: u32, then: u32, other: u32, has_else: bool) -> Ctx
+    needs { World } fails { Bad, Unsupported } {
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let one: Ctx = e.one(c.reading(), id)
+        let r: Ctx = run(mut e, one, cond)?
+        // no result counts as null
+        for k in 0..std.num.max(r.len, 1) {
+            let branch: u32 = if e.truthy(e.at(r, k)) { then } else if has_else { other } else { 0 }
+            let input: Ctx = e.one(c, id)
+            let b: Ctx = run(mut e, input, branch)?
+            e.gather(b, mut out)
+        }
+    }
+    e.list(c, out)
+}
+
+// Variables.
+
+priv fn Eval.set(mut e: Eval, c: Ctx, name: yaml.Text, at: u32, len: u32) -> Ctx {
+    e.vars.push(Var { name: name, at: at, len: len, older: c.vars })
+    Ctx { vars: e.vars.len().to_u32() - 1, ..c }
+}
+
+priv fn op_variable(e: Eval, c: Ctx, x: Exp) -> Ctx {
+    let i: u32 = c.vars
+    while i != 0 {
+        let v: Var = e.vars[i]
+        if e.text(v.name).eq(e.text(x.text)) { return Ctx { at: v.at, len: v.len, ..c } }
+        i = v.older
+    }
+    Ctx { len: 0, ..c }
+}
+
+/// `lhs as $x | rhs`, once for every result of `lhs`
+priv fn op_bind(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    if e.is_together(c) { return bind_all(mut e, c, x)? }
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let one: Ctx = e.one(c, id)
+        let r: Ctx = bind_all(mut e, one, x)?
+        e.gather(r, mut out)
+    }
+    e.list(c, out)
+}
+
+priv fn bind_all(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let bind: Exp = e.exps[x.lhs]
+    let l: Ctx = run(mut e, c.reading(), bind.lhs)?
+    let name: Exp = e.exps[bind.rhs]
+    if name.op != Op.Variable { fail Bad { msg: "RHS of 'as' operator must be a variable name e.g. $$foo" } }
+    if l.len == 0 { return run(mut e, c, x.rhs)? }
+    let out: Vec<u32> = []
+    for i in 0..l.len {
+        let id: u32 = e.pool[l.at + i]
+        let v: u32 = if bind.flags & BY_REF != 0 { id } else { e.twin(id) }
+        e.pool.push(v)
+        let at: u32 = e.pool.len().to_u32() - 1
+        let inner: Ctx = e.set(c, name.text, at, 1)
+        let r: Ctx = run(mut e, inner, x.rhs)?
+        e.gather(r, mut out)
+    }
+    e.list(c, out)
+}
+
+/// `lhs as $x ireduce (start; next)`
+priv fn op_reduce(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    if e.exps[x.lhs].op != Op.Bind { fail Bad { msg: "reduce must be given a variables assignment" } }
+    if e.exps[x.rhs].op != Op.Block { fail Bad { msg: "reduce must be given a block" } }
+    if e.is_together(c) { return reduce_all(mut e, c, x)? }
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let one: Ctx = e.one(c, id)
+        let r: Ctx = reduce_all(mut e, one, x)?
+        e.gather(r, mut out)
+    }
+    e.list(c, out)
+}
+
+priv fn reduce_all(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let bind: Exp = e.exps[x.lhs]
+    let block: Exp = e.exps[x.rhs]
+    let name: yaml.Text = e.exps[bind.rhs].text
+    let items: Ctx = run(mut e, c, bind.lhs)?
+    let acc: Ctx = run(mut e, c, block.lhs)?
+    for i in 0..items.len {
+        acc = e.set(acc, name, items.at + i, 1)
+        acc = run(mut e, acc, block.rhs)?
+    }
+    acc
+}

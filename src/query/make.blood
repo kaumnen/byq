@@ -1,0 +1,339 @@
+/// Operators that make and change nodes: `[..]`, `{..}`, `=`, `|=`, `*`, and those that pair up two lists.
+namespace byq
+
+/// Runs both sides and calls `calc` for every pair of results. yq's `crossFunction`
+priv fn op_cross(mut e: Eval, c: Ctx, x: Exp, when_empty: bool) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let out: Vec<u32> = []
+    if e.is_together(c) { cross_all(mut e, c, x, when_empty, mut out)?; return e.list(c, out) }
+    for i in 0..c.len {
+        let mark: u64 = e.pool.len()
+        let one: Ctx = e.one(c, e.pool[c.at + i])
+        cross_all(mut e, one, x, when_empty, mut out)?
+        e.pool.truncate(mark)
+    }
+    e.list(c, out)
+}
+
+priv fn cross_all(mut e: Eval, c: Ctx, x: Exp, when_empty: bool, mut out: Vec<u32>)
+    needs { World } fails { Bad, Unsupported } {
+    let l: Ctx = run(mut e, c, x.lhs)?
+    if l.len == 0 && when_empty && c.len > 0 { cross_right(mut e, c, x, 0, when_empty, mut out)? }
+    for i in 0..l.len {
+        let id: u32 = e.pool[l.at + i]
+        cross_right(mut e, c, x, id, when_empty, mut out)?
+    }
+}
+
+priv fn cross_right(mut e: Eval, c: Ctx, x: Exp, l: u32, when_empty: bool, mut out: Vec<u32>)
+    needs { World } fails { Bad, Unsupported } {
+    // these may not need the right side
+    match x.op {
+        .Or => if e.truthy(l) { out.push(e.bool_at(l, true)); return }
+        .And => if !e.truthy(l) { out.push(e.bool_at(l, false)); return }
+        .Alternative => if l != 0 && e.truthy(l) { out.push(l); return }
+        _ => {}
+    }
+    let r: Ctx = run(mut e, c, x.rhs)?
+    if r.len == 0 && when_empty {
+        let id: u32 = calc(mut e, c, x, l, 0)?
+        if id != 0 { out.push(id) }
+    }
+    for i in 0..r.len {
+        let right: u32 = e.pool[r.at + i]
+        let id: u32 = calc(mut e, c, x, l, right)?
+        if id != 0 { out.push(id) }
+    }
+}
+
+/// One result for one pair, 0 is no node, on both sides too.
+priv fn calc(mut e: Eval, c: Ctx, x: Exp, l: u32, r: u32) -> u32 needs { World } fails { Bad, Unsupported } {
+    match x.op {
+        .Equals => calc_equals(mut e, l, r, true)
+        .NotEquals => calc_equals(mut e, l, r, false)
+        .Or | .And => e.bool_at(if l == 0 { r } else { l }, e.truthy(r))
+        .Alternative => if r == 0 { l } else { r }
+        .CreateMap => {
+            let map: u32 = e.t.add(yaml.Node { kind: .Map, tag: yaml.TAG_MAP })
+            let w: Tail = Tail { parent: map }
+            e.add_pair(mut w, l, r)
+            map
+        }
+        .Assign => {
+            if x.flags & ONLY_NULL == 0 || e.is_null(l) { e.update(l, r, x.flags)? }
+            l
+        }
+        .Multiply => e.multiply(c, l, r, x.flags)?
+        _ => calc_more(mut e, c, x, l, r)?
+    }
+}
+
+priv fn calc_equals(mut e: Eval, l: u32, r: u32, want: bool) -> u32 {
+    let owner: u32 = if l == 0 { r } else { l }
+    let same: bool = if e.is_null(l) || r == 0 { e.is_null(l) && e.is_null(r) }
+        else { e.kind(l) is .Scalar && e.kind(r) is .Scalar && glob(e.value(l), e.value(r)) }
+    e.bool_at(owner, same == want)
+}
+
+priv fn op_not(mut e: Eval, c: Ctx) -> Ctx {
+    let from: u64 = e.pool.len()
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let new: u32 = e.bool_at(id, !e.truthy(id))
+        e.pool.push(new)
+    }
+    e.since(c, from)
+}
+
+/// `any` with `want` true, `all` with false: they stop at the first item that is `want`.
+priv fn op_any(mut e: Eval, c: Ctx, x: Exp, want: bool) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        if !(e.kind(id) is .Seq) {
+            let name: str = if want { "any" } else { "all" }
+            fail Bad { msg: "$name only supports arrays, was ${e.tag_name(id)}" }
+        }
+        let found: bool = false
+        let k: u32 = e.first(id)
+        while k != 0 && !found {
+            let mark: u64 = e.pool.len()
+            let v: u32 = k
+            if x.rhs != 0 {
+                let one: Ctx = e.one(c.reading(), k)
+                let r: Ctx = run(mut e, one, x.rhs)?
+                v = e.at(r, 0)
+                e.pool.truncate(mark)
+            }
+            found = v != 0 && e.truthy(v) == want
+            k = e.next(k)
+        }
+        out.push(e.bool_at(id, found == want))
+    }
+    e.list(c, out)
+}
+
+// `[..]` and `{..}`
+
+priv fn op_collect(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    if c.len == 0 {
+        let text: yaml.Text = e.t.keep("[]")
+        let id: u32 = e.t.add(yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ, text: text })
+        return e.one(c, id)
+    }
+    let out: Vec<u32> = []
+    let all: bool = e.is_together(c)
+    let w: Tail = Tail { parent: 0 }
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        if i == 0 || !all {
+            let new: u32 = if all { e.t.add(yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ }) }
+                else { e.replacement(id, .Seq, yaml.TAG_SEQ, yaml.Text {}) }
+            w = Tail { parent: new }
+            out.push(new)
+        }
+        let mark: u64 = e.pool.len()
+        let one: Ctx = e.one(if all { c.reading() } else { c }, id)
+        let r: Ctx = run(mut e, one, x.rhs)?
+        for k in 0..r.len { let item: u32 = e.pool[r.at + k]; e.add_item(mut w, item) }
+        e.pool.truncate(mark)
+    }
+    e.list(c, out)
+}
+
+/// `[.a, .b]` of a list that is already there. yq's `collectTogether` with `.`
+pub fn Eval.collect(mut e: Eval, c: Ctx) -> u32 {
+    let new: u32 = e.t.add(yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ })
+    let w: Tail = Tail { parent: new }
+    for i in 0..c.len { let id: u32 = e.pool[c.at + i]; e.add_item(mut w, id) }
+    new
+}
+
+/// `key: value` gives a list of maps for every input, all of them in one list.
+priv fn op_create_map(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let all: u32 = e.t.add(yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ })
+    let w: Tail = Tail { parent: all }
+    for i in 0..std.num.max(c.len, 1) {
+        let id: u32 = e.at(c, i)
+        let mark: u64 = e.pool.len()
+        let one: Ctx = if id == 0 { c } else { e.one(c, id) }
+        let r: Ctx = op_cross(mut e, one, x, false)?
+        let home: yaml.Origin = e.home(id)
+        let maps: u32 = e.t.add(yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ, style: yaml.FLOW })
+        let v: Tail = Tail { parent: maps }
+        for k in 0..r.len {
+            let map: u32 = e.pool[r.at + k]
+            if home.doc != 0 || home.file != 0 { e.set_origin(map, yaml.Origin { doc: home.doc, file: home.file }) }
+            e.link_item(mut v, map)
+        }
+        e.link_item(mut w, maps)
+        e.pool.truncate(mark)
+    }
+    e.one(c, all)
+}
+
+/// Turns what `op_create_map` gave for each pair into maps, one for every combination of values.
+priv fn op_collect_object(mut e: Eval, c: Ctx) -> Ctx needs { World } fails { Bad, Unsupported } {
+    if c.len == 0 {
+        let text: yaml.Text = e.t.keep("{}")
+        let id: u32 = e.t.add(yaml.Node { kind: .Map, tag: yaml.TAG_MAP, text: text })
+        return e.one(c.writing(), id)
+    }
+    // the next child of each node
+    let at: Vec<u32> = []
+    let n: u32 = e.count(e.at(c, 0))
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        if e.count(id) < n {
+            fail Bad { msg: "CollectObject: mismatching node sizes; are you creating a map with mismatching key value pairs?" }
+        }
+        at.push(e.first(id))
+    }
+    let out: Vec<u32> = []
+    for _ in 0..n {
+        let have: Vec<u32> = []
+        let ours: bool = false
+        for i in 0..at.len() {
+            let mark: u64 = e.pool.len()
+            e.splat(at[i], NO_ALIAS)?
+            let len: u64 = e.pool.len() - mark
+            at[i] = e.next(at[i])
+            let next: Vec<u32> = []
+            if have.len() == 0 {
+                for k in 0..len { next.push(e.pool[mark + k]) }
+                ours = false
+            } else {
+                for h in 0..have.len() {
+                    for k in 0..len {
+                        let right: u32 = e.pool[mark + k]
+                        let new: u32 = if ours && len == 1 { e.multiply_own(c, have[h], right, 0)? }
+                            else { e.multiply(c, have[h], right, 0)? }
+                        next.push(new)
+                    }
+                }
+                ours = true
+            }
+            have = next
+            e.pool.truncate(mark)
+        }
+        for h in 0..have.len() {
+            let id: u32 = if ours { have[h] } else { e.copy_deep(have[h]) }
+            e.t.nodes[id].parent = 0
+            e.t.nodes[id].key = 0
+            out.push(id)
+        }
+    }
+    e.list(c.writing(), out)
+}
+
+// `=` and friends
+
+priv fn op_assign(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let l: Ctx = run(mut e, c.writing(), x.lhs)?
+    if !x.update {
+        // everything on the left side is there now
+        op_cross(mut e, c.reading(), x, false)?
+        return c
+    }
+    // children come after their parents and have to change first
+    let i: u32 = l.len
+    while i > 0 {
+        i -= 1
+        let id: u32 = e.pool[l.at + i]
+        let mark: u64 = e.pool.len()
+        let one: Ctx = e.one(c, id)
+        let r: Ctx = run(mut e, one, x.rhs)?
+        if r.len > 0 { e.update(id, e.at(r, 0), x.flags)? }
+        e.pool.truncate(mark)
+    }
+    c
+}
+
+/// `+=` and the like: `lhs = lhs + rhs`
+priv fn op_assign_to(mut e: Eval, c: Ctx, x: Exp, op: Op) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let l: Ctx = run(mut e, c.writing(), x.lhs)?
+    let flags: u32 = if op == Op.Multiply { x.flags & CLOBBER_TAGS } else { x.flags }
+    for i in 0..l.len {
+        let id: u32 = e.pool[l.at + i]
+        let old: u32 = e.twin(id)
+        let mark: u32 = e.exps.len().to_u32()
+        e.exps.push(Exp { op: .Ref, node: id })
+        e.exps.push(Exp { op: .Ref, node: old })
+        e.exps.push(Exp { op: op, lhs: mark + 1, rhs: x.rhs, flags: x.flags })
+        op_assign(mut e, c, Exp { op: .Assign, lhs: mark, rhs: mark + 2, flags: flags })?
+        e.exps.truncate(mark.to_u64())
+    }
+    c
+}
+
+// `*`
+
+/// yq's `multiply`
+pub fn Eval.multiply(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> u32 fails { Bad, Unsupported } {
+    if e.is_null(r) { return e.twin(l) }
+    if !e.can_merge(l, r) { return calc_times(mut e, l, r)? }
+    let new: u32 = e.twin(l)
+    e.multiply_own(c, new, r, flags)?
+}
+
+priv fn Eval.can_merge(e: Eval, l: u32, r: u32) -> bool {
+    match e.kind(r) {
+        .Map => e.kind(l) is .Map || e.is_null(l)
+        .Seq => e.kind(l) is .Seq || e.is_null(l)
+        _ => false
+    }
+}
+
+/// `multiply` that may change `l`
+priv fn Eval.multiply_own(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> u32 fails { Bad, Unsupported } {
+    if !e.can_merge(l, r) { return e.multiply(c, l, r, flags)? }
+    if e.t.nodes[r].extra != 0 {
+        let mine: yaml.Extra = e.t.extra(l)
+        let theirs: yaml.Extra = e.t.extra(r)
+        let lead: yaml.Text = e.origin(l).lead
+        if mine.head.len == 0 && lead.len == 0 { mine.head = theirs.head; lead = e.origin(r).lead }
+        if mine.foot.len == 0 { mine.foot = theirs.foot }
+        e.t.set_extra(l, mine)
+        e.set_lead(l, lead)
+    }
+    let mark: u64 = e.pool.len()
+    let one: Ctx = e.one(c.writing(), l)
+    e.merge(one, r, flags)?
+    e.pool.truncate(mark)
+    l
+}
+
+/// Merges `r` into every node of `to`, then its children into theirs. yq's `mergeObjects`
+priv fn Eval.merge(mut e: Eval, to: Ctx, r: u32, flags: u32) fails { Bad, Unsupported } {
+    let kind: yaml.Kind = e.kind(r)
+    let deep: bool = flags & DEEP_ARRAYS != 0
+    for i in 0..to.len {
+        let id: u32 = e.pool[to.at + i]
+        if flags & ONLY_NULL != 0 && !e.is_null(id) { continue }
+        if kind is .Seq && flags & APPEND != 0 {
+            let old: u32 = e.twin(id)
+            let sum: u32 = calc_add(mut e, to, old, r)?
+            e.update(id, sum, flags)?
+        } else if kind is .Map || (kind is .Seq && deep) { e.update_attributes(id, r, flags) }
+        else { e.update(id, r, flags)? }
+    }
+    if e.first(r) == 0 || (kind is .Seq && !deep) { return }
+    let how: u32 = flags & (NO_ALIAS | EXACT | NO_CREATE | OPTIONAL)
+    let mark: u64 = e.pool.len()
+    e.splat(r, NO_ALIAS | WITH_KEYS | EXACT)?
+    let end: u64 = e.pool.len()
+    for i in mark..end {
+        let k: u32 = e.pool[i]
+        if e.tag(k) == yaml.TAG_MERGE { continue }
+        let s: Step = e.step(k) ?? Step {}
+        let from: u64 = e.pool.len()
+        let only_keys: u32 = if e.t.nodes[k].key == yaml.IS_KEY { WITH_KEYS | NO_VALUES } else { 0 }
+        for j in 0..to.len {
+            let id: u32 = e.pool[to.at + j]
+            e.traverse(to, id, s, how | only_keys)?
+        }
+        let next: Ctx = e.since(to, from)
+        e.merge(next, k, flags)?
+        e.pool.truncate(from)
+    }
+    e.pool.truncate(mark)
+}

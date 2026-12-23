@@ -1,0 +1,431 @@
+/// What yq's `CandidateNode` can do.
+namespace byq
+
+@inline
+pub fn Eval.text(e: Eval, x: yaml.Text) -> [u8] from { e } { e.t.bytes(e.src.view_of(), x) }
+
+/// Text of a scalar, name of an alias.
+@inline
+pub fn Eval.value(e: Eval, id: u32) -> [u8] from { e } { e.text(e.t.nodes[id].text) }
+
+@inline
+pub fn Eval.kind(e: Eval, id: u32) -> yaml.Kind { e.t.nodes[id].kind }
+
+/// The tag, worked out for a plain scalar. 0 is yq's empty tag.
+@inline
+pub fn Eval.tag(e: Eval, id: u32) -> u16 {
+    let n: yaml.Node = e.t.nodes[id]
+    if n.tag == yaml.TAG_AUTO && n.kind is .Scalar { yaml.resolve(e.text(n.text)) } else { n.tag }
+}
+
+@inline
+pub fn Eval.is_null(e: Eval, id: u32) -> bool { e.tag(id) == yaml.TAG_NULL }
+
+/// `!!int` and such, 0 and `!mine` are not
+pub fn Eval.is_core(e: Eval, tag: u16) -> bool {
+    if tag < yaml.TAG_OTHER { return tag != 0 }
+    e.text(e.t.tags[tag - yaml.TAG_OTHER]).starts_with("!!")
+}
+
+/// `!!str` and the like
+pub fn Eval.tag_text(e: Eval, id: u32) -> yaml.Text {
+    let tag: u16 = e.tag(id)
+    if tag < yaml.TAG_OTHER { e.tags[tag.to_u64()] } else { e.t.tags[tag - yaml.TAG_OTHER] }
+}
+
+/// For error messages.
+pub fn Eval.tag_name(e: Eval, id: u32) -> str { std.text.from_utf8_lossy(e.text(e.tag_text(id))) }
+
+/// The tag, for a custom one that of its value.
+pub fn Eval.guess(e: Eval, id: u32) -> u16 fails { Unsupported } {
+    let tag: u16 = e.tag(id)
+    if e.is_core(tag) || e.t.nodes[id].text.len == 0 { return tag }
+    snippet_tag(e.value(id))? ?? tag
+}
+
+pub fn Eval.truthy(e: Eval, id: u32) -> bool {
+    let tag: u16 = e.tag(id)
+    if tag == yaml.TAG_NULL { return false }
+    if tag != yaml.TAG_BOOL || !(e.kind(id) is .Scalar) { return true }
+    let v: [u8] = e.value(id)
+    match v.len {
+        1 => v[0] | 0x20 == 'y'
+        2 => same_letters(v, "on")
+        3 => same_letters(v, "yes")
+        4 => same_letters(v, "true")
+        _ => false
+    }
+}
+
+/// `b` in any case is `low`
+priv fn same_letters(b: [u8], low: [u8]) -> bool {
+    if b.len != low.len { return false }
+    for i in 0..b.len { if b[i] | 0x20 != low[i] { return false } }
+    true
+}
+
+pub fn Eval.any_truthy(e: Eval, c: Ctx) -> bool {
+    for i in 0..c.len { if e.truthy(e.pool[c.at + i]) { return true } }
+    false
+}
+
+// Children.
+
+/// 0 when it has none. An alias has none.
+@inline
+pub fn Eval.first(e: Eval, id: u32) -> u32 {
+    let n: yaml.Node = e.t.nodes[id]
+    if n.kind is .Map | .Seq { n.child } else { 0 }
+}
+
+@inline
+pub fn Eval.next(e: Eval, id: u32) -> u32 { e.t.nodes[id].next }
+
+/// How many nodes it holds, in a map keys and values.
+pub fn Eval.count(e: Eval, id: u32) -> u32 {
+    let n: u32 = 0
+    let k: u32 = e.first(id)
+    while k != 0 { n += 1; k = e.next(k) }
+    n
+}
+
+/// Where the next child goes.
+@derive(Copy)
+pub struct Tail {
+    pub parent: u32
+    priv last: u32 = 0
+    pub count: u32 = 0
+}
+
+pub fn Eval.tail(e: Eval, id: u32) -> Tail {
+    let w: Tail = Tail { parent: id }
+    let k: u32 = e.first(id)
+    while k != 0 { w.last = k; w.count += 1; k = e.next(k) }
+    w
+}
+
+/// Adds a node that nobody else holds, as it is.
+@inline
+pub fn Eval.link(mut e: Eval, mut w: Tail, id: u32) {
+    e.t.nodes[id].next = 0
+    if w.last == 0 { e.t.nodes[w.parent].child = id } else { e.t.nodes[w.last].next = id }
+    w.last = id
+    w.count += 1
+}
+
+/// `link` as the next item of a sequence
+pub fn Eval.link_item(mut e: Eval, mut w: Tail, id: u32) {
+    e.t.nodes[id].parent = w.parent
+    e.t.nodes[id].key = NEW_INDEX | w.count
+    e.link(mut w, id)
+}
+
+/// yq's `AddChild`
+pub fn Eval.add_item(mut e: Eval, mut w: Tail, id: u32) {
+    let c: u32 = e.copy_deep(id)
+    e.link_item(mut w, c)
+}
+
+/// yq's `AddKeyValueChild`, gives the new value.
+pub fn Eval.add_pair(mut e: Eval, mut w: Tail, key: u32, value: u32) -> u32 {
+    let k: u32 = e.copy_deep(key)
+    let v: u32 = e.copy_deep(value)
+    e.link_pair(mut w, k, v)
+    v
+}
+
+pub fn Eval.link_pair(mut e: Eval, mut w: Tail, key: u32, value: u32) {
+    e.t.nodes[key].parent = w.parent
+    e.t.nodes[key].key = yaml.IS_KEY
+    e.t.nodes[value].parent = w.parent
+    e.t.nodes[value].key = key
+    e.link(mut w, key)
+    e.link(mut w, value)
+}
+
+/// yq's `AddChildren` with the children of `from`
+pub fn Eval.add_all(mut e: Eval, mut w: Tail, from: u32) {
+    let k: u32 = e.first(from)
+    if !(e.kind(w.parent) is .Map) {
+        while k != 0 { e.add_item(mut w, k); k = e.next(k) }
+        return
+    }
+    while k != 0 {
+        let v: u32 = e.next(k)
+        if v == 0 { return }
+        e.add_pair(mut w, k, v)
+        k = e.next(v)
+    }
+}
+
+// Copies.
+
+/// yq's `Copy`
+pub fn Eval.twin(mut e: Eval, id: u32) -> u32 {
+    let c: u32 = e.copy_deep(id)
+    e.copy_key(c)
+    c
+}
+
+/// yq's `CopyWithoutContent`
+pub fn Eval.copy_bare(mut e: Eval, id: u32) -> u32 {
+    let c: u32 = e.dup(id)
+    e.copy_key(c)
+    c
+}
+
+/// A later change to the key of one is not seen by the other.
+priv fn Eval.copy_key(mut e: Eval, id: u32) {
+    let key: u32 = e.t.nodes[id].key
+    if key == 0 || key >= yaml.IS_KEY { return }
+    let k: u32 = e.copy_deep(key)
+    e.t.nodes[id].key = k
+}
+
+/// Still has the key of the old one, for callers that set a new one.
+pub fn Eval.copy_deep(mut e: Eval, id: u32) -> u32 {
+    let c: u32 = e.dup(id)
+    if e.first(id) != 0 {
+        let w: Tail = Tail { parent: c }
+        e.add_all(mut w, id)
+    }
+    c
+}
+
+@inline
+priv fn Eval.dup(mut e: Eval, id: u32) -> u32 {
+    let n: yaml.Node = e.t.nodes[id]
+    n.next = 0
+    if !(n.kind is .Alias) { n.child = 0 }
+    if n.extra != 0 {
+        let x: yaml.Extra = e.t.extras[n.extra]
+        n.extra = e.t.extras.len().to_u32()
+        e.t.extras.push(x)
+    }
+    e.t.add(n)
+}
+
+/// yq's `CreateReplacement`: a new node at the place of `owner`
+pub fn Eval.replacement(mut e: Eval, owner: u32, kind: yaml.Kind, tag: u16, text: yaml.Text) -> u32 {
+    let o: yaml.Node = e.t.nodes[owner]
+    let key: u32 = if o.key == yaml.IS_KEY { owner } else { o.key }
+    e.t.add(yaml.Node { kind: kind, tag: tag, text: text, parent: o.parent, key: key })
+}
+
+/// yq's `CopyAsReplacement`: a copy of `id` at the place of `owner`
+pub fn Eval.copy_to(mut e: Eval, owner: u32, id: u32) -> u32 {
+    let c: u32 = e.copy_deep(id)
+    let o: yaml.Node = e.t.nodes[owner]
+    e.t.nodes[c].parent = o.parent
+    if e.t.nodes[c].key != yaml.IS_KEY { e.t.nodes[c].key = if o.key == yaml.IS_KEY { owner } else { o.key } }
+    c
+}
+
+pub fn Eval.bool_at(mut e: Eval, owner: u32, v: bool) -> u32 {
+    let text: yaml.Text = if v { e.yes } else { e.no }
+    e.replacement(owner, .Scalar, yaml.TAG_BOOL, text)
+}
+
+pub fn Eval.str_at(mut e: Eval, owner: u32, b: [u8]) -> u32 {
+    let text: yaml.Text = e.t.keep(b)
+    e.replacement(owner, .Scalar, yaml.TAG_STR, text)
+}
+
+pub fn Eval.int_at(mut e: Eval, owner: u32, n: i64) -> u32 {
+    let text: yaml.Text = e.int_text(n)
+    e.replacement(owner, .Scalar, yaml.TAG_INT, text)
+}
+
+pub fn Eval.int_text(mut e: Eval, n: i64) -> yaml.Text {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_i64(n)
+    e.t.keep(b.view_of())
+}
+
+/// Takes the comments of `from`, as `CreateReplacementWithComments` does.
+pub fn Eval.take_comments(mut e: Eval, id: u32, from: u32) {
+    if e.t.nodes[from].extra == 0 { return }
+    let x: yaml.Extra = e.t.extra(from)
+    let lead: yaml.Text = e.origin(from).lead
+    e.t.set_extra(id, yaml.Extra { head: x.head, line: x.line, foot: x.foot })
+    e.set_lead(id, lead)
+}
+
+// Where a node is.
+
+/// `AT_INDEX` for a node that was not read from a file
+pub const NEW_INDEX: u32 = 0xc000_0000
+
+/// The index in `Node.key`
+@inline
+pub fn index_of(key: u32) -> u32 { key & 0x3fff_ffff }
+
+pub fn Eval.origin(e: Eval, id: u32) -> yaml.Origin { e.t.origins[e.t.extra(id).origin] }
+
+pub fn Eval.set_origin(mut e: Eval, id: u32, o: yaml.Origin) {
+    let x: yaml.Extra = e.t.extra(id)
+    x.origin = e.t.origins.len().to_u32()
+    e.t.origins.push(o)
+    e.t.set_extra(id, x)
+}
+
+pub fn Eval.set_lead(mut e: Eval, id: u32, lead: yaml.Text) {
+    let o: yaml.Origin = e.origin(id)
+    if o.lead == lead { return }
+    o.lead = lead
+    e.set_origin(id, o)
+}
+
+/// The origin of the document it is in.
+pub fn Eval.home(e: Eval, id: u32) -> yaml.Origin {
+    let up: u32 = id
+    while e.t.nodes[up].parent != 0 { up = e.t.nodes[up].parent }
+    e.origin(up)
+}
+
+/// One part of a path.
+@derive(Copy)
+pub struct Step {
+    pub text: yaml.Text = yaml.Text {}
+    /// set for an index in a sequence, then `text` may be empty
+    pub is_int: bool = false
+    pub num: i64 = 0
+}
+
+/// The last part of the path to a node.
+pub fn Eval.step(e: Eval, id: u32) -> Option<Step> {
+    let n: yaml.Node = e.t.nodes[id]
+    if n.key == yaml.IS_KEY { return .Some(Step { text: n.text }) }
+    if n.key == 0 { return .None }
+    if n.key & yaml.AT_INDEX != 0 { return .Some(Step { is_int: true, num: index_of(n.key).to_i64() }) }
+    let text: yaml.Text = e.t.nodes[n.key].text
+    if e.tag(n.key) == yaml.TAG_STR { return .Some(Step { text: text }) }
+    if yq_int(e.text(text)) is .Some(v) { .Some(Step { text: text, is_int: true, num: v }) }
+    else { .Some(Step { text: text }) }
+}
+
+/// yq's `GetPath`
+pub fn Eval.path(e: Eval, id: u32) -> Vec<Step> {
+    let out: Vec<Step> = []
+    let up: u32 = id
+    while up != 0 && e.step(up) is .Some(s) {
+        out.push(s)
+        up = e.t.nodes[up].parent
+    }
+    out.reverse()
+    out
+}
+
+/// yq's `parseInt`: underscores, `0x` and `0o` are fine
+pub fn yq_int(b: [u8]) -> Option<i64> {
+    let i: u64 = 0
+    while i < b.len && b[i] == '_' { i += 1 }
+    let neg: bool = false
+    if i < b.len && (b[i] == '-' || b[i] == '+') { neg = b[i] == '-'; i += 1 }
+    let base: u64 = 10
+    while i < b.len && b[i] == '_' { i += 1 }
+    if i + 1 < b.len && b[i] == '0' {
+        let k: u64 = i + 1
+        while k < b.len && b[k] == '_' { k += 1 }
+        if k < b.len && (b[k] == 'x' || b[k] == 'X') { base = 16; i = k + 1 }
+        else if k < b.len && b[k] == 'o' { base = 8; i = k + 1 }
+    }
+    let max: u64 = if neg { 1u64 << 63 } else { (1u64 << 63) - 1 }
+    let v: u64 = 0
+    let any: bool = false
+    while i < b.len {
+        let c: u8 = b[i]
+        i += 1
+        if c == '_' { continue }
+        let d: u64 = 99
+        if c >= '0' && c <= '9' { d = (c - '0').to_u64() }
+        else if (c | 0x20) >= 'a' && (c | 0x20) <= 'f' { d = ((c | 0x20) - 'a').to_u64() + 10 }
+        if d >= base || v > (max - d) / base { return .None }
+        v = v * base + d
+        any = true
+    }
+    if !any { return .None }
+    .Some(if neg { 0i64.wrapping_sub(v.to_i64()) } else { v.to_i64() })
+}
+
+// Changes.
+
+/// yq's `UpdateFrom`: `id` gets content, value, tag and what else `from` has. `flags` as for `=`.
+pub fn Eval.update(mut e: Eval, id: u32, from: u32, flags: u32) fails { Unsupported } {
+    if id == from { return }
+    let other: yaml.Node = e.t.nodes[from]
+    if (!(e.kind(id) is .Scalar) && e.first(id) == 0) || e.guess(id)? != e.guess(from)? { e.t.nodes[id].style = other.style }
+    let old_tag: u16 = e.tag(id)
+    e.t.nodes[id].child = 0
+    e.t.nodes[id].kind = other.kind
+    let w: Tail = Tail { parent: id }
+    if !(other.kind is .Alias) { e.add_all(mut w, from) }
+    e.t.nodes[id].text = other.text
+    e.t.nodes[id].tag = old_tag
+    e.update_attributes(id, from, flags)
+}
+
+/// yq's `UpdateAttributesFrom`: tag, style, comments, anchor, but no content and value
+pub fn Eval.update_attributes(mut e: Eval, id: u32, from: u32, flags: u32) {
+    let other: yaml.Node = e.t.nodes[from]
+    let n: yaml.Node = e.t.nodes[id]
+    n.tag = e.tag(id)
+    if n.kind != other.kind {
+        n.child = 0
+        n.text = yaml.Text {}
+        n.kind = other.kind
+    }
+    if flags & CLOBBER_TAGS != 0 || n.tag == 0 || e.is_core(n.tag) { n.tag = e.tag(from) }
+    if other.kind is .Alias { n.child = other.child }
+    if n.style == 0 { n.style = other.style }
+    e.t.nodes[id] = n
+    if other.extra == 0 && (n.extra == 0 || flags & KEEP_ANCHOR != 0) { return }
+    let theirs: yaml.Extra = e.t.extra(from)
+    let x: yaml.Extra = e.t.extra(id)
+    if flags & KEEP_ANCHOR == 0 { x.anchor = theirs.anchor }
+    if theirs.foot.len > 0 { x.foot = theirs.foot }
+    if theirs.head.len > 0 { x.head = theirs.head }
+    if theirs.line.len > 0 { x.line = theirs.line }
+    e.t.set_extra(id, x)
+}
+
+/// yq's `recursiveNodeEqual`
+pub fn Eval.same(e: Eval, a: u32, b: u32) -> bool fails { Unsupported } {
+    let x: yaml.Node = e.t.nodes[a]
+    let y: yaml.Node = e.t.nodes[b]
+    if x.kind != y.kind { return false }
+    if x.kind is .Scalar {
+        if e.guess(a)? != e.guess(b)? { return false }
+        return e.tag(a) == yaml.TAG_NULL || e.text(x.text).eq(e.text(y.text))
+    }
+    if x.tag == yaml.TAG_NULL { return true }
+    if x.kind is .Alias || e.count(a) != e.count(b) { return false }
+    let k: u32 = e.first(a)
+    if x.kind is .Seq {
+        let m: u32 = e.first(b)
+        while k != 0 {
+            if !e.same(k, m)? { return false }
+            k = e.next(k)
+            m = e.next(m)
+        }
+        return true
+    }
+    while k != 0 {
+        let v: u32 = e.next(k)
+        let found: u32 = e.find_key(b, k)?
+        if found == 0 || !e.same(v, e.next(found))? { return false }
+        k = e.next(v)
+    }
+    true
+}
+
+/// yq's `findKeyInMap`: the key in `map` that equals node `key`, 0 when there is none
+pub fn Eval.find_key(e: Eval, map: u32, key: u32) -> u32 fails { Unsupported } {
+    let k: u32 = e.first(map)
+    while k != 0 {
+        if e.same(k, key)? { return k }
+        k = e.next(k)
+        if k != 0 { k = e.next(k) }
+    }
+    0
+}

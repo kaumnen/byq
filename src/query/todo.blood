@@ -1,0 +1,21 @@
+namespace byq
+
+priv fn todo(x: Exp) -> Ctx fails { Unsupported } { fail Unsupported { what: "this operator" } }
+
+priv fn run_math(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo(x)? }
+priv fn run_attr(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo(x)? }
+priv fn run_place(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo(x)? }
+priv fn run_list(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo(x)? }
+priv fn run_text(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo(x)? }
+priv fn run_io(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo(x)? }
+priv fn calc_more(mut e: Eval, c: Ctx, x: Exp, l: u32, r: u32) -> u32 needs { World } fails { Bad, Unsupported } {
+    fail Unsupported { what: "this operator" }
+}
+priv fn calc_times(mut e: Eval, l: u32, r: u32) -> u32 fails { Bad, Unsupported } { fail Unsupported { what: "`*`" } }
+priv fn calc_add(mut e: Eval, c: Ctx, l: u32, r: u32) -> u32 fails { Bad, Unsupported } { fail Unsupported { what: "`+`" } }
+priv fn parse_expression(src: [u8], mut t: yaml.Tree, mut exps: Vec<Exp>) -> u32 fails { Bad, Unsupported } {
+    if src.len == 0 { return 0 }
+    if !src.eq(".") { fail Unsupported { what: "this expression" } }
+    exps.push(Exp {})
+    exps.len().to_u32() - 1
+}
