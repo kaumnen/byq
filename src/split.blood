@@ -43,11 +43,23 @@ priv fn rejected(name: str, why: str) -> Bad {
     Bad { msg: "split-exp output path \"$name\" was rejected: $why; use --security-allow-write-any-path to override" }
 }
 
-/// `name` without `.` and `..`
-priv fn local_path(name: str) -> str fails { Bad, Unsupported } {
-    if name.starts_with("/") { fail Unsupported { what: "absolute paths in --split-exp" } }
+/// The current folder, by the name the shell has for it.
+priv fn work_folder() -> str needs { std.sys.Env, std.sys.Fs } fails { Unsupported } {
+    let name: str = std.sys.Env.var("PWD") ?? ""
+    let is_it: bool = name.starts_with("/") && try {
+        let a: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(name))?
+        let b: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("."))?
+        a.dev == b.dev && a.inode == b.inode
+    } catch { std.sys.IoError { .. } => false }
+    if !is_it { fail Unsupported { what: "absolute paths in --split-exp when PWD is not the current folder" } }
+    name
+}
+
+/// `name` without `.` and `..`, seen from the current folder
+priv fn local_path(name: str) -> str needs { World } fails { Bad, Unsupported } {
     let parts: Vec<str> = []
-    let all: Vec<str> = name.split("/")
+    let from_here: str = if name.starts_with("/") { std.path.relative(work_folder()?, name) } else { name.clone() }
+    let all: Vec<str> = from_here.split("/")
     for i in 0..all.len() {
         if all[i] == "" || all[i] == "." { continue }
         if all[i] == ".." {
@@ -55,7 +67,7 @@ priv fn local_path(name: str) -> str fails { Bad, Unsupported } {
             parts.truncate(parts.len() - 1)
         } else { parts.push(all[i].clone()) }
     }
-    std.text.join(parts, "/")
+    if parts.len() == 0 { "." } else { std.text.join(parts, "/") }
 }
 
 /// Makes the folders in `path`, which ends in a slash or is empty.

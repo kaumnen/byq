@@ -149,6 +149,12 @@ CASES = [
     (docs, "-s \"x/../../\\(.a)\" . in.yml"),
     (docs, "-s \"x/y/\\(.a)\" --security-allow-write-any-path . in.yml"),
     (docs, "-s \"x/.\\(.a)\" . in.yml"),
+    (docs, "-s \"{here}/\\(.a)\" . in.yml"),
+    (docs, "-s \"{here}/x/../y//./\\(.a)\" . in.yml"),
+    (docs, "-s \"{here}/../\\(.a)\" . in.yml"),
+    (docs, "-s \"{here}.d/\\(.a)\" . in.yml"),
+    (docs, "-s \"{here}/.\" . in.yml"),
+    (docs, "-s \"/\\(.a)\" . in.yml"),
     (docs, "-s \"x.\" . in.yml"),
     (docs, "-s \"x/\" . in.yml"),
     (docs, "-i -s .a . in.yml"),
@@ -185,7 +191,8 @@ def result(binary, prepare, args):
     with tempfile.TemporaryDirectory() as cwd:
         os.chdir(cwd)
         prepare()
-        r = subprocess.run([binary, *args.split()], stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+        r = subprocess.run([binary, *args.replace("{here}", cwd).split()], env={**os.environ, "PWD": cwd},
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
         files = look(cwd)
         if prepare is mounted:
             subprocess.run(["umount", "a.yml"], check=True)
