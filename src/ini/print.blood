@@ -8,7 +8,7 @@ pub fn emit(mut t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) f
         out.push_byte('\n')
         return
     }
-    if !(t.nodes[id].kind is .Map) { fail uq.Bad { msg: "only a map can be the root of an ini file" } }
+    if !(t.nodes[id].kind is .Map) { fail uq.Bad { msg: "only a map can be the root of an INI file" } }
     let f: File = collect(mut t, src, id)?
     let section: u32 = t.nodes[f.sections].child
     let first: bool = true

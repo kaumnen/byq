@@ -26,7 +26,7 @@ priv fn Eval.lua_node(e: Eval, id: u32, depth: u64, mut out: std.bytes.Bytes) fa
     match e.kind(id) {
         .Map => return e.lua_map(id, depth, false, mut out)?
         .Seq => return e.lua_list(id, depth, mut out)?
-        .Alias => fail Bad { msg: "lua can't have aliases" }
+        .Alias => fail Bad { msg: "Lua can't have aliases" }
         .Scalar => {}
     }
     let b: [u8] = e.value(id)
@@ -48,7 +48,7 @@ priv fn Eval.lua_node(e: Eval, id: u32, depth: u64, mut out: std.bytes.Bytes) fa
             else if l.eq(".nan") { out.push_str("(0/0)") }
             else { out.push_bytes(b) }
         }
-        _ => fail Bad { msg: "lua can't have ${e.tag_name(id)}" }
+        _ => fail Bad { msg: "Lua can't have ${e.tag_name(id)}" }
     }
 }
 

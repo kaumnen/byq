@@ -20,7 +20,7 @@ priv fn op_env(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, 
         return e.one(c, id)
     }
     if value.len() == 0 { fail Bad { msg: "value for env variable '$name' not provided in env()" } }
-    let .Some(id) = e.read_yaml(value.view_of(), false)? else { fail Bad { msg: "EOF" } }
+    let .Some(id) = e.read_yaml(value.view_of(), false)? else { fail Bad { msg: "there is nothing in it" } }
     e.one(c, id)
 }
 
@@ -53,7 +53,7 @@ priv fn op_load(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad,
         let mark: u64 = e.pool.len()
         let one: Ctx = e.one(c.reading(), e.at(c, i))
         let r: Ctx = run(mut e, one, x.rhs)?
-        if r.len == 0 { fail Bad { msg: "filename expression returned nil" } }
+        if r.len == 0 { fail Bad { msg: "the expression for the file name has no result" } }
         let path: yaml.Text = e.t.nodes[e.at(r, 0)].text
         e.pool.truncate(mark)
         let data: Vec<u8> = read_path(e.text(path))?

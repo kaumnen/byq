@@ -188,7 +188,7 @@ priv fn op_collect_object(mut e: Eval, c: Ctx) -> Ctx needs { World } fails { Ba
     for i in 0..c.len {
         let id: u32 = e.pool[c.at + i]
         if e.count(id) < n {
-            fail Bad { msg: "CollectObject: mismatching node sizes; are you creating a map with mismatching key value pairs?" }
+            fail Bad { msg: "the keys and values of this map don't match up" }
         }
         at.push(e.first(id))
     }

@@ -5,7 +5,7 @@ namespace uq
 priv fn is_comma(c: u8) -> bool { c != 0 && c != '"' && c != '\r' && c != '\n' }
 
 pub fn Eval.write_csv(e: Eval, id: u32, comma: u8, mut out: std.bytes.Bytes) fails { Bad, Unsupported } {
-    if !(e.kind(id) is .Seq) { fail Bad { msg: "csv encoding only works for arrays, got: ${e.tag_name(id)}" } }
+    if !(e.kind(id) is .Seq) { fail Bad { msg: "CSV encoding only works for arrays, got: ${e.tag_name(id)}" } }
     let first: u32 = e.first(id)
     if first == 0 { return }
     if e.kind(first) is .Scalar { return e.csv_row(e.children(id), comma, mut out)? }
@@ -24,7 +24,7 @@ pub fn Eval.write_csv(e: Eval, id: u32, comma: u8, mut out: std.bytes.Bytes) fai
     let row: u32 = first
     while row != 0 {
         if e.kind(row) != e.kind(first) || !(e.kind(row) is .Map | .Seq) {
-            fail Bad { msg: "csv encoding only works for arrays of scalars or of flat maps, not for ${e.tag_name(row)}" }
+            fail Bad { msg: "CSV encoding only works for arrays of scalars or of flat maps, not for ${e.tag_name(row)}" }
         }
         let cells: Vec<u32> = if e.kind(first) is .Seq { e.children(row) } else { e.csv_cells(row, names)? }
         e.csv_row(cells, comma, mut out)?
@@ -46,10 +46,10 @@ priv fn Eval.csv_cells(e: Eval, map: u32, names: Vec<u32>) -> Vec<u32> fails { U
 pub fn Eval.shown(e: Eval, id: u32) -> [u8] { if e.tag(id) == yaml.TAG_NULL { "" } else { e.value(id) } }
 
 priv fn Eval.csv_row(e: Eval, cells: Vec<u32>, comma: u8, mut out: std.bytes.Bytes) fails { Bad } {
-    if !is_comma(comma) { fail Bad { msg: "csv: invalid field or comment delimiter" } }
+    if !is_comma(comma) { fail Bad { msg: "CSV: invalid field or comment delimiter" } }
     for i in 0..cells.len() {
         if !(e.kind(cells[i]) is .Scalar) && cells[i] != 0 {
-            fail Bad { msg: "csv encoding only works for arrays of scalars, child $i is ${e.tag_name(cells[i])}" }
+            fail Bad { msg: "CSV encoding only works for arrays of scalars, child $i is ${e.tag_name(cells[i])}" }
         }
     }
     for i in 0..cells.len() {
@@ -165,7 +165,7 @@ priv fn mark_len(b: [u8]) -> u64 {
 /// Without `parse` a cell with a list or a map stays a string.
 pub fn Eval.read_csv(mut e: Eval, x: yaml.Text, src: [u8], comma: u8, parse: bool) -> Option<u32>
     fails { Bad, Unsupported } {
-    if !is_comma(comma) { fail Bad { msg: "csv: invalid field or comment delimiter" } }
+    if !is_comma(comma) { fail Bad { msg: "CSV: invalid field or comment delimiter" } }
     let r: CsvReader = CsvReader { comma: comma, base: x.at, next: mark_len(src) }
     if !r.row(src, mut e.t)? { return .None }
     let names: Vec<yaml.Text> = std.mem.take(mut r.fields)

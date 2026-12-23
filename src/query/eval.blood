@@ -168,7 +168,7 @@ priv fn step(mut e: Eval, c: Ctx, x: Exp, id: u32) -> Ctx needs { World } fails 
         .Ref => e.one(c, x.node)
         .Value => op_value(mut e, c, x)
         .Variable => op_variable(e, c, x)
-        .Bind => fail Bad { msg: "must use variable with a pipe, e.g. `exp as $$x | ...`" }
+        .Bind => fail Bad { msg: "a variable needs a pipe after it, like `.a as $$x | $$x + 1`" }
         .Sugar => run(mut e, c, x.rhs)?
         .Pipe | .ShortPipe => op_pipe(mut e, c, x)?
         .Union => op_union(mut e, c, x)?
@@ -306,7 +306,7 @@ priv fn bind_all(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad
     let bind: Exp = e.exps[x.lhs]
     let l: Ctx = run(mut e, c.reading(), bind.lhs)?
     let name: Exp = e.exps[bind.rhs]
-    if name.op != Op.Variable { fail Bad { msg: "RHS of 'as' operator must be a variable name e.g. $$foo" } }
+    if name.op != Op.Variable { fail Bad { msg: "after `as` comes a variable, like $$x" } }
     if l.len == 0 { return run(mut e, c, x.rhs)? }
     let out: Vec<u32> = []
     for i in 0..l.len {
@@ -323,9 +323,9 @@ priv fn bind_all(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad
 
 /// `lhs as $x ireduce (start; next)`
 priv fn op_reduce(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
-    if e.exps[x.lhs].op != Op.Bind { fail Bad { msg: "reduce must be given a variables assignment" } }
+    if e.exps[x.lhs].op != Op.Bind { fail Bad { msg: "ireduce needs a variable, like `.[] as $$x ireduce (0; . + $$x)`" } }
     if e.exps[e.exps[x.lhs].rhs].op != Op.Variable { fail Unsupported { what: "ireduce without a variable" } }
-    if e.exps[x.rhs].op != Op.Block { fail Bad { msg: "reduce must be given a block" } }
+    if e.exps[x.rhs].op != Op.Block { fail Bad { msg: "ireduce needs a start and an expression, like `.[] as $$x ireduce (0; . + $$x)`" } }
     if e.is_together(c) { return reduce_all(mut e, c, x)? }
     let out: Vec<u32> = []
     for i in 0..c.len {

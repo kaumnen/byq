@@ -208,7 +208,7 @@ priv fn put_go_quoted(b: [u8], mut out: std.bytes.Bytes) fails { Unsupported } {
             '\\' => out.push_str("\\\\")
             '"' => out.push_str("\\\"")
             _ => {
-                if b[i] >= 0x80 { fail Unsupported { what: "quoted properties that are not ascii" } }
+                if b[i] >= 0x80 { fail Unsupported { what: "quoted properties that are not ASCII" } }
                 if b[i] < 0x20 || b[i] == 0x7f { out.push_str("\\x"); out.push_hex(b[i].to_u64(), 2, .Lower) }
                 else { out.push_byte(b[i]) }
             }

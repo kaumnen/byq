@@ -39,7 +39,7 @@ pub fn HclFile.add_body(mut f: HclFile) -> u32 {
 
 /// yq tries blocks again when something in them fails, so there may be a lot of them.
 pub fn HclFile.add_block(mut f: HclFile, body: u32, name: [u8], move labels: Vec<HclToken>) -> u32 fails { Unsupported } {
-    if f.bodies.len() > 1 << 20 { fail Unsupported { what: "this many blocks in hcl" } }
+    if f.bodies.len() > 1 << 20 { fail Unsupported { what: "this many blocks in HCL" } }
     let new: u32 = f.add_body()
     f.bodies[body].push(HclItem { name: name.to_vec(), tokens: move labels, is_block: true, body: new })
     new
@@ -169,7 +169,7 @@ pub fn hcl_string(b: [u8]) -> HclToken fails { Unsupported } {
         let c: u8 = b[i]
         if c >= 0x80 {
             let d: std.text.Decoded = go_char(b, i)
-            if !is_simple_char(d.c) { fail Unsupported { what: "this character in hcl" } }
+            if !is_simple_char(d.c) { fail Unsupported { what: "this character in HCL" } }
             if d.c <= 0xa0 || d.c == 0xad { out.push_str("\\u"); out.push_hex(d.c.to_u64(), 4, .Lower) }
             else { out.push_bytes(b[i..i + d.len]) }
             i += d.len
@@ -232,7 +232,7 @@ pub fn is_hcl_name(b: [u8]) -> bool fails { Unsupported } {
             continue
         }
         let d: std.text.Decoded = go_char(b, i)
-        if !is_simple_letter(d.c) { fail Unsupported { what: "this character in hcl" } }
+        if !is_simple_letter(d.c) { fail Unsupported { what: "this character in HCL" } }
         i += d.len
     }
     b.len > 0

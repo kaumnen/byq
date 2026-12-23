@@ -205,7 +205,7 @@ priv fn Reader.digits(mut r: Reader, src: [u8], base: u8) fails { uq.Bad } {
     if last == 0 || last == '_' { fail r.bad(src, "expected a digit") }
 }
 
-priv fn Reader.number(mut r: Reader, src: [u8]) -> uq.yaml.Node fails { uq.Bad } {
+priv fn Reader.number(mut r: Reader, src: [u8]) -> uq.yaml.Node fails { uq.Bad, uq.Unsupported } {
     let from: u64 = r.at
     let signed: bool = src.len > from && (src[from] == '+' || src[from] == '-')
     if signed { r.at += 1 }
@@ -213,14 +213,14 @@ priv fn Reader.number(mut r: Reader, src: [u8]) -> uq.yaml.Node fails { uq.Bad }
     let c: u8 = byte_at(src, first)
     if c == 'i' || c == 'n' {
         let text: uq.yaml.Text = r.word(src, if c == 'i' { "inf" } else { "nan" })?
-        if signed && c == 'n' { fail r.bad(src, "yq takes no sign before nan") }
+        if signed && c == 'n' { fail uq.Unsupported { what: "nan with a sign in TOML" } }
         return uq.yaml.Node { text: range(from, first + text.len.to_u64()), tag: uq.yaml.TAG_FLOAT }
     }
     if !is_digit(c) { fail r.bad(src, "expected a value") }
     let x: u8 = byte_at(src, first + 1)
     if c == '0' && (x == 'x' || x == 'o' || x == 'b') {
         if signed { fail r.bad(src, "a number like this has no sign") }
-        if x == 'b' { fail r.bad(src, "yq can't read binary numbers") }
+        if x == 'b' { fail uq.Unsupported { what: "binary numbers in TOML" } }
         r.at += 2
         r.digits(src, if x == 'x' { 16 } else { 8 })?
         return r.checked(src, from, false)?
@@ -260,7 +260,7 @@ priv fn is_date(src: [u8], at: u64) -> bool {
     c == ':' || (is_digit(c) && is_digit(byte_at(src, at + 3)) && byte_at(src, at + 4) == '-')
 }
 
-/// yq only takes dates with a time and a zone. Their tag is empty.
+/// Dates need a time and a zone. Their tag is empty.
 priv fn Reader.date(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> uq.yaml.Node
     fails { uq.Bad, uq.Unsupported } {
     let from: u64 = r.at
@@ -271,7 +271,17 @@ priv fn Reader.date(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> uq.yaml.No
         if !part { break }
         r.at += 1
     }
-    if !uq.is_date_time(src[from..r.at]) { fail r.bad(src, "yq only takes dates like 2006-01-02T15:04:05Z") }
+    if !uq.is_date_time(src[from..r.at]) {
+        // a date, a date with a time, a time or a space in place of the T
+        for around in [("", "T00:00:00Z"), ("", "Z"), ("2006-01-02T", "Z"), ("", "")] {
+            let b: std.bytes.Bytes = std.bytes.Bytes.new()
+            b.push_str(around.0)
+            for c in src[from..r.at] { b.push_byte(if c == ' ' { 'T' } else { c }) }
+            b.push_str(around.1)
+            if uq.is_date_time(b.view_of()) { fail uq.Unsupported { what: "TOML dates that are not like 2006-01-02T15:04:05Z" } }
+        }
+        fail r.bad(src, "this is not a date")
+    }
     if r.no_tag == 0 {
         r.no_tag = t.tag_id(src, "", uq.yaml.Text {})?
     }

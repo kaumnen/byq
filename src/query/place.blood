@@ -10,7 +10,7 @@ priv fn run_place(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Ba
         .Has => op_has(mut e, c, x)?
         .With => {
             let block: Exp = e.exps[x.rhs]
-            if block.op != Op.Block { fail Bad { msg: "with must be given a block (;)" } }
+            if block.op != Op.Block { fail Bad { msg: "with needs a path and an expression, like with(.a; .b = 1)" } }
             let l: Ctx = run(mut e, c, block.lhs)?
             for i in 0..l.len {
                 let one: Ctx = e.one(l, e.pool[l.at + i])
@@ -284,7 +284,7 @@ pub fn Eval.move_key_comment(mut e: Eval, id: u32) {
 // `setpath` and `delpaths`
 
 priv fn Eval.steps_of(e: Eval, name: str, id: u32) -> Vec<Step> fails { Bad } {
-    if !(e.kind(id) is .Seq) { fail Bad { msg: "$name: expected path array, but got ${e.tag_name(id)} instead" } }
+    if !(e.kind(id) is .Seq) { fail Bad { msg: "$name needs a path like [\"a\", 0], not ${e.tag_name(id)}" } }
     let out: Vec<Step> = []
     let k: u32 = e.first(id)
     while k != 0 {
@@ -292,10 +292,10 @@ priv fn Eval.steps_of(e: Eval, name: str, id: u32) -> Vec<Step> fails { Bad } {
         let text: yaml.Text = e.t.nodes[k].text
         if tag == yaml.TAG_STR { out.push(Step { text: text }) }
         else if tag == yaml.TAG_INT {
-            let .Some(n) = yq_int(e.text(text)) else { fail Bad { msg: "$name: could not parse an int" } }
+            let .Some(n) = yq_int(e.text(text)) else { fail Bad { msg: "$name can't read a number in the path" } }
             out.push(Step { is_int: true, num: n })
         } else {
-            fail Bad { msg: "$name: expected either a !!str or !!int in the path, found ${e.tag_name(k)} instead" }
+            fail Bad { msg: "a path has only strings and numbers, not ${e.tag_name(k)}" }
         }
         k = e.next(k)
     }
@@ -315,15 +315,15 @@ pub fn Eval.walk(mut e: Eval, c: Ctx, steps: Vec<Step>) -> Ctx fails { Bad, Unsu
 
 priv fn op_set_path(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
     let block: Exp = e.exps[x.rhs]
-    if block.op != Op.Block { fail Bad { msg: "SETPATH must be given a block (;)" } }
+    if block.op != Op.Block { fail Bad { msg: "setpath needs a path and a value, like setpath([\"a\"]; 1)" } }
     let p: Ctx = run(mut e, c.reading(), block.lhs)?
-    if p.len != 1 { fail Bad { msg: "SETPATH: expected single path but found ${p.len} results instead" } }
-    let steps: Vec<Step> = e.steps_of("SETPATH", e.at(p, 0))?
+    if p.len != 1 { fail Bad { msg: "setpath needs one path, not ${p.len}" } }
+    let steps: Vec<Step> = e.steps_of("setpath", e.at(p, 0))?
     for i in 0..c.len {
         let id: u32 = e.pool[c.at + i]
         let one: Ctx = e.one(c.reading(), id)
         let r: Ctx = run(mut e, one, block.rhs)?
-        if r.len != 1 { fail Bad { msg: "SETPATH: expected single value on RHS but found ${r.len}" } }
+        if r.len != 1 { fail Bad { msg: "setpath needs one value, not ${r.len}" } }
         let to: Ctx = e.walk(one.writing(), steps)?
         for k in 0..to.len { let target: u32 = e.pool[to.at + k]; e.update(target, e.at(r, 0), 0)? }
     }
@@ -332,18 +332,18 @@ priv fn op_set_path(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { 
 
 priv fn op_del_paths(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
     let p: Ctx = run(mut e, c.reading(), x.rhs)?
-    if p.len != 1 { fail Bad { msg: "DELPATHS: expected single value but found ${p.len}" } }
+    if p.len != 1 { fail Bad { msg: "delpaths needs one list of paths, not ${p.len}" } }
     let list: u32 = e.at(p, 0)
     if e.tag(list) != yaml.TAG_SEQ {
-        fail Bad { msg: "DELPATHS: expected a sequence of sequences, but found ${e.tag_name(list)}" }
+        fail Bad { msg: "delpaths needs a list of paths like [[\"a\", \"b\"]], not ${e.tag_name(list)}" }
     }
     let left: Ctx = c
     let k: u32 = e.first(list)
     while k != 0 {
         if e.tag(k) != yaml.TAG_SEQ {
-            fail Bad { msg: "DELPATHS: expected a sequence, but its a ${e.tag_name(k)}. Note that delpaths takes an array of path arrays, e.g. [[\"a\", \"b\"]]" }
+            fail Bad { msg: "delpaths needs a list of paths like [[\"a\", \"b\"]], not a list of ${e.tag_name(k)}" }
         }
-        let steps: Vec<Step> = e.steps_of("DELPATHS", k)?
+        let steps: Vec<Step> = e.steps_of("delpaths", k)?
         let gone: Ctx = e.walk(left.reading(), steps)?
         left = e.delete(left, gone)?
         k = e.next(k)

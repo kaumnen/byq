@@ -18,7 +18,7 @@ priv fn replace(path: str, data: [u8]) needs { World, Posix, std.os.Libc } fails
     let is_link: bool = std.sys.Fs.stat(path)?.kind == std.sys.FileKind.Symlink
     let like: std.sys.CStat = stat(path)?
     if !is_link && std.sys.stat_mode(like) & 0o222 == 0 {
-        fail Bad { msg: "cannot write in place to read-only file \"$path\"" }
+        fail Bad { msg: "$path is read-only" }
     }
     let id: u64 = random_below(1 << 62)?
     let temp: str = "${folder(path)}.uq-inplace-$id"

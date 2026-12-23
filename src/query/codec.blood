@@ -90,8 +90,8 @@ pub fn Eval.read(mut e: Eval, format: Format, x: yaml.Text, first: bool) -> Opti
         .Tsv => return e.read_csv(x, b, '\t', e.opts.tsv_parse)?
         .Xml => return .Some(xml.read(e.src.view_of(), b, x.at, e.opts.xml, mut e.t)?)
         .Lua => return .Some(e.read_lua(b)?)
-        .Hcl => fail Unsupported { what: "hcl files" }
-        .Sh | .Shell => fail Bad { msg: "no support for shell input format" }
+        .Hcl => fail Unsupported { what: "HCL files" }
+        .Sh | .Shell => fail Bad { msg: "uq can't read shell variables, only write them" }
         _ => {}
     }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -133,7 +133,7 @@ priv fn Eval.decode(mut e: Eval, id: u32, x: Exp, first: bool) -> u32 needs { Wo
         let key: yaml.Text = e.place_name(id)
         e.decoded.push(Decoded { key: key, node: id, sure: e.scope.vars == Vars.Ours })
     }
-    let .Some(new) = e.read(x.format, e.t.nodes[id].text, first || !e.opts.together)? else { fail Bad { msg: "EOF" } }
+    let .Some(new) = e.read(x.format, e.t.nodes[id].text, first || !e.opts.together)? else { fail Bad { msg: "there is nothing in it" } }
     let old: yaml.Node = e.t.nodes[id]
     e.t.nodes[new].parent = old.parent
     e.t.nodes[new].key = if old.key == yaml.IS_KEY { 0 } else { old.key }

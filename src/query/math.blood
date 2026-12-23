@@ -72,7 +72,7 @@ priv fn int_result(op: Op, a: i64, b: i64) -> i64 fails { Bad } {
             .Subtract => a.checked_sub(b)?
             .Multiply => a.checked_mul(b)?
             _ => {
-                if b == 0 { fail Bad { msg: "cannot modulo by 0" } }
+                if b == 0 { fail Bad { msg: "cannot divide by 0" } }
                 if b == -1 { 0 } else { a % b }
             }
         }

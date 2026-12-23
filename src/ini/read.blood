@@ -79,7 +79,7 @@ priv fn find_last(src: [u8], from: u64, to: u64, what: [u8]) -> u64 {
 /// `[name]`
 priv fn Reader.header(mut r: Reader, src: [u8], from: u64, mut t: uq.yaml.Tree) fails { uq.Bad } {
     let end: u64 = find_last(src, from + 1, r.at, "]")
-    if end == r.at { fail uq.Bad { msg: "a section in the ini file has no ]" } }
+    if end == r.at { fail uq.Bad { msg: "a section in the INI file has no ]" } }
     r.section = r.file.section(mut t, src, range(from + 1, end))?
     r.count = 1
 }
@@ -109,17 +109,17 @@ priv fn Reader.key(r: Reader, src: [u8], from: u64) -> Key fails { uq.Bad } {
         else if line.len > 6 && line.starts_with("\"\"\"") { 3 } else { 1 }
     if quote == 0 {
         let end: u64 = r.delimiter(src, from)?
-        if end == from { fail uq.Bad { msg: "a key in the ini file is empty" } }
+        if end == from { fail uq.Bad { msg: "a key in the INI file is empty" } }
         return Key { name: trimmed(src, from, end), end: end + 1 }
     }
     let end: u64 = std.bytes.find(src, from + quote, r.at, line[0..quote])
-    if end >= r.at { fail uq.Bad { msg: "a key in the ini file has no closing quote" } }
+    if end >= r.at { fail uq.Bad { msg: "a key in the INI file has no closing quote" } }
     Key { name: trimmed(src, from + quote, end), end: r.delimiter(src, end + quote)? + 1 }
 }
 
 priv fn Reader.delimiter(r: Reader, src: [u8], from: u64) -> u64 fails { uq.Bad } {
     for i in from..r.at { if has(r.o.delimiters, src[i]) { return i } }
-    fail uq.Bad { msg: "a line in the ini file has no value" }
+    fail uq.Bad { msg: "a line in the INI file has no value" }
 }
 
 /// The value from `at` on, it can go on in the next lines.
@@ -148,7 +148,7 @@ priv fn Reader.quoted(mut r: Reader, src: [u8], from: u64, quote: [u8]) -> uq.ya
     loop {
         let end: u64 = find_last(src, start, r.at, quote)
         if end < r.at { return range(from, end) }
-        if r.at == src.len { fail uq.Bad { msg: "a value in the ini file has no closing quote" } }
+        if r.at == src.len { fail uq.Bad { msg: "a value in the INI file has no closing quote" } }
         start = r.at
         r.at = r.line_end(src)
     }

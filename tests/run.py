@@ -47,7 +47,7 @@ def alike(want, got, about, doc):
     def common(s):
         s = re.sub(r"\x1b\[\d*m", "", s)
         s = re.sub(r"""(\\*["'])(yes|no|on|off|=|[-+]?\d[\d_]*(:[0-5]?\d)+(\.[\d_]*)?)\1""", r"\2", s, flags=re.I)
-        long = r"\d{7,}" if "json" in about else r"\d{7,15}(?!\d)"
+        long = r"\d{7,}" if "json" in about or "e+" in want else r"\d{7,15}(?!\d)"
         return re.sub(rf"\d\.?\d*e[+-]\d+|{long}(\.\d+)?|0\.0000\d+", lambda m: repr(float(m[0])), s)
 
     def without_null(s):

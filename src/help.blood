@@ -3,7 +3,7 @@ namespace uq
 
 pub const VERSION: str = "uq 0.0.0\n"
 
-pub const HELP: str = "uq reads, changes and converts yaml, json, xml, toml, ini, lua, properties, csv and tsv.
+pub const HELP: str = "uq reads, changes and converts YAML, JSON, XML, TOML, INI, Lua, properties, CSV and TSV.
 The docs are at https://github.com/kaumnen/uq/tree/main/docs
 
 Usage:
@@ -13,7 +13,7 @@ Usage:
 Examples:
   uq '.stuff' file.yml                          print the node \"stuff\"
   uq -i '.stuff = \"foo\"' file.yml               change a file in place
-  uq -o json file.yml                           yaml to json
+  uq -o json file.yml                           YAML to JSON
   cat file.yml | uq '.a.b'                      read from a pipe
   uq -n '.a.b = \"cat\"'                          make a new document
 
@@ -26,8 +26,8 @@ Flags:
   -C, --colors                        always print with colors, by default only a terminal gets them
   -M, --no-colors                     never print with colors
   -I, --indent N                      spaces for each level (2)
-  -P, --prettyPrint                   print in the usual block style
-  -r, --unwrapScalar[=false]          print single values without quotes and comments
+  -P, --pretty-print                  print in the usual block style
+  -r, --unwrap-scalar[=false]         print single values without quotes and comments
   -N, --no-doc                        don't print --- between documents
   -0, --nul-output                    end every result with a NUL character
   -c, --yaml-compact-seq-indent       don't indent lists below their key

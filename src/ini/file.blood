@@ -21,7 +21,7 @@ priv fn new_file(mut t: uq.yaml.Tree) -> File {
 
 /// The section with this name, a new one if there is none.
 pub fn File.section(mut f: File, mut t: uq.yaml.Tree, src: [u8], name: uq.yaml.Text) -> u32 fails { uq.Bad } {
-    if name.len == 0 { fail uq.Bad { msg: "a section of an ini file has no name" } }
+    if name.len == 0 { fail uq.Bad { msg: "a section of an INI file has no name" } }
     let found: uq.yaml.Found = f.keys.find(t, src, f.sections, name)
     if found.key != 0 { return t.nodes[found.key].next }
     let map: u32 = t.add(uq.yaml.Node { kind: .Map, tag: uq.yaml.TAG_MAP })
@@ -31,7 +31,7 @@ pub fn File.section(mut f: File, mut t: uq.yaml.Tree, src: [u8], name: uq.yaml.T
 
 pub fn File.set(mut f: File, mut t: uq.yaml.Tree, src: [u8], section: u32, name: uq.yaml.Text, text: uq.yaml.Text)
     fails { uq.Bad } {
-    if name.len == 0 { fail uq.Bad { msg: "a key of an ini file has no name" } }
+    if name.len == 0 { fail uq.Bad { msg: "a key of an INI file has no name" } }
     let found: uq.yaml.Found = f.keys.find(t, src, section, name)
     if found.key != 0 {
         put_text(mut t, src, t.nodes[found.key].next, text)
@@ -91,7 +91,7 @@ priv fn File.expanded(mut f: File, mut t: uq.yaml.Tree, src: [u8], section: u32,
         if other == 0 || other == id { other = f.lookup(t, src, t.nodes[f.sections].child, name) }
         if other == 0 { break }
         b = replaced(b, b.view_range(at, end + 2), t.bytes(src, t.nodes[other].text))
-        if b.len() > MAX_VALUE { fail uq.Unsupported { what: "ini values this long" } }
+        if b.len() > MAX_VALUE { fail uq.Unsupported { what: "INI values this long" } }
     }
     t.keep(b)
 }

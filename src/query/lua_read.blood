@@ -75,7 +75,7 @@ priv fn LuaReader.peek(r: LuaReader) -> u8 { if r.at < r.src.len() { r.src[r.at]
 priv fn LuaReader.bad(r: LuaReader, msg: str) -> Bad {
     let line: u64 = 1
     for i in 0..r.at { if r.src[i] == '\n' { line += 1 } }
-    Bad { msg: "lua: $msg in line $line" }
+    Bad { msg: "Lua: $msg in line $line" }
 }
 
 priv fn is_lua_digit(c: u8) -> bool { c >= '0' && c <= '9' }
@@ -231,7 +231,7 @@ priv fn LuaReader.is(r: LuaReader, sign: str) -> bool { r.sign().eq(sign) }
 
 /// `lua` are the signs that could be here in a program, that is `Unsupported`.
 priv fn LuaReader.unexpected(r: LuaReader, lua: str) -> Bad fails { Unsupported } {
-    if is_one_of(lua, r.sign()) { fail Unsupported { what: "lua with more than data" } }
+    if is_one_of(lua, r.sign()) { fail Unsupported { what: "Lua with more than data" } }
     r.bad(if r.token == LuaToken.End { "unexpected end" } else { "unexpected ${std.text.from_utf8_lossy(r.sign())}" })
 }
 
@@ -297,7 +297,7 @@ priv fn LuaReader.sum(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fails 
         let b: f64 = lua_number(r.product(at, mut e)?)?
         v.number = if minus { a - b } else { a + b }
     }
-    if is_one_of("and or .. < > <= >= == ~= % ^", r.sign()) { fail Unsupported { what: "lua with more than data" } }
+    if is_one_of("and or .. < > <= >= == ~= % ^", r.sign()) { fail Unsupported { what: "Lua with more than data" } }
     v
 }
 
@@ -314,7 +314,7 @@ priv fn LuaReader.product(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fa
 }
 
 priv fn lua_number(v: LuaValue) -> f64 fails { Unsupported } {
-    if v.kind != LuaKind.Number { fail Unsupported { what: "lua with more than data" } }
+    if v.kind != LuaKind.Number { fail Unsupported { what: "Lua with more than data" } }
     v.number
 }
 
@@ -322,14 +322,14 @@ priv fn LuaReader.single(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fai
     if r.is("{") { return r.table(at, mut e)? }
     if r.is("-") || r.is("(") {
         let minus: bool = r.is("-")
-        if r.depth == LUA_DEPTH { fail Unsupported { what: "lua with this many brackets" } }
+        if r.depth == LUA_DEPTH { fail Unsupported { what: "Lua with this many brackets" } }
         r.depth += 1
         r.scan()?
         let v: LuaValue = if minus { r.single(at, mut e)? } else { r.sum(at, mut e)? }
         r.depth -= 1
         if minus { v.number = -lua_number(v)?; return v }
         r.expect(")")?
-        if is_one_of("( { [ . : \"", r.sign()) { fail Unsupported { what: "lua with more than data" } }
+        if is_one_of("( { [ . : \"", r.sign()) { fail Unsupported { what: "Lua with more than data" } }
         return v
     }
     let v: LuaValue = LuaValue {}
@@ -364,7 +364,7 @@ priv fn LuaReader.check_constant(mut r: LuaReader, mut v: LuaValue, e: Eval) fai
         if v.free { return }
     }
     r.constant_count += 1
-    if r.constant_count > LUA_CONSTANTS { fail Unsupported { what: "lua with this many values" } }
+    if r.constant_count > LUA_CONSTANTS { fail Unsupported { what: "Lua with this many values" } }
     if r.constants.len() < 256 { v.free = true; r.constants.push(v) }
 }
 
@@ -401,7 +401,7 @@ priv fn LuaReader.table(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fail
             r.store(free, v)?
             free += 1
             count += 1
-            if count > LUA_ITEMS { fail Unsupported { what: "lua with this many items" } }
+            if count > LUA_ITEMS { fail Unsupported { what: "Lua with this many items" } }
         }
         if !is_one_of(", ; }", r.sign()) { fail r.unexpected("")? }
         // gopher-lua takes more than one
@@ -419,7 +419,7 @@ priv fn LuaReader.table(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fail
 priv fn LuaReader.key(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fails { Bad, Unsupported } {
     if r.token == LuaToken.Name {
         let name: LuaValue = r.name(mut e)?
-        if !r.is("=") { fail Unsupported { what: "lua with more than data" } }
+        if !r.is("=") { fail Unsupported { what: "Lua with more than data" } }
         r.scan()?
         return name
     }
@@ -433,7 +433,7 @@ priv fn LuaReader.key(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fails 
 /// `i` counts from 0.
 priv fn LuaReader.set_item(mut r: LuaReader, table: u32, i: u64, v: LuaValue) fails { Unsupported } {
     let len: u64 = r.tables[table].list.len()
-    if i > len + LUA_GAP { fail Unsupported { what: "lua with numbers this far apart" } }
+    if i > len + LUA_GAP { fail Unsupported { what: "Lua with numbers this far apart" } }
     for _ in len..i + 1 { r.tables[table].list.push(LuaValue {}) }
     r.tables[table].list[i] = v
 }
@@ -500,7 +500,7 @@ priv fn Eval.lua_tree(mut e: Eval, r: LuaReader, v: LuaValue) -> u32 fails { Uns
 
 priv fn Eval.lua_number_node(mut e: Eval, n: f64) -> u32 fails { Unsupported } {
     // Go makes different integers of 2^63 on different machines
-    if n == 9223372036854775808.0 { fail Unsupported { what: "the number 2^63 in lua" } }
+    if n == 9223372036854775808.0 { fail Unsupported { what: "the number 2^63 in Lua" } }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     let is_int: bool = n >= -9223372036854775808.0 && n < 9223372036854775808.0 && n.to_i64().to_f64() == n
     if is_int { out.push_i64(n.to_i64()) }

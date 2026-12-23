@@ -444,7 +444,7 @@ priv fn Eval.pivot(mut e: Eval, id: u32) -> u32 fails { Bad } {
 // `contains`
 
 priv fn calc_contains(mut e: Eval, l: u32, r: u32) -> u32 fails { Bad, Unsupported } {
-    if e.kind(l) != e.kind(r) { fail Bad { msg: "${e.tag_name(r)} cannot check contained in ${e.tag_name(l)}" } }
+    if e.kind(l) != e.kind(r) { fail Bad { msg: "contains can't look for ${e.tag_name(r)} in ${e.tag_name(l)}" } }
     e.bool_at(l, e.contains(l, r)?)
 }
 

@@ -10,9 +10,9 @@ pub fn Eval.write_hcl(e: Eval, id: u32, colors: bool, mut out: std.bytes.Bytes) 
         out.push_byte('\n')
         return
     }
-    if !(e.kind(id) is .Map) { fail Bad { msg: "hcl needs a map at the top" } }
+    if !(e.kind(id) is .Map) { fail Bad { msg: "HCL needs a map at the top" } }
     // yq remembers which tables had a header of their own
-    if e.opts.input == Format.Toml { fail Unsupported { what: "toml to hcl" } }
+    if e.opts.input == Format.Toml { fail Unsupported { what: "TOML to HCL" } }
     let f: HclFile = HclFile {}
     let top: u32 = f.add_body()
     e.hcl_body(mut f, top, id)?
@@ -20,7 +20,7 @@ pub fn Eval.write_hcl(e: Eval, id: u32, colors: bool, mut out: std.bytes.Bytes) 
     f.print(top, mut text)
     let top_note: [u8] = trim(e.text(e.t.extra(id).head))
     if !std.bytes.starts_with(text.view_of(), top_note) {
-        if !is_plain_note(top_note) { fail Unsupported { what: "this comment in hcl" } }
+        if !is_plain_note(top_note) { fail Unsupported { what: "this comment in HCL" } }
         let old: Vec<u8> = text.view_of().to_vec()
         text.clear()
         text.push_bytes(top_note)
@@ -43,9 +43,9 @@ priv fn Eval.hcl_body(e: Eval, mut f: HclFile, body: u32, map: u32) fails { Bad,
         let name: [u8] = e.value(k)
         // yq edits the text after it is written, these would be in the way
         if skip_go_space(name, 0) == name.len || contains(name, "=") || contains(name, "\n") || contains(name, "\x1e") || name.eq("__root__") {
-            fail Unsupported { what: "this key in hcl" }
+            fail Unsupported { what: "this key in HCL" }
         }
-        if !is_hcl_name(name)? { fail Bad { msg: "hcl can't have the key '${std.text.from_utf8_lossy(name)}' here" } }
+        if !is_hcl_name(name)? { fail Bad { msg: "HCL can't have the key '${std.text.from_utf8_lossy(name)}' here" } }
         if !e.hcl_block(mut f, body, name, v)? { let all: Vec<HclToken> = []; e.hcl_value(v, mut all)?; f.set(body, name, move all) }
         k = e.next(v)
     }
@@ -150,7 +150,7 @@ priv fn hcl_template(b: [u8]) -> HclToken fails { Unsupported } {
 
 priv fn Eval.hcl_value(e: Eval, id: u32, mut all: Vec<HclToken>) fails { Bad, Unsupported } {
     match e.kind(id) {
-        .Alias => fail Bad { msg: "hcl can't have aliases" }
+        .Alias => fail Bad { msg: "HCL can't have aliases" }
         .Seq => {
             all.push(HclToken { kind: .Open, text: std.slice.to_vec("[") })
             let k: u32 = e.first(id)
@@ -174,7 +174,7 @@ priv fn Eval.hcl_value(e: Eval, id: u32, mut all: Vec<HclToken>) fails { Bad, Un
                     let digits: [u8] = if b.len > 0 && b[0] == '-' { b[1..] } else { b }
                     if digits.len > 0 && digits[0] != '0' && lex_skip_digits(digits, 0) == digits.len { out.push_bytes(b) }
                     else {
-                        let .Some(r) = go_parse_int(b) else { fail Bad { msg: "expected an integer for hcl" } }
+                        let .Some(r) = go_parse_int(b) else { fail Bad { msg: "expected an integer for HCL" } }
                         out.push_i64(r.value)
                     }
                 }
@@ -219,18 +219,18 @@ priv fn Eval.hcl_object(e: Eval, id: u32, mut all: Vec<HclToken>) fails { Bad, U
 /// The same with `%f`.
 priv fn scan_go_float(b: [u8]) -> f64 fails { Bad, Unsupported } {
     let i: u64 = if is_sign_at(b, 0) { 1 } else { 0 }
-    if i < b.len && (b[i] <= ' ' || contains("iInN", b[i..i + 1])) { fail Unsupported { what: "this number in hcl" } }
+    if i < b.len && (b[i] <= ' ' || contains("iInN", b[i..i + 1])) { fail Unsupported { what: "this number in HCL" } }
     let hex: bool = i + 1 < b.len && b[i] == '0' && b[i + 1] | 0x20 == 'x'
     if hex { i += 2 }
     while i < b.len && (is_digit_of(b[i], hex) || b[i] == '_') { i += 1 }
     if i < b.len && b[i] == '.' { i += 1 }
     while i < b.len && (is_digit_of(b[i], hex) || b[i] == '_') { i += 1 }
-    if i < b.len && b[i] | 0x20 == 'p' && !hex { fail Unsupported { what: "this number in hcl" } }
+    if i < b.len && b[i] | 0x20 == 'p' && !hex { fail Unsupported { what: "this number in HCL" } }
     if i < b.len && b[i] | 0x20 == (if hex { 'p' } else { 'e' }) {
         i += if is_sign_at(b, i + 1) { 2 } else { 1 }
         while i < b.len && ((b[i] >= '0' && b[i] <= '9') || b[i] == '_') { i += 1 }
     }
-    go_parse_float(b[0..i]) ?? { fail Bad { msg: "expected a number for hcl" } }
+    go_parse_float(b[0..i]) ?? { fail Bad { msg: "expected a number for HCL" } }
 }
 
 // Comments. yq puts those above a key in front of every `key =`, wherever it is, but in no certain order.
@@ -266,7 +266,7 @@ priv fn Eval.put_hcl_note(e: Eval, keys: [u32], at: u64, mut out: std.bytes.Byte
     let key: [u8] = e.value(keys[at])
     let note: [u8] = trim(e.text(e.t.extra(keys[at]).head))
     if note.len == 0 { return }
-    if key[0] == '#' || skip_go_space(key, 0) > 0 { fail Unsupported { what: "a comment for this key in hcl" } }
+    if key[0] == '#' || skip_go_space(key, 0) > 0 { fail Unsupported { what: "a comment for this key in HCL" } }
     let old: Vec<u8> = out.view_of().to_vec()
     let new: std.bytes.Bytes = std.bytes.Bytes.new()
     let done: u64 = 0
@@ -286,10 +286,10 @@ priv fn Eval.put_hcl_note(e: Eval, keys: [u32], at: u64, mut out: std.bytes.Byte
         line = std.bytes.find_byte(old, done, old.len(), '\n') + 1
     }
     if done == 0 { return }
-    if !is_plain_note(note) { fail Unsupported { what: "this comment in hcl" } }
+    if !is_plain_note(note) { fail Unsupported { what: "this comment in HCL" } }
     for i in 0..keys.len {
         if !e.value(keys[i]).eq(key) || trim(e.text(e.t.extra(keys[i]).head)).eq(note) { continue }
-        fail Unsupported { what: "comments for keys with the same name in hcl" }
+        fail Unsupported { what: "comments for keys with the same name in HCL" }
     }
     new.push_bytes(old.view_range(done, old.len()))
     out.clear()

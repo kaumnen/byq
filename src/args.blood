@@ -76,7 +76,7 @@ priv fn long_name(c: u8) -> str {
     match c {
         'v' => "verbose", 'j' => "tojson", 'o' => "output-format", 'p' => "input-format"
         'n' => "null-input", 'N' => "no-doc", 'I' => "indent", 'V' => "version", 'i' => "inplace"
-        'r' => "unwrapScalar", '0' => "nul-output", 'P' => "prettyPrint", 'e' => "exit-status"
+        'r' => "unwrap-scalar", '0' => "nul-output", 'P' => "pretty-print", 'e' => "exit-status"
         'C' => "colors", 'M' => "no-colors", 'f' => "front-matter", 'c' => "yaml-compact-seq-indent"
         's' => "split-exp", 'h' => "help"
         _ => ""
@@ -85,8 +85,8 @@ priv fn long_name(c: u8) -> str {
 
 priv fn takes(name: str) -> Option<Takes> {
     match name {
-        "verbose" | "tojson" | "null-input" | "no-doc" | "version" | "inplace" | "unwrapScalar" | "nul-output"
-        | "prettyPrint" | "exit-status" | "colors" | "no-colors" | "yaml-compact-seq-indent" | "help"
+        "verbose" | "tojson" | "null-input" | "no-doc" | "version" | "inplace" | "unwrap-scalar" | "nul-output"
+        | "pretty-print" | "exit-status" | "colors" | "no-colors" | "yaml-compact-seq-indent" | "help"
         | "debug-node-info" | "xml-strict-mode" | "xml-keep-namespace" | "xml-raw-token" | "xml-skip-proc-inst"
         | "xml-skip-directives" | "csv-auto-parse" | "tsv-auto-parse" | "lua-unquoted" | "lua-globals"
         | "ini-preserve-quotes" | "properties-array-brackets" | "security-force-never-escape-shell-output"
@@ -118,7 +118,7 @@ priv fn parse_indent(v: str) -> u32 fails { Bad, Unsupported } {
 }
 
 priv fn parse_delimiters(v: str) -> str fails { Unsupported } {
-    for i in 0..v.len() { if v.byte(i) >= 0x80 { fail Unsupported { what: "delimiters that are not ascii" } } }
+    for i in 0..v.len() { if v.byte(i) >= 0x80 { fail Unsupported { what: "delimiters that are not ASCII" } } }
     if v == "" { "=:" } else { v.clone() }
 }
 
@@ -173,7 +173,7 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
             r.o.look.indent = std.num.max(std.num.min(r.o.indent, 9), 2)
         }
         "tojson" => if parse_bool(name, v)? { r.output = "json" }
-        "prettyPrint" => { r.o.pretty = parse_bool(name, v)? }
+        "pretty-print" => { r.o.pretty = parse_bool(name, v)? }
         "expression" => { r.o.expr = v.clone() }
         "split-exp" => { r.o.split = v.clone() }
         "split-exp-file" => { r.split_file = v.clone() }
@@ -187,7 +187,7 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "version" => { r.o.version = parse_bool(name, v)? }
         "inplace" => { r.o.in_place = parse_bool(name, v)? }
         "exit-status" => { r.o.exit_status = parse_bool(name, v)? }
-        "unwrapScalar" => { r.unwrap = .Some(parse_bool(name, v)?) }
+        "unwrap-scalar" => { r.unwrap = .Some(parse_bool(name, v)?) }
         "yaml-compact-seq-indent" => { r.o.look.compact = parse_bool(name, v)? }
         "colors" => { r.o.colors = parse_bool(name, v)? }
         "no-colors" => { r.o.no_colors = parse_bool(name, v)? }
@@ -249,7 +249,12 @@ priv fn following(args: Vec<str>, arg: str, mut next: u64) -> str fails { Bad } 
 
 priv fn set_long(mut r: Raw, args: Vec<str>, arg: str, mut next: u64) fails { Bad, Unsupported } {
     let eq: u64 = arg.find("=") ?? arg.len()
-    let name: str = part(arg, 2, eq)
+    // the camel case ones are from yq, scripts may have them
+    let name: str = match part(arg, 2, eq) {
+        "prettyPrint" => "pretty-print"
+        "unwrapScalar" => "unwrap-scalar"
+        other => other
+    }
     let .Some(kind) = takes(name) else { fail Bad { msg: "unknown flag: --$name" } }
     if eq < arg.len() { return set(mut r, name, part(arg, eq + 1, arg.len()))? }
     if kind is .Flag { return set(mut r, name, "true")? }
@@ -310,13 +315,13 @@ priv fn split_words(mut r: Raw) needs { std.sys.Fs } fails { Bad } {
     while at < r.words.len() { r.o.files.push(r.words[at].clone()); at += 1 }
     if r.split_file != "" { r.o.split = read_expression(r.split_file)? }
     if r.o.in_place && (r.o.files.len() == 0 || r.o.files[0] == "-") {
-        fail Bad { msg: "write in place flag only applicable when giving an expression and at least one file" }
+        fail Bad { msg: "-i needs an expression and a file" }
     }
     if r.o.front != "" && r.o.files.len() == 0 {
-        fail Bad { msg: "front matter flag only applicable when giving an expression and at least one file" }
+        fail Bad { msg: "--front-matter needs an expression and a file" }
     }
-    if r.o.in_place && r.o.split != "" { fail Bad { msg: "write in place cannot be used with split file" } }
-    if r.o.null_input && r.o.files.len() > 0 { fail Bad { msg: "cannot pass files in when using null-input flag" } }
+    if r.o.in_place && r.o.split != "" { fail Bad { msg: "-i can't be used with --split-exp" } }
+    if r.o.null_input && r.o.files.len() > 0 { fail Bad { msg: "-n starts with nothing, it can't have files" } }
     if !r.o.null_input && r.o.files.len() == 0 { r.o.help = true }
 }
 
@@ -343,8 +348,8 @@ priv fn check_formats(mut r: Raw) fails { Bad, Unsupported } {
     r.o.output = format_of(r.output)?
     r.o.input = format_of(r.input)?
     if r.o.input == Format.Kyaml { r.o.input = .Yaml }
-    if r.o.input == Format.Hcl { fail Unsupported { what: "hcl files" } }
-    if r.o.input == Format.Shell { fail Bad { msg: "no support for shell input format" } }
+    if r.o.input == Format.Hcl { fail Unsupported { what: "HCL files" } }
+    if r.o.input == Format.Shell { fail Bad { msg: "uq can't read shell variables, only write them" } }
     r.o.unwrap = r.unwrap ?? (r.o.output == Format.Yaml || r.o.output == Format.Props)
 }
 
