@@ -1,0 +1,52 @@
+namespace byq.json
+
+priv fn json_of(yaml: str, indent: u32) -> str {
+    let t: byq.yaml.Tree = byq.yaml.Tree.new()
+    let p: byq.yaml.Parser = byq.yaml.Parser.new(0, 1)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(">")
+    try {
+        let .Some(id) = p.next(yaml, mut t)? else { return "nothing" }
+        emit(t, yaml, id, indent, mut out)?
+    } catch {
+        byq.Bad { .. } => { out.push_str("bad") }
+        byq.Unsupported { .. } => { out.push_str("unsupported") }
+    }
+    out.into_str_lossy()
+}
+
+test "json with and without indentation" {
+    let yaml: str = "a: [1, {}, []]\n? [x]\n: ~\na: {b: c}\n"
+    assert json_of(yaml, 0) == ">{\"a\":[1,{},[]],\"\":null,\"a\":{\"b\":\"c\"}}\n"
+    assert json_of("a: [1, {}]\nb: {c: d}\n", 1) == ">{\n \"a\": [\n  1,\n  {}\n ],\n \"b\": {\n  \"c\": \"d\"\n }\n}\n"
+}
+
+test "numbers in json" {
+    assert json_of("[0x1F, 0o17, 1_000, 017, -0]", 0) == ">[31,15,1000,17,-0.0]\n"
+    assert json_of("[1.50, 1E5, .5, +1.5, 5., !!float 3]", 0) == ">[1.50,1E5,0.5,1.5,5.0,3.0]\n"
+    for bad in [".inf", ".nan", "0b11", "9223372036854775808", "!!int 1.5", "!!float ''"] {
+        assert json_of("[1, $bad]", 0) == ">bad"
+    }
+}
+
+test "types that json does not have" {
+    assert json_of("[!!bool ON, !!bool x, !!null x, 2001-01-01, !!binary aGk=, !!x 1]", 0)
+        == ">[true,false,null,\"2001-01-01\",\"aGk=\",\"1\"]\n"
+    assert json_of("[!x 1, !x 1.0, !x 'a: b', !x '&a', !x '# 1', !x '!!bool on', !x '']", 0)
+        == ">[1,1.0,\"a: b\",null,null,true,\"\"]\n"
+    // yq looks at the tag again and it is not `!!bool`
+    assert json_of("!x false", 0) == ">true\n"
+    assert json_of("!x '1 # x'", 0) == ">bad"
+}
+
+priv fn quoted(b: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_string(mut out, b, 0, b.len)
+    out.into_str_lossy()
+}
+
+test "strings in json" {
+    assert quoted("a\"\\/<\n\x01\x7f") == "\"a\\\"\\\\/<\\n\\u0001\x7f\""
+    assert quoted("é\u{2028}😀, and more than thirty two bytes\t") == "\"é\\u2028😀, and more than thirty two bytes\\t\""
+    assert quoted(b"\xff.\xe2\x80.\xed\xa0\x80") == "\"\u{fffd}.\u{fffd}\u{fffd}.\u{fffd}\u{fffd}\u{fffd}\""
+}

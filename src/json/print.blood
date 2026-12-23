@@ -1,0 +1,199 @@
+/// `Tree` to JSON. Ported from yq's encoder_json.go and candidate_node_json.go, with the bytes of goccy/go-json.
+namespace byq.json
+
+/// Deeper than this goccy/go-json gives up, long after yq got too slow to find out.
+priv const MAX_DEPTH: u64 = 10000
+
+/// An array or object that is not finished.
+@derive(Copy)
+priv struct Open {
+    /// the next item or key
+    priv next: u32
+    priv map: bool
+}
+
+/// Prints one node and all below it, then a line break. Leaves `out` as it was when it fails.
+/// Without `indent` it is all on one line.
+pub fn emit(t: byq.yaml.Tree, src: [u8], id: u32, indent: u32, mut out: std.bytes.Bytes)
+    fails { byq.Bad, byq.Unsupported } {
+    let from: u64 = out.len()
+    try { walk(t, src, id, indent.to_u64(), mut out)? } catch {
+        byq.Bad { msg } => { out.truncate(from); fail byq.Bad { msg } }
+        byq.Unsupported { what } => { out.truncate(from); fail byq.Unsupported { what } }
+    }
+    out.push_byte('\n')
+}
+
+priv fn walk(t: byq.yaml.Tree, src: [u8], root: u32, indent: u64, mut out: std.bytes.Bytes)
+    fails { byq.Bad, byq.Unsupported } {
+    let stack: Vec<Open> = []
+    let id: u32 = root
+    loop {
+        while t.nodes[id].kind is .Alias { id = t.nodes[id].child }
+        let n: byq.yaml.Node = t.nodes[id]
+        let first: bool = false
+        if n.kind is .Scalar {
+            // node 0 is an alias to nothing, it prints as null
+            scalar(t, src, n, mut out)?
+        } else {
+            let map: bool = n.kind is .Map
+            out.push_byte(if map { '{' } else { '[' })
+            if n.child != 0 {
+                if stack.len() == MAX_DEPTH { fail byq.Unsupported { what: "JSON nested deeper than 10,000 levels" } }
+                stack.push(Open { next: n.child, map: map })
+                first = true
+            } else { out.push_byte(if map { '}' } else { ']' }) }
+        }
+        loop {
+            let depth: u64 = stack.len()
+            if depth == 0 { return }
+            let o: Open = stack[depth - 1]
+            if o.next == 0 {
+                stack.truncate(depth - 1)
+                if indent > 0 { new_line(mut out, indent * (depth - 1)) }
+                out.push_byte(if o.map { '}' } else { ']' })
+                continue
+            }
+            if !first { out.push_byte(',') }
+            if indent > 0 { new_line(mut out, indent * depth) }
+            id = o.next
+            if o.map {
+                push_text(mut out, t, src, t.nodes[id].text)
+                out.push_byte(':')
+                if indent > 0 { out.push_byte(' ') }
+                id = t.nodes[id].next
+            }
+            stack[depth - 1].next = t.nodes[id].next
+            break
+        }
+    }
+}
+
+priv const BLANK: str = "\n                                                                "
+
+@inline
+priv fn new_line(mut out: std.bytes.Bytes, spaces: u64) {
+    let b: [u8] = BLANK
+    let n: u64 = std.num.min(spaces, b.len - 1)
+    out.push_bytes(b[0..n + 1])
+    while n < spaces { out.push_byte(' '); n += 1 }
+}
+
+@inline
+priv fn push_text(mut out: std.bytes.Bytes, t: byq.yaml.Tree, src: [u8], x: byq.yaml.Text) {
+    let at: u64 = (x.at & 0x7fff_ffff).to_u64()
+    let all: [u8] = if x.at & byq.yaml.SIDE == 0 { src } else { t.side.view_of() }
+    push_string(mut out, all, at, at + x.len.to_u64())
+}
+
+priv fn scalar(t: byq.yaml.Tree, src: [u8], n: byq.yaml.Node, mut out: std.bytes.Bytes) fails { byq.Bad, byq.Unsupported } {
+    if n.tag == byq.yaml.TAG_STR { return push_text(mut out, t, src, n.text) }
+    let v: [u8] = t.bytes(src, n.text)
+    let custom: bool = false
+    let tag: u16 = n.tag
+    if tag == byq.yaml.TAG_AUTO { tag = byq.yaml.resolve(v) }
+    else if tag >= byq.yaml.TAG_OTHER && v.len > 0 && !t.bytes(src, t.tags[(tag - byq.yaml.TAG_OTHER).to_u64()]).starts_with("!!") {
+        custom = true
+        tag = guess_tag(v)?
+    }
+    if tag == byq.yaml.TAG_NULL { out.push_str("null") }
+    else if tag == byq.yaml.TAG_BOOL { out.push_str(if custom || is_yes(v) { "true" } else { "false" }) }
+    else if tag == byq.yaml.TAG_INT { integer(v, mut out)? }
+    else if tag == byq.yaml.TAG_FLOAT { float(v, mut out)? }
+    else { push_text(mut out, t, src, n.text) }
+}
+
+/// The type of a value with a custom tag: yq reads the value as yaml again and takes the tag it gets there.
+priv fn guess_tag(v: [u8]) -> u16 fails { byq.Unsupported } {
+    if is_word(v) { return byq.yaml.resolve(v) }
+    if v.starts_with(b"\xff\xfe") || v.starts_with(b"\xfe\xff") { fail byq.Unsupported { what: "UTF-16 in a value with a custom tag" } }
+    let lead: byq.Lead = byq.read_lead(v)
+    let t: byq.yaml.Tree = byq.yaml.Tree.new()
+    let p: byq.yaml.Parser = byq.yaml.Parser.new(lead.from, lead.line)
+    let root: Option<u32> = try { p.next(v, mut t)? } catch {
+        byq.Bad { .. } => return byq.yaml.TAG_STR
+        _ => ?
+    }
+    let .Some(id) = root else { return if lead.text.len() > 0 { byq.yaml.TAG_NULL } else { byq.yaml.TAG_STR } }
+    let n: byq.yaml.Node = t.nodes[id]
+    if n.kind is .Scalar && n.tag == byq.yaml.TAG_AUTO { byq.yaml.resolve(t.bytes(v, n.text)) } else { n.tag }
+}
+
+/// Nothing in it that yaml could take for more than a plain scalar.
+priv fn is_word(b: [u8]) -> bool {
+    for i in 0..b.len {
+        let c: u8 = b[i]
+        let x: u8 = c | 0x20
+        if (c >= '0' && c <= '9') || (x >= 'a' && x <= 'z') { continue }
+        if i == 0 || (c != '-' && c != '_' && c != '.' && c != '/') { return false }
+    }
+    true
+}
+
+/// yq's `isTruthyNode` for `!!bool`. Go also folds the long s.
+priv fn is_yes(b: [u8]) -> bool {
+    same_word(b, "true") || same_word(b, "y") || same_word(b, "yes") || same_word(b, "on")
+        || (b.len == 4 && same_word(b[0..2], "ye") && b[2..4].eq("ſ"))
+}
+
+priv fn same_word(b: [u8], lower: [u8]) -> bool {
+    if b.len != lower.len { return false }
+    for i in 0..b.len { if b[i] | 0x20 != lower[i] { return false } }
+    true
+}
+
+priv fn integer(v: [u8], mut out: std.bytes.Bytes) fails { byq.Bad } {
+    if is_plain_int(v) { out.push_bytes(v); return }
+    let .Some(r) = byq.go_parse_int(v) else { fail bad_value(v, "integer") }
+    out.push_i64(r.value)
+}
+
+/// Digits that would come out the same, like most.
+priv fn is_plain_int(b: [u8]) -> bool {
+    if b.len == 0 || b.len > 18 || b[0] < '1' || b[0] > '9' { return b.eq("0") }
+    for c in b { if c < '0' || c > '9' { return false } }
+    true
+}
+
+/// yq's `jsonFloatLiteral`: keeps what JSON can read, but a float always has a point or an exponent.
+priv fn float(v: [u8], mut out: std.bytes.Bytes) fails { byq.Bad } {
+    let .Some(x) = byq.go_parse_float(v) else { fail bad_value(v, "float") }
+    if x.abs().to_bits() >= std.f64.INF { fail bad_value(v, "float") }
+    if is_json_float(v) { out.push_bytes(v); return }
+    let from: u64 = out.len()
+    byq.go_push_fixed(mut out, x)
+    let new: [u8] = out.view_range(from, out.len())
+    if std.bytes.find_byte(new, 0, new.len, '.') == new.len { out.push_str(".0") }
+}
+
+priv fn bad_value(v: [u8], kind: str) -> byq.Bad {
+    let s: str = std.text.from_utf8_lossy(v)
+    byq.Bad { msg: "cannot write '$s' as a JSON $kind" }
+}
+
+/// The end of the digits at `from`.
+priv fn digits_end(b: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < b.len && b[i] >= '0' && b[i] <= '9' { i += 1 }
+    i
+}
+
+/// A JSON number with a point or an exponent.
+priv fn is_json_float(b: [u8]) -> bool {
+    let from: u64 = if b.len > 0 && b[0] == '-' { 1 } else { 0 }
+    let i: u64 = digits_end(b, from)
+    if i == from || i == b.len || (b[from] == '0' && i > from + 1) { return false }
+    if b[i] == '.' {
+        let k: u64 = digits_end(b, i + 1)
+        if k == i + 1 { return false }
+        i = k
+    }
+    if i < b.len && (b[i] == 'e' || b[i] == 'E') {
+        i += 1
+        if i < b.len && (b[i] == '+' || b[i] == '-') { i += 1 }
+        let k: u64 = digits_end(b, i)
+        if k == i { return false }
+        i = k
+    }
+    i == b.len
+}
