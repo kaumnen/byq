@@ -61,6 +61,8 @@ pub struct Eval {
     priv shared: Vec<bool> = []
     /// a key of a map was a value before: yq still knows the key it had
     priv keyed_keys: bool = false
+    /// an alias in the map it stands for was resolved: yq has copies of it that still point there
+    priv loose_alias: bool = false
     /// for `envsubst.blood`
     priv letters: Vec<ReRange> = []
     /// where lines start, filled when someone asks
@@ -92,7 +94,7 @@ pub fn Eval.parse(mut e: Eval, src: [u8]) -> u32 fails { Bad, Unsupported } {
 
 /// Gets ready for the next document, `keep` leaves the nodes: aliases may use anchors from earlier documents.
 pub fn Eval.clear(mut e: Eval, keep: bool) {
-    if !keep { e.t.cut(e.keep) }
+    if !keep { e.t.cut(e.keep); e.loose_alias = false }
     e.pool.clear()
     e.vars.truncate(1)
     e.slots.clear()

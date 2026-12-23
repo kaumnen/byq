@@ -105,3 +105,12 @@ test "merged keys from other documents" {
         assert answer(".[] | split_doc | .x", doc) == "1\n---\n2\n---\n1\n---\n2\n"
     }
 }
+
+test "a map that merges itself" {
+    provide { Sealed } {
+        let doc: str = "a: &x {b: 1, <<: *x}\n"
+        assert answer("explode(.)", doc) == "a: {b: 1, <<: {b: 1, <<: {b: 1}}}\n"
+        // yq runs out of stack
+        assert answer("explode(.)", "${doc}c: {<<: *x}\n") == "unsupported"
+    }
+}

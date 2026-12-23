@@ -271,6 +271,7 @@ priv fn Eval.explode_one(mut e: Eval, id: u32) fails { Bad, Unsupported } {
             e.t.nodes[id].style = n.style
             e.t.nodes[id].tag = n.tag
             e.t.nodes[id].text = n.text
+            if e.is_inside(id, to) { e.loose_alias = true }
             let w: Tail = Tail { parent: id }
             e.add_all(mut w, to)
         }
@@ -356,11 +357,20 @@ priv fn Eval.expand_merge_old(mut e: Eval, map: u32) fails { Bad, Unsupported } 
     for i in 0..new.len() / 2 { e.add_pair(mut w, new[i * 2], new[i * 2 + 1]) }
 }
 
+priv fn Eval.is_inside(e: Eval, id: u32, map: u32) -> bool {
+    let up: u32 = id
+    while up != 0 && up != map { up = e.t.nodes[up].parent }
+    up != 0
+}
+
 @inline
 priv fn Eval.has_target(e: Eval, id: u32) -> bool { e.kind(id) is .Alias && e.t.nodes[id].child != 0 }
 
 priv fn Eval.apply_alias(mut e: Eval, old: Vec<u32>, alias: u32, start: u64, mut new: Vec<u32>) fails { Bad, Unsupported } {
-    if !e.has_target(alias) { return }
+    if !e.has_target(alias) {
+        if e.loose_alias && !(e.kind(alias) is .Alias) { fail Unsupported { what: "merging a map that merges itself" } }
+        return
+    }
     let to: u32 = e.target(alias)
     if !(e.kind(to) is .Map) {
         fail Bad { msg: "can only use merge anchors with maps (!!map) or sequences (!!seq) of maps, but got sequence containing ${e.tag_name(to)}" }
