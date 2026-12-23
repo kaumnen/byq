@@ -1,6 +1,7 @@
 src/query/time.blood and src/query/zone.blood are a port of parts of Go's time
 package (https://github.com/golang/go, go1.27.5), changed to Blood and to byq's
-needs. This is Go's license.
+needs. src/query/shell_names.blood is made from golang.org/x/text v0.45.0. This is
+the license of both.
 
 ----------------------------------------------------------------------
 Copyright 2009 The Go Authors.

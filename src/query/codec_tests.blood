@@ -103,3 +103,17 @@ test "properties with flags" {
             == "a:\n  - b: \"1\"\n  - - \"2\"\nc[x]: \"3\"\n"
     }
 }
+
+test "shell variables" {
+    provide { Sealed } {
+        let o: Opts = Opts { output: .Shell, unwrap: false }
+        assert converted_with(o, "\"été 1\": [a, b c]\n2: \"it's\"\nⅨ: ''\n")
+            == "ete_1_0=a\nete_1_1='b c'\n_2='it'\"'\"'s'\nIX=\n"
+        assert converted_with(o, "a/b\n") == "value='a/b'\n"
+        o.unwrap = true
+        o.shell_between = "__"
+        assert converted_with(o, "a: {b: x/y, c: $$x}\n") == "a__b=x/y\na__c='$$x'\n"
+        o.shell_raw = true
+        assert converted_with(o, "$$x\n") == "value=$$x\n"
+    }
+}

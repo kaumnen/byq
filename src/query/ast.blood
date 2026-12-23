@@ -54,7 +54,13 @@ pub enum Op {
 }
 
 @derive(Copy, Eq)
-pub enum Format { Yaml, Json, Toml, Ini, Props, Csv, Tsv, Xml, Base64, Base64Url, Uri, Sh }
+pub enum Format {
+    Yaml, Json, Toml, Ini, Props, Csv, Tsv, Xml, Base64, Base64Url, Uri
+    /// one word for a shell
+    Sh
+    /// a variable for every value
+    Shell
+}
 
 // `Exp.flags`, yq calls them preferences. Not all operators have all of them.
 

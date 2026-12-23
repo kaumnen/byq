@@ -38,6 +38,7 @@ pub fn Eval.write(mut e: Eval, id: u32, how: How, mut out: std.bytes.Bytes)
             return e.write_csv(id, if how.format == Format.Csv { e.opts.comma } else { '\t' }, mut out)?
         }
         .Xml => return xml.emit(e.t, e.src.view_of(), id, e.text(e.origin(id).lead), e.opts.xml, how.indent, mut out)?
+        .Shell => return e.write_shell(id, how.unwrap, mut out)?
         _ => {
             if e.guess(id)? != yaml.TAG_STR {
                 fail Bad { msg: "cannot encode ${e.tag_name(id)}, can only operate on strings" }
@@ -85,6 +86,7 @@ pub fn Eval.read(mut e: Eval, format: Format, x: yaml.Text, first: bool) -> Opti
         .Csv => return e.read_csv(x, b, e.opts.comma, e.opts.csv_parse)?
         .Tsv => return e.read_csv(x, b, '\t', e.opts.tsv_parse)?
         .Xml => return .Some(xml.read(e.src.view_of(), b, x.at, e.opts.xml, mut e.t)?)
+        .Sh | .Shell => fail Bad { msg: "no support for shell input format" }
         _ => {}
     }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()

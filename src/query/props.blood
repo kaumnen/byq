@@ -96,7 +96,7 @@ pub fn Eval.write_props(mut e: Eval, id: u32, quote: bool, mut out: std.bytes.By
 }
 
 /// yq's `mapKeysToStrings`, this stays in the document.
-priv fn Eval.keys_to_text(mut e: Eval, id: u32) fails { Unsupported } {
+pub fn Eval.keys_to_text(mut e: Eval, id: u32) fails { Unsupported } {
     let is_key: bool = e.kind(id) is .Map
     let k: u32 = e.first(id)
     while k != 0 {

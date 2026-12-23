@@ -23,7 +23,7 @@ Flags:
   -n, --null-input                    don't read any input
   -p, --input-format FORMAT           yaml, json, xml, toml, ini, props, csv, tsv, base64, base64url or uri,
                                       by default what the name of the first file says
-  -o, --output-format FORMAT          the same ones, by default like the input
+  -o, --output-format FORMAT          the same ones or shell, by default like the input
   -C, --colors                        always print with colors, by default only a terminal gets them
   -M, --no-colors                     never print with colors
   -I, --indent N                      spaces for each level (2)
@@ -60,6 +60,9 @@ Flags:
       --tsv-auto-parse=false          the same for tsv
       --properties-separator TEXT     what to write between key and value (\" = \")
       --properties-array-brackets     a[0].b for places in lists, not a.0.b
+      --shell-key-separator TEXT      what is between the keys in names of shell variables (_)
+      --security-force-never-escape-shell-output
+                                      with -r: no quotes in shell output, not even where it is unsafe without them
   -h, --help
   -V, --version
 

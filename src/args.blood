@@ -48,6 +48,10 @@ pub struct Opts {
     pub props_between: str = " = "
     /// `--properties-array-brackets`: `a[0]`, not `a.0`
     pub props_brackets: bool = false
+    /// `--shell-key-separator`
+    pub shell_between: str = "_"
+    /// `--security-force-never-escape-shell-output`
+    pub shell_raw: bool = false
     pub expr: str = ""
     pub files: Vec<str> = []
 }
@@ -132,13 +136,14 @@ priv fn known_format(v: str) -> Option<Format> {
         "base64" => .Some(.Base64)
         "base64url" => .Some(.Base64Url)
         "uri" => .Some(.Uri)
+        "shell" | "s" | "sh" => .Some(.Shell)
         _ => .None
     }
 }
 
 priv fn is_other_format(v: str) -> bool {
     match v {
-        "kyaml" | "ky" | "hcl" | "h" | "tf" | "shell" | "s" | "sh" | "lua" | "l" => true
+        "kyaml" | "ky" | "hcl" | "h" | "tf" | "lua" | "l" => true
         _ => false
     }
 }
@@ -203,6 +208,8 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "tsv-auto-parse" => { r.o.tsv_parse = parse_bool(name, v)? }
         "properties-separator" => { r.o.props_between = v.clone() }
         "properties-array-brackets" => { r.o.props_brackets = parse_bool(name, v)? }
+        "shell-key-separator" => { r.o.shell_between = v.clone() }
+        "security-force-never-escape-shell-output" => { r.o.shell_raw = parse_bool(name, v)? }
         "security-disable-env-ops" => { r.o.no_env = parse_bool(name, v)? }
         "security-disable-file-ops" => { r.o.no_files = parse_bool(name, v)? }
         "security-enable-system-operator" => { r.o.system = parse_bool(name, v)? }
@@ -329,6 +336,7 @@ priv fn check_formats(mut r: Raw) fails { Bad, Unsupported } {
     } else if is_auto(r.output) { r.output = "yaml" }
     r.o.output = format_of(r.output, "output")?
     r.o.input = format_of(r.input, "files")?
+    if r.o.input == Format.Shell { fail Bad { msg: "no support for shell input format" } }
     r.o.unwrap = r.unwrap ?? (r.o.output == Format.Yaml || r.o.output == Format.Props)
 }
 
