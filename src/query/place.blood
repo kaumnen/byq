@@ -68,6 +68,7 @@ priv fn Eval.place(mut e: Eval, id: u32, i: u32, x: Exp) -> u32 fails { Bad, Uns
             e.int_at(id, n.to_i64())
         }
         .SplitDoc => {
+            e.touch(id)?
             let o: yaml.Origin = e.origin(id)
             o.doc = i
             e.set_origin(id, o)
@@ -196,15 +197,16 @@ pub fn Eval.delete(mut e: Eval, c: Ctx, gone: Ctx) -> Ctx fails { Bad, Unsupport
         }
         let .Some(s) = e.step(id) else { fail Unsupported { what: "deleting a node without a key" } }
         match e.kind(parent) {
-            .Map => e.delete_key(parent, s)
-            .Seq => e.delete_item(parent, s)
+            .Map => e.delete_key(parent, s)?
+            .Seq => e.delete_item(parent, s)?
             _ => fail Bad { msg: "cannot delete nodes from parent of tag ${e.tag_name(parent)}" }
         }
     }
     c
 }
 
-priv fn Eval.delete_key(mut e: Eval, map: u32, s: Step) {
+priv fn Eval.delete_key(mut e: Eval, map: u32, s: Step) fails { Unsupported } {
+    e.touch(map)?
     let k: u32 = e.first(map)
     e.t.nodes[map].child = 0
     let w: Tail = Tail { parent: map }
@@ -218,7 +220,8 @@ priv fn Eval.delete_key(mut e: Eval, map: u32, s: Step) {
     e.move_key_comment(map)
 }
 
-pub fn Eval.delete_item(mut e: Eval, seq: u32, s: Step) {
+pub fn Eval.delete_item(mut e: Eval, seq: u32, s: Step) fails { Unsupported } {
+    e.touch(seq)?
     let k: u32 = e.first(seq)
     let gone: i64 = if s.is_int { s.num } else { canonical_index(e.text(s.text)) }
     e.t.nodes[seq].child = 0
@@ -228,6 +231,7 @@ pub fn Eval.delete_item(mut e: Eval, seq: u32, s: Step) {
         let next: u32 = e.next(k)
         if i != gone {
             let key: u32 = e.t.nodes[k].key
+            if i > gone { e.touch(k)? }
             if key >= yaml.AT_INDEX { e.t.nodes[k].key = (key & NEW_INDEX) | w.count }
             e.link(mut w, k)
         }

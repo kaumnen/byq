@@ -10,7 +10,7 @@ priv fn run_list(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad
             for i in 0..c.len {
                 let id: u32 = e.pool[c.at + i]
                 if !(e.kind(id) is .Seq) { fail Bad { msg: "only arrays are supported for flatten" } }
-                e.flatten(id, x.num)
+                e.flatten(id, x.num)?
             }
             return c
         }
@@ -18,7 +18,7 @@ priv fn run_list(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad
             for i in 0..c.len {
                 let one: Ctx = e.one(c.reading(), e.pool[c.at + i])
                 let r: Ctx = run(mut e, one, x.rhs)?
-                for k in 0..r.len { let id: u32 = e.pool[r.at + k]; if e.kind(id) is .Map { e.sort_keys(id) } }
+                for k in 0..r.len { let id: u32 = e.pool[r.at + k]; if e.kind(id) is .Map { e.sort_keys(id)? } }
             }
             return c
         }
@@ -113,8 +113,8 @@ priv fn map_values(mut e: Eval, c: Ctx, x: Exp) needs { World } fails { Bad, Uns
             let child: u32 = e.pool[from + k]
             if new[k] != 0 { e.update(child, new[k], 0)?; continue }
             match e.kind(id) {
-                .Map => e.delete_value(id, child)
-                .Seq => if e.step(child) is .Some(s) { e.delete_item(id, s) }
+                .Map => e.delete_value(id, child)?
+                .Seq => if e.step(child) is .Some(s) { e.delete_item(id, s)? }
                 _ => {}
             }
         }
@@ -123,7 +123,8 @@ priv fn map_values(mut e: Eval, c: Ctx, x: Exp) needs { World } fails { Bad, Uns
 }
 
 /// Takes out the pair of `value`.
-priv fn Eval.delete_value(mut e: Eval, map: u32, value: u32) {
+priv fn Eval.delete_value(mut e: Eval, map: u32, value: u32) fails { Unsupported } {
+    e.touch(map)?
     let old: Vec<u32> = e.children(map)
     let gone: u64 = old.len()
     for i in 0..old.len() / 2 { if old[i * 2 + 1] == value { gone = i * 2; break } }
@@ -346,13 +347,14 @@ priv fn group(mut e: Eval, c: Ctx, id: u32, x: Exp) -> u32 needs { World } fails
 
 // `flatten` and `pivot`
 
-priv fn Eval.flatten(mut e: Eval, id: u32, depth: i64) {
+priv fn Eval.flatten(mut e: Eval, id: u32, depth: i64) fails { Unsupported } {
     if depth == 0 || !(e.kind(id) is .Seq) { return }
+    e.touch(id)?
     let items: Vec<u32> = []
     let k: u32 = e.first(id)
     while k != 0 {
         if e.kind(k) is .Seq {
-            e.flatten(k, depth - 1)
+            e.flatten(k, depth - 1)?
             let inner: Vec<u32> = e.children(k)
             for i in 0..inner.len() { items.push(inner[i]) }
         } else { items.push(k) }

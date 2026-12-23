@@ -44,11 +44,10 @@ test "text with operators" {
 
 test "a list made with minus shares its items" {
     provide { Sealed } {
-        let doc: str = "a: [x, y, z]\n"
-        assert answer(".a - [\"x\"] | .[0] = 5", doc) == "[5, z]\n"
-        assert answer(".b = .a - [\"x\"] | .b[0] = 5", doc) == "a: [x, y, z]\nb: [5, z]\n"
-        // yq changes `.a` too
-        assert answer("(.a - [\"x\"])[] |= 5", doc) == "unsupported"
+        let doc: str = "a: [x, 1]\n"
+        assert answer("(.a - [\"x\"])[] |= 5 | .a", doc) == "unsupported"
+        assert answer("(.a - [\"x\"]) ref $$d | .a[1] = 7 | $$d", doc) == "unsupported"
+        assert answer(".a -= [\"x\"] | .a[0] = 5", doc) == "a: [5]\n"
     }
 }
 

@@ -42,7 +42,6 @@ priv struct Work {
 priv fn results(mut w: Work, roots: Vec<u32>, o: Opts) needs { World, Posix } fails { Bad, Unsupported } {
     let c: Ctx = w.e.list(Ctx {}, roots)
     let r: Ctx = run(mut w.e, c, w.exp)?
-    w.e.check_loans(r)?
     if o.output == Format.Json {
         // json has no aliases
         for i in 0..r.len { let id: u32 = w.e.pool[r.at + i]; if w.e.has_alias(id) { w.e.explode(id)? } }

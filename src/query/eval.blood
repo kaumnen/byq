@@ -56,7 +56,8 @@ pub struct Eval {
     priv compiled: Vec<Compiled> = []
     /// time zones that were loaded
     priv zones: Zones
-    priv loans: Vec<Loan> = []
+    /// nodes that yq has in two lists, see `share`
+    priv shared: Vec<bool> = []
     /// where lines start, filled when someone asks
     priv lines: Vec<u32> = []
 }
@@ -87,7 +88,7 @@ pub fn Eval.clear(mut e: Eval, keep: bool) {
     e.pool.clear()
     e.vars.truncate(1)
     e.slots.clear()
-    e.loans.clear()
+    e.shared.clear()
     e.hollow = false
     e.depth = 0
 }

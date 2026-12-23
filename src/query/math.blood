@@ -220,7 +220,7 @@ priv fn calc_subtract(mut e: Eval, c: Ctx, l: u32, r: u32) -> u32 needs { World 
     fail Bad { msg: "${e.tag_name(r)} cannot be subtracted from ${e.tag_name(l)}" }
 }
 
-/// What is in `l` and not in `r`. yq does not copy the items, see `Eval.lend`.
+/// What is in `l` and not in `r`. yq does not copy the items, see `Eval.share`.
 priv fn Eval.subtract_lists(mut e: Eval, l: u32, r: u32) -> u32 fails { Unsupported } {
     let new: u32 = e.copy_bare(l)
     let w: Tail = Tail { parent: new }
@@ -228,7 +228,7 @@ priv fn Eval.subtract_lists(mut e: Eval, l: u32, r: u32) -> u32 fails { Unsuppor
     while k != 0 {
         let other: u32 = e.first(r)
         while other != 0 && !e.same(k, other)? { other = e.next(other) }
-        if other == 0 { let item: u32 = e.lend(k); e.link(mut w, item) }
+        if other == 0 { let item: u32 = e.share(k); e.link(mut w, item) }
         k = e.next(k)
     }
     new
@@ -249,7 +249,7 @@ priv fn calc_times(mut e: Eval, l: u32, r: u32) -> u32 fails { Bad, Unsupported 
     fail Bad { msg: "cannot multiply ${e.tag_name(l)} with ${e.tag_name(r)}" }
 }
 
-priv fn Eval.repeat_text(mut e: Eval, l: u32, r: u32) -> u32 fails { Bad } {
+priv fn Eval.repeat_text(mut e: Eval, l: u32, r: u32) -> u32 fails { Bad, Unsupported } {
     let left: bool = e.tag(l) == yaml.TAG_STR
     let string: u32 = if left { l } else { r }
     let n: i64 = math_int(e.value(if left { r } else { l }))?.value
@@ -259,7 +259,7 @@ priv fn Eval.repeat_text(mut e: Eval, l: u32, r: u32) -> u32 fails { Bad } {
         fail Bad { msg: "result of repeating string by $n would exceed $LONGEST_REPEAT bytes" }
     }
     let new: u32 = e.copy_bare(l)
-    e.update_attributes(new, string, 0)
+    e.update_attributes(new, string, 0)?
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     if part.len() > 0 { for _ in 0..n { out.push_bytes(part.view_of()) } }
     e.t.nodes[new].text = e.t.keep(out.view_of())

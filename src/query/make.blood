@@ -319,7 +319,7 @@ priv fn Eval.merge(mut e: Eval, to: Ctx, r: u32, flags: u32) needs { World } fai
             let sum: u32 = calc_add(mut e, to, old, r)?
             if !keep { e.update(id, sum, flags)? }
         } else if keep { }
-        else if kind is .Map || (kind is .Seq && deep) { e.update_attributes(id, r, flags) }
+        else if kind is .Map || (kind is .Seq && deep) { e.update_attributes(id, r, flags)? }
         else { e.update(id, r, flags)? }
     }
     if e.first(r) == 0 || (kind is .Seq && !deep) { return }

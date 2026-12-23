@@ -99,6 +99,7 @@ priv fn op_assign_attr(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails
 }
 
 priv fn Eval.set_attr(mut e: Eval, id: u32, x: Exp, text: yaml.Text) fails { Bad, Unsupported } {
+    e.touch(id)?
     match x.op {
         .AssignStyle => { e.t.nodes[id].style = style_of(e.text(text))? }
         .AssignTag => { e.t.nodes[id].tag = e.tag_from(id, text)? }
@@ -249,6 +250,7 @@ priv const MAX_DEPTH: u32 = 12_000
 priv fn Eval.explode_one(mut e: Eval, id: u32) fails { Bad, Unsupported } {
     if e.t.nodes[id].extra != 0 {
         let x: yaml.Extra = e.t.extra(id)
+        if x.anchor.len > 0 { e.touch(id)? }
         x.anchor = yaml.Text {}
         e.t.set_extra(id, x)
     }
@@ -261,6 +263,7 @@ priv fn Eval.explode_one(mut e: Eval, id: u32) fails { Bad, Unsupported } {
         .Alias => {
             let to: u32 = e.t.nodes[id].child
             if to == 0 { return }
+            e.touch(id)?
             let n: yaml.Node = e.t.nodes[to]
             e.t.nodes[id].child = 0
             e.t.nodes[id].kind = n.kind
@@ -274,6 +277,7 @@ priv fn Eval.explode_one(mut e: Eval, id: u32) fails { Bad, Unsupported } {
             let k: u32 = e.first(id)
             while k != 0 && !e.value(k).eq("<<") { k = e.next(e.next(k)) }
             if k != 0 {
+                e.touch(id)?
                 // this needs far more stack
                 e.depth += 20
                 if e.merge_to_spec { e.expand_merge(id)? } else { e.expand_merge_old(id)? }

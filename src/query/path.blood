@@ -32,6 +32,7 @@ priv fn op_path(mut e: Eval, c: Ctx, x: Exp) -> Ctx fails { Bad, Unsupported } {
 pub fn Eval.traverse(mut e: Eval, c: Ctx, id: u32, s: Step, flags: u32) fails { Bad, Unsupported } {
     let at: u32 = e.unalias(id)?
     if e.is_null(at) && !c.readonly && !e.text(s.text).eq("[]") {
+        e.touch(at)?
         // it was added on the way here, now it is known what it has to be
         e.t.nodes[at].kind = if s.is_int { .Seq } else { .Map }
         e.t.nodes[at].tag = 0
@@ -42,7 +43,7 @@ pub fn Eval.traverse(mut e: Eval, c: Ctx, id: u32, s: Step, flags: u32) fails { 
             if e.lookup(at, want, flags)? || c.readonly || flags & NO_CREATE != 0 { return }
             let tag: u16 = if e.text(want).eq("<<") { yaml.TAG_MERGE } else { yaml.TAG_STR }
             let key: u32 = e.t.add(yaml.Node { text: want, tag: tag })
-            e.create(at, key, flags)
+            e.create(at, key, flags)?
         }
         .Seq => {
             if s.is_int { e.item(at, s.num)?; return }
@@ -53,7 +54,8 @@ pub fn Eval.traverse(mut e: Eval, c: Ctx, id: u32, s: Step, flags: u32) fails { 
 }
 
 /// Adds a null under `key`.
-priv fn Eval.create(mut e: Eval, map: u32, key: u32, flags: u32) {
+priv fn Eval.create(mut e: Eval, map: u32, key: u32, flags: u32) fails { Unsupported } {
+    e.touch(map)?
     let w: Tail = e.tail(map)
     if w.count == 0 { e.t.nodes[map].style = 0 }
     let null: yaml.Text = e.null
@@ -195,6 +197,7 @@ priv fn Eval.slot(e: Eval, id: u32) -> u64 {
 priv fn Eval.item(mut e: Eval, seq: u32, index: i64) fails { Bad, Unsupported } {
     let w: Tail = e.tail(seq)
     if index >= w.count.to_i64() {
+        e.touch(seq)?
         if index > 50_000_000 { fail Unsupported { what: "an index this big" } }
         if w.count == 0 { e.t.nodes[seq].style = 0 }
         let null: yaml.Text = e.null
@@ -220,7 +223,7 @@ priv fn Eval.item_at(mut e: Eval, seq: u32, index: yaml.Text, flags: u32) fails 
 /// Adds all children of `id` to the pool, for a map the values. yq's `splat`
 pub fn Eval.splat(mut e: Eval, id: u32, flags: u32) fails { Bad, Unsupported } {
     let at: u32 = e.unalias(id)?
-    if e.is_null(at) { e.t.nodes[at].tag = 0; e.t.nodes[at].kind = .Seq }
+    if e.is_null(at) { e.touch(at)?; e.t.nodes[at].tag = 0; e.t.nodes[at].kind = .Seq }
     if e.kind(at) is .Map {
         let from: u64 = e.pool.len()
         e.gather_map(from, at, yaml.Text {}, .All, flags, 0)?
@@ -234,6 +237,7 @@ pub fn Eval.splat(mut e: Eval, id: u32, flags: u32) fails { Bad, Unsupported } {
 priv fn Eval.by_indices(mut e: Eval, c: Ctx, id: u32, indices: Vec<u32>, flags: u32) fails { Bad, Unsupported } {
     let at: u32 = e.unalias(id)?
     if e.is_null(at) {
+        e.touch(at)?
         e.t.nodes[at].tag = 0
         e.t.nodes[at].kind = if e.tag(indices[0]) == yaml.TAG_INT { .Seq } else { .Map }
     }
@@ -244,7 +248,7 @@ priv fn Eval.by_indices(mut e: Eval, c: Ctx, id: u32, indices: Vec<u32>, flags: 
         if !map { e.item_at(at, want, flags)?; continue }
         if e.lookup(at, want, flags)? || c.readonly || flags & NO_CREATE != 0 { continue }
         let key: u32 = e.copy_deep(indices[i])
-        e.create(at, key, flags)
+        e.create(at, key, flags)?
     }
 }
 

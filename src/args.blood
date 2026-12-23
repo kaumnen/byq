@@ -212,7 +212,7 @@ pub fn parse_args(args: Vec<str>) -> Opts needs { std.sys.Fs } fails { Bad, Unsu
 }
 
 /// The first word is the expression, unless it is a file.
-priv fn split_words(mut r: Raw) needs { std.sys.Fs } fails { Bad, Unsupported } {
+priv fn split_words(mut r: Raw) needs { std.sys.Fs } fails { Bad } {
     let n: u64 = r.words.len()
     let first_is_file: bool = n > 0 && is_file(r.words[0])
     if !r.o.null_input && n < 2 && !first_is_file && is_piped() && (n == 0 || r.words[0] != "-") { r.words.push("-") }

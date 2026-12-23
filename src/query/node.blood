@@ -321,9 +321,34 @@ pub fn yq_int(b: [u8]) -> Option<i64> { if go_parse_int(b) is .Some(n) { .Some(n
 
 // Changes.
 
+/// Lets another list have `id` too, as yq's `-` does. A node here is in one list only, so this makes a copy.
+/// Neither can change after that: yq would show the change in both places.
+pub fn Eval.share(mut e: Eval, id: u32) -> u32 {
+    let from: u64 = e.t.nodes.len()
+    let copy: u32 = e.twin(id)
+    if e.shared.len() < from { e.shared.append_move(std.Vec.filled(from - e.shared.len(), false)) }
+    e.shared.append_move(std.Vec.filled(e.t.nodes.len() - from, true))
+    e.mark_shared(id)
+    copy
+}
+
+priv fn Eval.mark_shared(mut e: Eval, id: u32) {
+    if e.shared[id] { return }
+    e.shared[id] = true
+    let k: u32 = e.first(id)
+    while k != 0 { e.mark_shared(k); k = e.next(k) }
+}
+
+/// To call before a node changes.
+@inline
+pub fn Eval.touch(e: Eval, id: u32) fails { Unsupported } {
+    if id.to_u64() < e.shared.len() && e.shared[id] { fail Unsupported { what: "changing items that `-` left in a list" } }
+}
+
 /// yq's `UpdateFrom`: `id` gets content, value, tag and what else `from` has. `flags` as for `=`.
 pub fn Eval.update(mut e: Eval, id: u32, from: u32, flags: u32) fails { Unsupported } {
     if id == from { return }
+    e.touch(id)?
     let other: yaml.Node = e.t.nodes[from]
     if (!(e.kind(id) is .Scalar) && e.first(id) == 0) || e.guess(id)? != e.guess(from)? { e.t.nodes[id].style = other.style }
     // `from` may have `id` inside of it, then this half done node gets copied too
@@ -333,11 +358,12 @@ pub fn Eval.update(mut e: Eval, id: u32, from: u32, flags: u32) fails { Unsuppor
     let w: Tail = Tail { parent: id }
     if !(other.kind is .Alias) { e.add_all(mut w, from) }
     e.t.nodes[id].text = other.text
-    e.update_attributes(id, from, flags)
+    e.update_attributes(id, from, flags)?
 }
 
 /// yq's `UpdateAttributesFrom`: tag, style, comments, anchor, but no content and value
-pub fn Eval.update_attributes(mut e: Eval, id: u32, from: u32, flags: u32) {
+pub fn Eval.update_attributes(mut e: Eval, id: u32, from: u32, flags: u32) fails { Unsupported } {
+    e.touch(id)?
     let other: yaml.Node = e.t.nodes[from]
     let n: yaml.Node = e.t.nodes[id]
     n.tag = e.tag(id)

@@ -158,7 +158,8 @@ priv fn Sort.rotate(mut s: Sort, a: u64, m: u64, b: u64) {
 }
 
 /// Sorts the pairs of a map by the bytes of their keys.
-pub fn Eval.sort_keys(mut e: Eval, map: u32) {
+pub fn Eval.sort_keys(mut e: Eval, map: u32) fails { Unsupported } {
+    e.touch(map)?
     let old: Vec<u32> = e.children(map)
     let keys: Vec<u32> = []
     for i in 0..old.len() / 2 { keys.push(old[i * 2]) }
