@@ -32,3 +32,9 @@ test "leading text is printed as comments" {
     o.no_doc = true
     assert printed_lead("$$yqDocSeparator$$\n# x\n", o) == "# x\n"
 }
+
+test "leading text with colors" {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    put_lead(mut out, "$$yqDocSeparator$$\n# x\n\nz", false, true)
+    assert out.into_str_lossy() == "---\n\x1b[90m# x\n\x1b[0m\n\x1b[90m# z\x1b[0m\n"
+}

@@ -1,0 +1,217 @@
+/// Block scalars, ported from goccy/go-yaml's scanner.go and context.go.
+namespace byq.color
+
+/// The block scalar the scanner is in. Columns are 0 when there is none yet.
+@derive(Copy)
+priv struct Block {
+    priv literal: bool = false
+    /// a plain scalar with a `-` in it
+    priv raw: bool = false
+    priv strip: bool = false
+    priv keep: bool = false
+    /// the header has a number
+    priv sized: bool = false
+    /// where the text starts
+    priv first: i64 = 0
+    /// where this line, the one before and the last one with text start
+    priv line: i64 = 0
+    priv prev: i64 = 0
+    priv last: i64 = 0
+    /// where the last line with only spaces ends
+    priv blank: i64 = 0
+    /// at a line break that may become a space
+    priv fold: bool = false
+}
+
+priv fn is_empty_block(b: Block, v: [u8]) -> bool {
+    if b.keep { return false }
+    let n: u64 = v.len
+    while n > 0 && v[n - 1] == '\n' { n -= 1 }
+    if b.strip || b.raw { while n > 0 && v[n - 1] == ' ' { n -= 1 } }
+    n == 0 || v[0..n].eq("\n")
+}
+
+/// `|` or `>` and the rest of its line, which is read even when it makes no sense.
+priv fn block_header(mut s: Scanner, src: [u8]) {
+    let from: u64 = s.at + 1
+    let nl: u64 = std.bytes.find_byte2(src, from, src.len, '\n', '\r')
+    let end: u64 = nl
+    let last: u64 = nl
+    if byte_at(src, nl) == '\r' && byte_at(src, nl + 1) == '\n' { last = nl + 1 }
+    else if nl == src.len && from < nl {
+        // without a line break goccy takes the last character for one
+        last = nl - 1
+        while src[last] & 0xc0 == 0x80 { last -= 1 }
+        end = last
+    }
+    s.text.push_bytes(src[s.at..std.num.min(last + width(src, last), src.len)])
+    let header: [u8] = trim_end(src[from..end], false)
+    let hash: u64 = std.bytes.find_byte(header, 0, header.len, '#')
+    let opt: [u8] = trim_end(header[0..(if hash > 0 { hash } else { header.len })], true)
+    let size: Option<i64> = header_size(opt)
+    if size is .Some(n) {
+        if s.column == 1 { s.parent = 1 }
+        add_header(mut s)
+        s.block = .Some(Block {
+            literal: src[s.at] == '|'
+            strip: opt.starts_with("-") || opt.ends_with("-")
+            keep: opt.starts_with("+") || opt.ends_with("+")
+            sized: n != 0
+            first: if n > 0 { s.parent + n } else { 0 }
+        })
+        s.indent = .Keep
+        clear_value(mut s)
+    }
+    s.column += count_chars(src[from..last])
+    s.at = last
+    if size is .None { broken(mut s) } else { next_line(mut s, src) }
+}
+
+priv fn trim_end(b: [u8], tabs: bool) -> [u8] {
+    let n: u64 = b.len
+    while n > 0 && (b[n - 1] == ' ' || (tabs && b[n - 1] == '\t')) { n -= 1 }
+    b[0..n]
+}
+
+/// The number in `|2-`, 0 without one, `.None` when goccy takes no such header.
+priv fn header_size(opt: [u8]) -> Option<i64> {
+    let b: [u8] = opt
+    if b.starts_with("-") { b = b[1..b.len] }
+    if b.starts_with("+") { b = b[1..b.len] }
+    if b.ends_with("-") { b = b[0..b.len - 1] }
+    if b.ends_with("+") { b = b[0..b.len - 1] }
+    if b.len == 0 { return .Some(0) }
+    if b.eq("0") { return .None }
+    let neg: bool = b[0] == '-'
+    if neg || b[0] == '+' { b = b[1..b.len] }
+    if !fits(b, 10, if neg { 1u64 << 63 } else { 9 }) { return .None }
+    let n: i64 = (b[b.len - 1] - '0').to_i64()
+    if !neg { return .Some(n) }
+    for c in b { if c != '0' { return .Some(-1) } }
+    .Some(0)
+}
+
+/// The header is one token, a comment behind it another.
+priv fn add_header(mut s: Scanner) {
+    let column: i64 = s.column
+    let n: u64 = s.text.len()
+    let hash: u64 = std.bytes.find_byte(s.text, 0, n, '#')
+    if hash == n { return add(mut s, .Other, column) }
+    let note: Vec<u8> = s.text.view_range(hash, n).to_vec()
+    s.text.truncate(hash)
+    add(mut s, .Other, column)
+    s.text.push_bytes(note)
+    add(mut s, .Comment, column + hash.to_i64())
+}
+
+priv fn see_column(mut b: Block, column: i64) {
+    if b.first == 0 { b.first = column }
+    if b.line == 0 { b.line = column }
+}
+
+/// The text is not as far in as the header says.
+priv fn is_too_low(b: Block) -> bool { b.sized && b.first > b.line }
+
+priv fn is_before_text(b: Block, column: i64) -> bool { if b.first == 0 { column == 1 } else { b.first > column } }
+
+/// One character of a block scalar, or all of a line behind its indent.
+priv fn block_char(mut s: Scanner, src: [u8], c: u8) {
+    let .Some(b) = s.block else { return }
+    let n: u64 = width(src, s.at)
+    s.text.push_bytes(src[s.at..s.at + n])
+    if c == '\r' && byte_at(src, s.at + 1) == '\n' {
+        s.text.push_byte('\n')
+        s.at += 1
+    }
+    if s.at + n >= src.len { last_char(mut s, mut b, n) }
+    else if is_break(c) { block_break(mut s, src, mut b) }
+    else if s.first && c == ' ' {
+        block_indent(mut s, mut b)
+        s.block = .Some(b)
+        step(mut s, 1, 1)
+    } else if c == '\t' && s.first && is_before_text(b, s.column) { refuse_block(mut s, 1) }
+    else if c == '\t' && !is_before_text(b, s.column) {
+        push_value(mut s, "\t")
+        s.mark = s.value.len()
+        step(mut s, 1, 1)
+    } else { block_text(mut s, src, mut b, n) }
+}
+
+priv fn refuse_block(mut s: Scanner, n: u64) {
+    step(mut s, n, 1)
+    broken(mut s)
+}
+
+priv fn last_char(mut s: Scanner, mut b: Block, n: u64) {
+    see_column(mut b, s.column)
+    if is_too_low(b) { return refuse_block(mut s, n) }
+    let column: i64 = s.column
+    add(mut s, .Text, column)
+    step(mut s, n, 1)
+    clear(mut s)
+}
+
+priv fn block_break(mut s: Scanner, src: [u8], mut b: Block) {
+    add_value(mut s, "\n")
+    if b.first == 0 { b.blank = s.column - 1 }
+    b.prev = b.line
+    if b.line != 0 { b.last = b.line }
+    b.fold = true
+    b.line = 0
+    s.block = .Some(b)
+    next_line(mut s, src)
+    if is_doc_mark(src, s.at) {
+        add(mut s, .Text, 1)
+        clear(mut s)
+    }
+}
+
+/// A space before the text of a line. It belongs to the text when the line is further in than the first.
+priv fn block_indent(mut s: Scanner, mut b: Block) {
+    if b.first == 0 || s.column < b.first { return }
+    if !b.literal { b.fold = false }
+    push_value(mut s, " ")
+    s.mark = s.value.len()
+}
+
+priv fn block_text(mut s: Scanner, src: [u8], mut b: Block, n: u64) {
+    if b.first == 0 && b.blank > s.column { return refuse_block(mut s, n) }
+    see_column(mut b, s.column)
+    if is_too_low(b) { return refuse_block(mut s, n) }
+    if b.first > 1 { s.parent = b.first - 1 }
+    if !b.literal && b.fold { fold_break(mut s, mut b) }
+    s.block = .Some(b)
+    // nothing changes up to the next tab or line break, only the last character is special
+    let from: u64 = s.at
+    let end: u64 = std.bytes.find_byte3(src, from + n, src.len, '\n', '\r', '\t')
+    if end == src.len {
+        end -= 1
+        while src[end] & 0xc0 == 0x80 { end -= 1 }
+    }
+    let line: [u8] = src[from..end]
+    s.text.push_bytes(line[n..line.len])
+    let seen: [u8] = trim_end(line, false)
+    if seen.len == 0 {
+        if !s.value.is_empty() { push_value(mut s, line) }
+    } else {
+        let blank: u64 = 0
+        if s.value.is_empty() { while line[blank] == ' ' { blank += 1 } }
+        push_value(mut s, line[blank..line.len])
+        s.mark = s.value.len() - (line.len - seen.len)
+    }
+    step(mut s, line.len, count_chars(line))
+}
+
+/// A line break between two lines at the same column is a space, one of two around an empty line is lost.
+priv fn fold_break(mut s: Scanner, mut b: Block) {
+    let n: u64 = s.value.len()
+    if b.line == b.prev {
+        if n > 0 && s.value.byte(n - 1) == '\n' { s.value.set(n - 1, ' ') }
+    } else if b.prev == 0 && b.last == s.column {
+        if n > 1 && s.value.byte(n - 1) == '\n' && s.value.byte(n - 2) == '\n' {
+            s.value.truncate(n - 1)
+            s.mark = n - 1
+        }
+    }
+    b.fold = false
+}

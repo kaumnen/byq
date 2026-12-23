@@ -1,0 +1,45 @@
+namespace byq.color
+
+/// The colors as `<32>` and `</>`.
+priv fn painted(b: [u8]) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    paint(b, mut out)
+    let s: str = out.into_str_lossy().replace("\x1b[0m", "</>")
+    for n in ["32", "36", "90", "93", "95"] { s = s.replace("\x1b[${n}m", "<$n>") }
+    s
+}
+
+test "a color for each kind of token" {
+    assert painted("a: 1 # c\nb: &x 'q'\nc: *x\nd: 0x1F") == "<36>a</>:<95> 1 </><90># c</>\n<90></><36>b</>:<93> &</><93>x</><32> 'q'</><36></>\n<36>c</>:<93> *</><93>x</><36></>\n<36>d</>: 0x1F\n"
+    assert painted("{\"a\": [true, null, \"x\"]}\n") == "{<36>\"a\"</>: [<95>true</>, null,<32> \"x\"</>]}\n"
+    assert painted("") == "\n"
+}
+
+test "only numbers that goccy can read" {
+    assert painted("- 1.5\n- 1_0\n- 017\n- 08\n- 1e3\n- 18446744073709551616\n")
+        == "-<95> 1.5</>\n<95></>-<95> 1_0</>\n<95></>- 017\n-<32> 08</>\n<32></>-<32> 1e3</>\n<32></>-<32> 18446744073709551616</>\n"
+}
+
+test "every line of a block scalar has its own color" {
+    assert painted("a: |-\n  x\n\n  y\nb: 1") == "<36>a</>: |-\n<32>  x</>\n<32></>\n<32>  y</>\n<32></><36>b</>:<95> 1</>\n"
+    assert painted("a: >2 # c\n   x\n") == "<36>a</>: >2 <90># c</>\n<90></><32>   x</>\n<32></>\n"
+    assert painted("a: b\n  - c: d\n") == "<36>a</>:<32> b</>\n<32>  - c: d</>\n<32></>\n"
+}
+
+test "a quote after an empty block scalar is a plain scalar" {
+    assert painted("a: |\n\n\"b\": 1\n") == "<36>a</>: |\n<32></><36></>\n<36>\"b\"</>:<95> 1</>\n"
+}
+
+test "text that goccy loses or prints twice" {
+    assert painted("a: \"x\\x41y\"\n") == "<36>a</>:<32> \"x\\y\"</>\n"
+    assert painted("k: \"a\tb\" # c\n") == "<36>k</>:<32> \"a\tb\"</><90># c</>\n<90></>\n"
+    assert painted("- !!map\n  a: b\n") == "- !!map\n<36></>\n<36>  a</>:<32> b</>\n"
+}
+
+test "it goes on after an error" {
+    assert painted("- @c\n- \"a\n--- b") == "- @<32>c</>\n<32></>- \"a\n---<32> b</>\n"
+}
+
+test "bytes that are no UTF-8" {
+    assert painted(b"a\xff: \xe2\x82") == "<36>a\u{fffd}</>:<32> \u{fffd}\u{fffd}</>\n"
+}

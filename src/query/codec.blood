@@ -11,6 +11,7 @@ pub struct How {
     pub look: yaml.Look = yaml.Look {}
     /// spaces for json
     pub indent: u32 = 2
+    pub colors: bool = false
 }
 
 /// Writes one node with its comments, only yaml can have aliases in it. When it fails a part of it may be in `out`.
@@ -20,7 +21,10 @@ pub fn Eval.write(mut e: Eval, id: u32, how: How, mut out: std.bytes.Bytes)
     if how.format == Format.Props { put_raw_lead(mut out, e.text(e.origin(id).lead)) }
     match how.format {
         .Json => if !(e.kind(id) is .Scalar && how.unwrap) {
-            return json.emit(e.t, e.src.view_of(), id, how.indent, mut out)?
+            let from: u64 = out.len()
+            json.emit(e.t, e.src.view_of(), id, how.indent, mut out)?
+            if how.colors { add_colors(mut out, from) }
+            return
         }
         .Csv | .Tsv | .Props => if !(e.kind(id) is .Scalar) {
             if how.format == Format.Props { return e.write_props(id, !how.unwrap, mut out)? }
@@ -45,15 +49,23 @@ pub fn Eval.write(mut e: Eval, id: u32, how: How, mut out: std.bytes.Bytes)
 
 pub fn Eval.write_yaml(e: Eval, id: u32, how: How, mut out: std.bytes.Bytes) fails { Bad } {
     let lead: [u8] = e.text(e.origin(id).lead)
-    put_lead(mut out, lead, how.no_doc)
+    put_lead(mut out, lead, how.no_doc, how.colors)
     if e.kind(id) is .Scalar && how.unwrap {
         let text: [u8] = e.value(id)
         out.push_bytes(text)
         if lead.len == 0 || text.len > 0 { out.push_str(if contains(lead, "\r\n") { "\r\n" } else { "\n" }) }
         return
     }
+    let from: u64 = out.len()
     yaml.emit(e.t, e.src.view_of(), id, how.look, mut out)?
-    put_lead(mut out, e.text(e.t.extra(id).foot), how.no_doc)
+    put_lead(mut out, e.text(e.t.extra(id).foot), how.no_doc, how.colors)
+    if how.colors { add_colors(mut out, from) }
+}
+
+priv fn add_colors(mut out: std.bytes.Bytes, from: u64) {
+    let plain: Vec<u8> = out.view_range(from, out.len()).to_vec()
+    out.truncate(from)
+    color.paint(plain, mut out)
 }
 
 /// Reads the first document in `x`, none when there is nothing. `first` is false for more input of `eval-all`.

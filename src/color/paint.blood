@@ -1,0 +1,137 @@
+/// Colors for yaml and json, the way yq has goccy/go-yaml print them. Ported from its printer.go and token.go.
+namespace byq.color
+
+/// What the color of a token depends on.
+@derive(Copy, Eq)
+priv enum Kind {
+    /// null, hex numbers, brackets and all else without a color
+    Other
+    Colon
+    Comment
+    Anchor
+    Alias
+    Tag
+    Quote
+    Text
+    /// numbers and booleans
+    Value
+}
+
+/// Appends `b` with colors and a line break.
+pub fn paint(b: [u8], mut out: std.bytes.Bytes) {
+    let s: Scanner = Scanner { out: std.mem.take(mut out) }
+    if std.bytes.is_valid_utf8(b) { scan(mut s, b) } else { scan(mut s, valid_copy(b).view_of()) }
+    show(mut s, .Other)
+    s.out.push_byte('\n')
+    out = std.mem.take(mut s.out)
+}
+
+/// Each byte that is no UTF-8 becomes U+FFFD, like in Go.
+priv fn valid_copy(b: [u8]) -> std.bytes.Bytes {
+    let r: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len + 16)
+    let i: u64 = 0
+    while i < b.len {
+        let n: u64 = std.bytes.utf8_step(b, i) catch { std.Malformed { .. } => 0 }
+        if n == 0 { r.push_bytes(b"\xef\xbf\xbd") } else { r.push_bytes(b[i..i + n]) }
+        i += std.num.max(n, 1)
+    }
+    r
+}
+
+/// Makes `s.text` the next token. Its color waits for the one after it.
+priv fn add(mut s: Scanner, kind: Kind, column: i64) {
+    show(mut s, kind)
+    std.mem.swap(mut s.held, mut s.text)
+    s.text.clear()
+    s.before = s.kind
+    s.kind = kind
+    s.column_of_last = column
+    s.fresh = false
+    s.started = true
+}
+
+/// Prints the token that waits, each of its lines in color.
+priv fn show(mut s: Scanner, next: Kind) {
+    if !s.started { return }
+    let color: str = color_of(s.before, s.kind, next)
+    if color.len() == 0 { s.out.push_bytes(s.held); return }
+    let b: [u8] = s.held.view_of()
+    let at: u64 = 0
+    loop {
+        let nl: u64 = std.bytes.find_byte(b, at, b.len, '\n')
+        s.out.push_str(color)
+        s.out.push_bytes(b[at..nl])
+        s.out.push_str("\x1b[0m")
+        if nl == b.len { break }
+        s.out.push_byte('\n')
+        at = nl + 1
+    }
+}
+
+priv fn color_of(before: Kind, kind: Kind, next: Kind) -> str {
+    if before is .Anchor | .Alias { return "\x1b[93m" }
+    if next is .Colon { return "\x1b[36m" }
+    match kind {
+        .Value => "\x1b[95m"
+        .Anchor | .Alias => "\x1b[93m"
+        .Text | .Quote => "\x1b[32m"
+        .Comment => "\x1b[90m"
+        _ => ""
+    }
+}
+
+/// goccy's `token.New`
+priv fn plain_kind(v: [u8]) -> Kind {
+    let c: u8 = v[0]
+    if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' { return number_kind(v) }
+    if v.len > 5 { return .Text }
+    if v.eq("true") || v.eq("True") || v.eq("TRUE") || v.eq("false") || v.eq("False") || v.eq("FALSE") { return .Value }
+    if v.eq("null") || v.eq("Null") || v.eq("NULL") || v.eq("~") { .Other } else { .Text }
+}
+
+priv fn number_kind(v: [u8]) -> Kind {
+    if is_odd_float(v) { return .Other }
+    let dots: u64 = 0
+    let underscores: bool = false
+    for c in v {
+        if c == '.' { dots += 1 }
+        if c == '_' { underscores = true }
+    }
+    if dots > 1 { return .Text }
+    let i: u64 = if v[0] == '+' { 1 } else { 0 }
+    if i < v.len && v[i] == '-' { i += 1 }
+    if !underscores { return digits_kind(v[i..v.len], v[0] == '-', dots == 1) }
+    let plain: std.bytes.Bytes = std.bytes.Bytes.with_capacity(v.len)
+    for c in v[i..v.len] { if c != '_' { plain.push_byte(c) } }
+    digits_kind(plain.view_of(), v[0] == '-', dots == 1)
+}
+
+priv fn is_odd_float(v: [u8]) -> bool {
+    let b: [u8] = if v[0] == '-' { v[1..v.len] } else { v }
+    b.eq(".inf") || b.eq(".Inf") || b.eq(".INF") || v.eq(".nan") || v.eq(".NaN") || v.eq(".NAN")
+}
+
+/// `b` has no underscores and not the first sign.
+priv fn digits_kind(b: [u8], neg: bool, dot: bool) -> Kind {
+    let base: u64 = if b.starts_with("0x") { 16 } else if b.starts_with("0o") { 8 } else if b.starts_with("0b") { 2 } else { 0 }
+    let max: u64 = if neg { 1u64 << 63 } else { std.u64.MAX }
+    if base != 0 { return if fits(b[2..b.len], base, max) { .Other } else { .Text } }
+    if dot {
+        let signed: bool = b[0] == '+' || b[0] == '-'
+        return if !(neg && signed) && byq.go_parse_float(b) is .Some(_) { .Value } else { .Text }
+    }
+    if b.len > 1 && b[0] == '0' { return if fits(b, 8, max) { .Other } else { .Text } }
+    if fits(b, 10, max) { .Value } else { .Text }
+}
+
+/// Only digits, and the number is not over `max`.
+priv fn fits(b: [u8], base: u64, max: u64) -> bool {
+    let v: u64 = 0
+    for c in b {
+        let x: u8 = c | 0x20
+        let d: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if x >= 'a' && x <= 'f' { (x - 'a').to_u64() + 10 } else { 16 }
+        if d >= base || v > (max - d) / base { return false }
+        v = v * base + d
+    }
+    b.len > 0
+}

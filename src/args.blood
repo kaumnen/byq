@@ -34,6 +34,9 @@ pub struct Opts {
     pub no_files: bool = false
     /// `system` is allowed
     pub system: bool = false
+    /// `-C`, wins over `-M`
+    pub colors: bool = false
+    pub no_colors: bool = false
     pub expr: str = ""
     pub files: Vec<str> = []
 }
@@ -152,7 +155,9 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "exit-status" => { r.o.exit_status = parse_bool(name, v)? }
         "unwrapScalar" => { r.unwrap = .Some(parse_bool(name, v)?) }
         "yaml-compact-seq-indent" => { r.o.look.compact = parse_bool(name, v)? }
-        "verbose" | "no-colors" => { let _: bool = parse_bool(name, v)? }
+        "colors" => { r.o.colors = parse_bool(name, v)? }
+        "no-colors" => { r.o.no_colors = parse_bool(name, v)? }
+        "verbose" => { let _: bool = parse_bool(name, v)? }
         "front-matter" => { r.o.front = v.clone() }
         "header-preprocess" => { r.o.header = parse_bool(name, v)? }
         "string-interpolation" => { r.o.interpolate = parse_bool(name, v)? }

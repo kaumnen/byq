@@ -20,6 +20,7 @@ test "flags in every form" {
         assert args("-I=0 . x")?.look.indent == 2
         assert args("--indent 12 . x")?.look.indent == 9
         assert args("-- . -x")?.files[0] == "-x"
+        assert args("-C . x")?.colors && !args("-C=false . x")?.colors && args("-M . x")?.no_colors
     }
 }
 
@@ -34,7 +35,5 @@ test "what yq refuses and what byq can't do yet" {
         assert refuses(". x.TOML") == "unsupported"
         assert refuses("-i . x") == "ok"
         assert refuses("-i . -") == "bad"
-        assert refuses("-C . x") == "unsupported"
-        assert refuses("-C=false . x") == "ok"
     }
 }

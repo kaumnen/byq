@@ -158,6 +158,12 @@ priv fn all(mut w: Work, o: Opts) needs { World, Posix, std.sys.Stdio } fails { 
     }
 }
 
+/// Without `-C` only a terminal gets colors, and never a file.
+priv fn wants_colors(o: Opts) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    if o.colors { return true }
+    !o.no_colors && !o.in_place && o.split == "" && std.sys.Env.var_non_empty("NO_COLOR") is .None && std.sys.Stdio.is_tty(1)
+}
+
 priv fn start() needs { World, std.sys.Stdio, Posix, std.os.Libc } fails { Bad, Unsupported, std.sys.IoError } {
     let o: Opts = parse_args(std.os.args())?
     if o.help || o.version { std.sys.Stdio.write_out(if o.help { HELP } else { VERSION })?; return }
@@ -165,6 +171,7 @@ priv fn start() needs { World, std.sys.Stdio, Posix, std.os.Libc } fails { Bad, 
     w.e.merge_to_spec = o.merge_to_spec
     w.e.opts = o.clone()
     if o.split != "" { w.split = w.e.parse(o.split)? }
+    w.p.colors = wants_colors(o)
     let expr: str = if !o.pretty { o.expr.clone() } else if o.expr == "" { PRETTY.clone() } else { "${o.expr} | $PRETTY" }
     w.exp = w.e.parse(expr)?
     try { all(mut w, o)? } catch {
