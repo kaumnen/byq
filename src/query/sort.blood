@@ -176,7 +176,12 @@ pub fn Eval.sort_keys(mut e: Eval, map: u32) fails { Unsupported } {
         // of the same key yq takes the last one, as many times as it is there
         let k: u32 = keys[end - 1]
         let v: u32 = e.next(k)
-        for _ in i + 1..end { e.link(mut w, e.copy_deep(k)); e.link(mut w, e.copy_deep(v)) }
+        for _ in i + 1..end {
+            let key: u32 = e.share(k)
+            let value: u32 = e.share(v)
+            e.link(mut w, key)
+            e.link(mut w, value)
+        }
         e.link(mut w, k)
         e.link(mut w, v)
         i = end
