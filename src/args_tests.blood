@@ -31,8 +31,7 @@ test "what yq refuses and what byq can't do yet" {
         assert refuses(". x -I") == "bad"
         assert refuses("-o nope . x") == "bad"
         assert refuses("-e=maybe . x") == "bad"
-        assert refuses("-o hcl . x") == "unsupported"
-        assert refuses(". x.TF") == "unsupported"
+        assert refuses(". x.TF") == "unsupported" && refuses("-o hcl . x") == "ok"
         assert refuses("-o shell . x") == "ok" && refuses("-p shell . x") == "bad" && refuses(". x.sh") == "bad"
         assert args("-p ky . x")?.input == Format.Yaml && args(". x.kyaml")?.output == Format.Kyaml
         assert args(". x.lua")?.input == Format.Lua && args("--lua-suffix= -ol . x")?.lua_suffix == ""

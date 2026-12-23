@@ -1,0 +1,348 @@
+/// HCL, only for output. Ported from yq.
+namespace byq
+
+/// between the keys of a path
+priv const HCL_PATH: u8 = 0x1e
+
+pub fn Eval.write_hcl(e: Eval, id: u32, colors: bool, mut out: std.bytes.Bytes) fails { Bad, Unsupported } {
+    if e.kind(id) is .Scalar {
+        out.push_bytes(e.value(id))
+        out.push_byte('\n')
+        return
+    }
+    if !(e.kind(id) is .Map) { fail Bad { msg: "hcl needs a map at the top" } }
+    // yq remembers which tables had a header of their own
+    if e.opts.input == Format.Toml { fail Unsupported { what: "toml to hcl" } }
+    let f: HclFile = HclFile {}
+    let top: u32 = f.add_body()
+    e.hcl_body(mut f, top, id)?
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    f.print(top, mut text)
+    let top_note: [u8] = trim(e.text(e.t.extra(id).head))
+    if !std.bytes.starts_with(text.view_of(), top_note) {
+        if !is_plain_note(top_note) { fail Unsupported { what: "this comment in hcl" } }
+        let old: Vec<u8> = text.view_of().to_vec()
+        text.clear()
+        text.push_bytes(top_note)
+        text.push_byte('\n')
+        text.push_bytes(old)
+    }
+    let notes: Map<Vec<u8>, u32> = Map.new()
+    let path: std.bytes.Bytes = std.bytes.Bytes.new()
+    e.hcl_notes(id, mut path, mut notes)
+    for i in 0..notes.len() { e.put_hcl_note(notes.values_view(), i, mut text)? }
+    if colors { paint_hcl(text.view_of(), mut out) } else { out.push_bytes(text.view_of()) }
+}
+
+// Attributes and blocks.
+
+priv fn Eval.hcl_body(e: Eval, mut f: HclFile, body: u32, map: u32) fails { Bad, Unsupported } {
+    let k: u32 = e.first(map)
+    while k != 0 {
+        let v: u32 = e.next(k)
+        let name: [u8] = e.value(k)
+        // yq edits the text after it is written, these would be in the way
+        if skip_go_space(name, 0) == name.len || contains(name, "=") || contains(name, "\n") || contains(name, "\x1e") || name.eq("__root__") {
+            fail Unsupported { what: "this key in hcl" }
+        }
+        if !e.hcl_block(mut f, body, name, v)? { f.set(body, name, e.hcl_attribute(v)?) }
+        k = e.next(v)
+    }
+}
+
+/// Like `hcl_body`, but false when it fails. What it did so far stays, as in yq.
+priv fn Eval.try_hcl_body(e: Eval, mut f: HclFile, body: u32, map: u32) -> bool fails { Unsupported } {
+    try { e.hcl_body(mut f, body, map)?; true } catch {
+        Bad { .. } => false
+        _ => ?
+    }
+}
+
+priv fn Eval.is_hcl_block(e: Eval, id: u32) -> bool {
+    e.kind(id) is .Map && e.t.nodes[id].style & yaml.LOOK != yaml.FLOW
+}
+
+/// Adds `v` as a block, or gives false when it can't be one.
+priv fn Eval.hcl_block(e: Eval, mut f: HclFile, body: u32, name: [u8], v: u32) -> bool fails { Unsupported } {
+    if !e.is_hcl_block(v) { return false }
+    let labels: Vec<u32> = []
+    let inner: u32 = e.hcl_labels(v, mut labels)
+    if inner != 0 {
+        if labels.len() > 1 && e.has_only_blocks(inner) {
+            // yq forgets the last label here
+            let most: [u32] = labels
+            let block: u32 = e.add_hcl_block(mut f, body, name, most[0..most.len - 1])?
+            if e.try_hcl_body(mut f, block, inner)? { return true }
+        }
+        let block: u32 = e.add_hcl_block(mut f, body, name, labels)?
+        if e.try_hcl_body(mut f, block, inner)? { return true }
+    }
+    let block: u32 = e.add_hcl_block(mut f, body, name, [])?
+    e.try_hcl_body(mut f, block, v)?
+}
+
+priv fn Eval.add_hcl_block(e: Eval, mut f: HclFile, body: u32, name: [u8], labels: [u32]) -> u32
+    fails { Unsupported } {
+    let tokens: Vec<HclToken> = []
+    for i in 0..labels.len { tokens.push(hcl_string(e.value(labels[i]))?) }
+    f.add_block(body, name, move tokens)?
+}
+
+/// Keys of maps with one pair, `{a: {b: {..}}}`. Gives the map below the last one, 0 when there are none.
+priv fn Eval.hcl_labels(e: Eval, map: u32, mut labels: Vec<u32>) -> u32 {
+    let at: u32 = map
+    loop {
+        let k: u32 = e.first(at)
+        if k == 0 { return 0 }
+        let v: u32 = e.next(k)
+        if e.next(v) != 0 || !(e.kind(v) is .Map) { return 0 }
+        labels.push(k)
+        let below: u32 = e.first(v)
+        if below == 0 || e.next(e.next(below)) != 0 || !(e.kind(e.next(below)) is .Map) { return v }
+        at = v
+    }
+}
+
+priv fn Eval.has_only_blocks(e: Eval, map: u32) -> bool {
+    if !e.is_hcl_block(map) || e.first(map) == 0 { return false }
+    let k: u32 = e.first(map)
+    while k != 0 {
+        if !e.is_hcl_block(e.next(k)) { return false }
+        k = e.next(e.next(k))
+    }
+    true
+}
+
+priv fn Eval.hcl_attribute(e: Eval, id: u32) -> Vec<HclToken> fails { Bad, Unsupported } {
+    let all: Vec<HclToken> = []
+    if e.kind(id) is .Scalar && e.tag(id) == yaml.TAG_STR {
+        let b: [u8] = e.value(id)
+        let style: u8 = e.t.nodes[id].style & yaml.LOOK
+        // plain strings are code, `upper(name)`
+        if style == 0 || style & yaml.LITERAL != 0 { hcl_code(b, mut all)?; return all }
+        if style & yaml.DOUBLE != 0 && contains(b, "$${") { all.push(hcl_template(b)?); return all }
+    }
+    e.hcl_value(id, mut all)?
+    all
+}
+
+/// Names, numbers and a few signs.
+priv fn hcl_code(b: [u8], mut all: Vec<HclToken>) fails { Bad } {
+    let i: u64 = 0
+    while i < b.len {
+        let from: u64 = i
+        let c: u8 = b[i]
+        i += 1
+        if c == ' ' || c == '\t' { continue }
+        let kind: HclKind = match c { '(' => .Open, ')' => .Close, ',' => .Comma, '.' => .Dot, '-' => .Minus, _ => .Sign }
+        if c >= '0' && c <= '9' {
+            kind = .Number
+            while i < b.len && ((b[i] >= '0' && b[i] <= '9') || b[i] == '.') { i += 1 }
+        } else if is_letter_or_digit(c) || c == '_' {
+            kind = .Name
+            while i < b.len && (is_letter_or_digit(b[i]) || b[i] == '_' || b[i] == '-') { i += 1 }
+        } else if kind == HclKind.Sign && c != '+' && c != '*' && c != '/' {
+            fail Bad { msg: "unsupported character in hcl: ${std.text.from_utf8_lossy(b)}" }
+        }
+        all.push(HclToken { kind: kind, text: b[from..i].to_vec() })
+    }
+}
+
+/// `"a ${b}"` as it is, only `${` without an end gets one.
+priv fn hcl_template(b: [u8]) -> HclToken fails { Unsupported } {
+    let text: Vec<u8> = ['"']
+    let i: u64 = 0
+    while i < b.len {
+        if !std.bytes.starts_with(b[i..b.len], "$${") { text.push(b[i]); i += 1; continue }
+        let from: u64 = i
+        let depth: i64 = 1
+        i += 2
+        // yq crashes
+        if i == b.len { fail Unsupported { what: "$${ at the end of a string in hcl" } }
+        while i < b.len && depth > 0 {
+            if b[i] == '{' { depth += 1 } else if b[i] == '}' { depth -= 1 }
+            i += 1
+        }
+        text.push_bytes(b[from..i - 1])
+        text.push('}')
+    }
+    text.push('"')
+    HclToken { kind: .Text, text: move text }
+}
+
+priv fn Eval.hcl_value(e: Eval, id: u32, mut all: Vec<HclToken>) fails { Bad, Unsupported } {
+    match e.kind(id) {
+        .Alias => fail Bad { msg: "hcl can't have aliases" }
+        .Seq => {
+            all.push(HclToken { kind: .Open, text: std.slice.to_vec("[") })
+            let k: u32 = e.first(id)
+            while k != 0 {
+                if k != e.first(id) { all.push(HclToken { kind: .Comma, text: std.slice.to_vec(",") }) }
+                e.hcl_value(k, mut all)?
+                k = e.next(k)
+            }
+            all.push(HclToken { kind: .Close, text: std.slice.to_vec("]") })
+        }
+        .Map => return e.hcl_object(id, mut all)?
+        .Scalar => {
+            let b: [u8] = e.value(id)
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            let kind: HclKind = .Name
+            match e.tag(id) {
+                yaml.TAG_NULL => out.push_str("null")
+                yaml.TAG_BOOL => out.push_str(if b.eq("true") { "true" } else { "false" })
+                yaml.TAG_INT => { kind = .Number; out.push_i64(scan_go_int(b)?) }
+                yaml.TAG_FLOAT => { kind = .Number; go_push_fixed(mut out, scan_go_float(b)?) }
+                _ => { all.push(hcl_string(b)?); return }
+            }
+            all.push(HclToken { kind: kind, text: out.view_of().to_vec() })
+        }
+    }
+}
+
+/// `{` and a line for each pair, sorted. The last one of the same key counts.
+priv fn Eval.hcl_object(e: Eval, id: u32, mut all: Vec<HclToken>) fails { Bad, Unsupported } {
+    all.push(HclToken { kind: .Brace, text: std.slice.to_vec("{") })
+    let pairs: Vec<HclPair> = []
+    let k: u32 = e.first(id)
+    while k != 0 {
+        let v: u32 = e.next(k)
+        let tokens: Vec<HclToken> = []
+        e.hcl_value(v, mut tokens)?
+        pairs.push(HclPair { name: e.value(k).to_vec(), value: move tokens })
+        k = e.next(v)
+    }
+    pairs.sort_by(|a: HclPair, b: HclPair| a.name.view_of().cmp(b.name.view_of()))
+    if pairs.len() > 0 { all.push(hcl_break()) }
+    for i in 0..pairs.len() {
+        if i + 1 < pairs.len() && pairs[i].name == pairs[i + 1].name { continue }
+        let name: Vec<u8> = std.mem.take(mut pairs[i].name)
+        all.push(if is_hcl_name(name)? { HclToken { kind: .Name, text: move name } } else { hcl_string(name)? })
+        all.push(HclToken { kind: .Sign, text: std.slice.to_vec("=") })
+        all.append_move(std.mem.take(mut pairs[i].value))
+        all.push(hcl_break())
+    }
+    all.push(HclToken { kind: .EndBrace, text: std.slice.to_vec("}") })
+}
+
+/// Go's `Sscanf` with `%d`: only what is at the start, so `0x1F` is 0.
+priv fn scan_go_int(b: [u8]) -> i64 fails { Bad, Unsupported } {
+    if b.len > 0 && b[0] <= ' ' { fail Unsupported { what: "spaces before numbers in hcl" } }
+    let i: u64 = if is_sign_at(b, 0) { 1 } else { 0 }
+    while i < b.len && b[i] >= '0' && b[i] <= '9' { i += 1 }
+    std.num.parse_i64(std.text.from_utf8_lossy(b[0..i])) catch { _ => fail Bad { msg: "expected an integer for hcl" } }
+}
+
+/// The same with `%f`.
+priv fn scan_go_float(b: [u8]) -> f64 fails { Bad, Unsupported } {
+    let i: u64 = if is_sign_at(b, 0) { 1 } else { 0 }
+    if i < b.len && (b[i] <= ' ' || contains("iInN", b[i..i + 1])) { fail Unsupported { what: "this number in hcl" } }
+    let hex: bool = i + 1 < b.len && b[i] == '0' && b[i + 1] | 0x20 == 'x'
+    if hex { i += 2 }
+    while i < b.len && (is_digit_of(b[i], hex) || b[i] == '_') { i += 1 }
+    if i < b.len && b[i] == '.' { i += 1 }
+    while i < b.len && (is_digit_of(b[i], hex) || b[i] == '_') { i += 1 }
+    if i < b.len && b[i] | 0x20 == 'p' && !hex { fail Unsupported { what: "this number in hcl" } }
+    if i < b.len && b[i] | 0x20 == (if hex { 'p' } else { 'e' }) {
+        i += if is_sign_at(b, i + 1) { 2 } else { 1 }
+        while i < b.len && ((b[i] >= '0' && b[i] <= '9') || b[i] == '_') { i += 1 }
+    }
+    go_parse_float(b[0..i]) ?? { fail Bad { msg: "expected a number for hcl" } }
+}
+
+// Comments. yq puts those above a key in front of every `key =`, wherever it is, but in no certain order.
+
+/// Finds keys with comments, `notes` has them by their path. Of the same path the last one counts.
+priv fn Eval.hcl_notes(e: Eval, map: u32, mut path: std.bytes.Bytes, mut notes: Map<Vec<u8>, u32>) {
+    let len: u64 = path.len()
+    let k: u32 = e.first(map)
+    while k != 0 {
+        let v: u32 = e.next(k)
+        path.push_bytes(e.value(k))
+        path.push_byte(HCL_PATH)
+        if e.t.extra(k).head.len > 0 { notes.insert(path.view_of().to_vec(), k) }
+        if e.kind(v) is .Map { e.hcl_notes(v, mut path, mut notes) }
+        path.truncate(len)
+        k = e.next(v)
+    }
+}
+
+/// A comment that yq's regular expressions leave alone.
+priv fn is_plain_note(b: [u8]) -> bool {
+    let at: u64 = 0
+    while at < b.len {
+        let end: u64 = std.bytes.find_byte(b, at, b.len, '\n')
+        let line: [u8] = trim(b[at..end])
+        if line.len > 0 && line[0] != '#' { return false }
+        at = end + 1
+    }
+    !contains(b, "$$")
+}
+
+priv fn Eval.put_hcl_note(e: Eval, keys: [u32], at: u64, mut out: std.bytes.Bytes) fails { Unsupported } {
+    let key: [u8] = e.value(keys[at])
+    let note: [u8] = trim(e.text(e.t.extra(keys[at]).head))
+    if note.len == 0 { return }
+    if key[0] == '#' || skip_go_space(key, 0) > 0 { fail Unsupported { what: "a comment for this key in hcl" } }
+    let old: Vec<u8> = out.view_of().to_vec()
+    let new: std.bytes.Bytes = std.bytes.Bytes.new()
+    let done: u64 = 0
+    let line: u64 = 0
+    while line < old.len() {
+        let start: u64 = skip_go_space(old, line)
+        let end: u64 = skip_go_space(old, start + key.len)
+        if !std.bytes.starts_with(old.view_range(start, old.len()), key) || end >= old.len() || old[end] != '=' {
+            line = std.bytes.find_byte(old, line, old.len(), '\n') + 1
+            continue
+        }
+        new.push_bytes(old.view_range(done, start))
+        new.push_bytes(note)
+        new.push_byte('\n')
+        new.push_bytes(old.view_range(line, end + 1))
+        done = end + 1
+        line = std.bytes.find_byte(old, done, old.len(), '\n') + 1
+    }
+    if done == 0 { return }
+    if !is_plain_note(note) { fail Unsupported { what: "this comment in hcl" } }
+    for i in 0..keys.len {
+        if !e.value(keys[i]).eq(key) || trim(e.text(e.t.extra(keys[i]).head)).eq(note) { continue }
+        fail Unsupported { what: "comments for keys with the same name in hcl" }
+    }
+    new.push_bytes(old.view_range(done, old.len()))
+    out.clear()
+    out.push_bytes(new.view_of())
+}
+
+// Colors.
+
+priv fn paint_hcl(b: [u8], mut out: std.bytes.Bytes) {
+    let i: u64 = 0
+    while i < b.len {
+        let from: u64 = i
+        let c: u8 = b[i]
+        let digit: bool = i + 1 < b.len && is_digit_of(b[i + 1], false)
+        let color: str = ""
+        i += 1
+        if c == '#' {
+            color = "90"
+            i = std.bytes.find_byte(b, i, b.len, '\n')
+        } else if c == '"' || c == '\'' {
+            color = "32"
+            while i < b.len && b[i] != c { i += if b[i] == '\\' { 2 } else { 1 } }
+            i = std.num.min(i + 1, b.len)
+        } else if is_digit_of(c, false) || (c == '-' && digit) {
+            color = "95"
+            while i < b.len && (is_digit_of(b[i], false) || b[i] == '.') { i += 1 }
+        } else if is_letter_or_digit(c) || c == '_' {
+            while i < b.len && (is_letter_or_digit(b[i]) || b[i] == '_' || b[i] == '-') { i += 1 }
+            let k: u64 = i
+            while k < b.len && (b[k] == ' ' || b[k] == '\t') { k += 1 }
+            if is_one_of("true false null", b[from..i]) { color = "95" }
+            else if k < b.len && (b[k] == '=' || b[k] == '{') { color = "36" }
+        }
+        if color == "" { out.push_bytes(b[from..i]); continue }
+        out.push_str("\x1b[${color}m")
+        out.push_bytes(b[from..i])
+        out.push_str("\x1b[0m")
+    }
+}

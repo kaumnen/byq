@@ -23,7 +23,7 @@ Flags:
   -n, --null-input                    don't read any input
   -p, --input-format FORMAT           yaml, kyaml, json, xml, toml, ini, lua, props, csv, tsv, base64, base64url
                                       or uri, by default what the name of the first file says
-  -o, --output-format FORMAT          the same ones or shell, by default like the input
+  -o, --output-format FORMAT          the same ones, shell or hcl, by default like the input
   -C, --colors                        always print with colors, by default only a terminal gets them
   -M, --no-colors                     never print with colors
   -I, --indent N                      spaces for each level (2)

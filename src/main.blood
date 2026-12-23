@@ -165,6 +165,10 @@ priv fn all(mut w: Work, o: Opts) needs { World, Posix, std.sys.Stdio } fails { 
 
 /// Without `-C` only a terminal gets colors, and never a file.
 priv fn wants_colors(o: Opts) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    // yq's library for hcl looks at the terminal itself
+    let no_terminal: bool = std.sys.Env.var_non_empty("NO_COLOR") is .Some(_) || std.sys.Env.var("TERM") == .Some("dumb")
+        || !std.sys.Stdio.is_tty(1)
+    if o.output == Format.Hcl && no_terminal { return false }
     if o.colors { return true }
     !o.no_colors && !o.in_place && o.split == "" && std.sys.Env.var_non_empty("NO_COLOR") is .None && std.sys.Stdio.is_tty(1)
 }

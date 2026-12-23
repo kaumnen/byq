@@ -41,6 +41,7 @@ pub fn Eval.write(mut e: Eval, id: u32, how: How, mut out: std.bytes.Bytes)
         .Xml => return xml.emit(e.t, e.src.view_of(), id, e.text(e.origin(id).lead), e.opts.xml, how.indent, mut out)?
         .Shell => return e.write_shell(id, how.unwrap, mut out)?
         .Lua => return e.write_lua(id, mut out)?
+        .Hcl => return e.write_hcl(id, how.colors, mut out)?
         _ => {
             if e.guess(id)? != yaml.TAG_STR {
                 fail Bad { msg: "cannot encode ${e.tag_name(id)}, can only operate on strings" }
@@ -89,6 +90,7 @@ pub fn Eval.read(mut e: Eval, format: Format, x: yaml.Text, first: bool) -> Opti
         .Tsv => return e.read_csv(x, b, '\t', e.opts.tsv_parse)?
         .Xml => return .Some(xml.read(e.src.view_of(), b, x.at, e.opts.xml, mut e.t)?)
         .Lua => return .Some(e.read_lua(b)?)
+        .Hcl => fail Unsupported { what: "hcl files" }
         .Sh | .Shell => fail Bad { msg: "no support for shell input format" }
         _ => {}
     }

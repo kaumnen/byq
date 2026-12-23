@@ -63,6 +63,8 @@ pub enum Format {
     /// a variable for every value
     Shell
     Lua
+    /// only for output
+    Hcl
 }
 
 // `Exp.flags`, yq calls them preferences. Not all operators have all of them.

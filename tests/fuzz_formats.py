@@ -49,7 +49,7 @@ FORMATS = {
     "uri": (["a%20b+c%C3%A9", "x"], ["%", "%2", "%zz", "+", " ", "&", "é", "\n"], ["\n"], [[]]),
 }
 # only for output
-SHELL = ([], [], [], [["--shell-key-separator=__"], ["-r"]])
+OUTPUT = {"shell": [["--shell-key-separator=__"], ["-r"]], "hcl": [[]]}
 
 
 def main():
@@ -61,9 +61,9 @@ def main():
 
     def job(rnd):
         source = rnd.choice(wanted)
-        target = rnd.choice([source, "yaml", *FORMATS, "shell"])
+        target = rnd.choice([source, "yaml", *FORMATS, *OUTPUT])
         files, tokens, comments, flags = FORMATS.get(source) or (yaml, TOKENS, ["# c\n", "\n"], [["-c"], ["-N"]])
-        more = (FORMATS.get(target) or SHELL)[3] if target != "yaml" else [["-P"], ["-C"]]
+        more = OUTPUT.get(target) or ([["-P"], ["-C"]] if target == "yaml" else FORMATS[target][3])
         args = [*rnd.choice([[], flags[0], rnd.choice(flags)]), *rnd.choice([[], rnd.choice(more)])]
         expr = rnd.choice([".", ".", ".", ".", ".[]", '.. style=""', ".. |= .", ".new.key = [1, {}]", "sort_keys(.)", ".a", "to_entries"])
         return ["-p", source, "-o", target, *args, expr], mutate(rnd.choice(files), rnd, tokens, comments)

@@ -146,14 +146,8 @@ priv fn known_format(v: str) -> Option<Format> {
         "shell" | "s" | "sh" => .Some(.Shell)
         "kyaml" | "ky" => .Some(.Kyaml)
         "lua" | "l" => .Some(.Lua)
+        "hcl" | "h" | "tf" => .Some(.Hcl)
         _ => .None
-    }
-}
-
-priv fn is_other_format(v: str) -> bool {
-    match v {
-        "hcl" | "h" | "tf" => true
-        _ => false
     }
 }
 
@@ -335,21 +329,21 @@ priv fn read_expression(path: str) -> str needs { std.sys.Fs } fails { Bad } {
     }
 }
 
-priv fn format_of(v: str, use: str) -> Format fails { Bad, Unsupported } {
+priv fn format_of(v: str) -> Format fails { Bad } {
     if known_format(v) is .Some(f) { return f }
-    if is_other_format(v) { fail Unsupported { what: "$v $use" } }
     fail Bad { msg: "unknown format '$v'" }
 }
 
 priv fn check_formats(mut r: Raw) fails { Bad, Unsupported } {
     if is_auto(r.input) {
         let ext: str = if r.o.files.len() > 0 { extension(r.o.files[0]) } else { "" }
-        r.input = if known_format(ext) is .Some(_) || is_other_format(ext) { ext } else { "yaml" }
+        r.input = if known_format(ext) is .Some(_) { ext } else { "yaml" }
         if is_auto(r.output) { r.output = r.input.clone() }
     } else if is_auto(r.output) { r.output = "yaml" }
-    r.o.output = format_of(r.output, "output")?
-    r.o.input = format_of(r.input, "files")?
+    r.o.output = format_of(r.output)?
+    r.o.input = format_of(r.input)?
     if r.o.input == Format.Kyaml { r.o.input = .Yaml }
+    if r.o.input == Format.Hcl { fail Unsupported { what: "hcl files" } }
     if r.o.input == Format.Shell { fail Bad { msg: "no support for shell input format" } }
     r.o.unwrap = r.unwrap ?? (r.o.output == Format.Yaml || r.o.output == Format.Props)
 }

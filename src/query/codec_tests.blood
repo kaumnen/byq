@@ -161,3 +161,22 @@ test "lua with 50 items and a key" {
         assert converted_with(o, "return {$items, x = true}").starts_with("1: true\n2: 1\n")
     }
 }
+
+test "hcl output" {
+    provide { Sealed } {
+        let o: Opts = Opts { output: .Hcl, unwrap: false }
+        assert converted_with(o, "name: f(a, -1)\nport: 0x1F\ntext: \"a $${b}\"\nlist: [é, {b: 1, a: ~}]\n")
+            == "name = f(a, -1)\nport = 0\ntext = \"a $${b}\"\nlist = [\"é\", {\n  a = null\n  b = 1\n}]\n"
+        assert converted_with(o, "resource:\n  aws:\n    main:\n      # up\n      size: 1.50\n      tags: {}\n      disk: {a: 1}\n")
+            == "resource \"aws\" \"main\" {\n  # up\n  size = 1.5\n  tags = {}\n  disk = {\n    a = 1\n  }\n}\n"
+        assert converted_with(o, "a: x!\n") == "bad" && converted_with(o, "[]\n") == "bad"
+    }
+}
+
+/// yq puts them there in any order.
+test "hcl comments for keys with the same name" {
+    provide { Sealed } {
+        let o: Opts = Opts { output: .Hcl, unwrap: false }
+        assert converted_with(o, "a:\n  # 1\n  x: 1\nb:\n  # 2\n  x: 1\n") == "unsupported"
+    }
+}
