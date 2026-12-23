@@ -237,6 +237,16 @@ pub fn Eval.has_alias(e: Eval, id: u32) -> bool {
 
 /// Puts what aliases and merge keys stand for in their place. yq's `explodeNode`
 pub fn Eval.explode(mut e: Eval, id: u32) fails { Bad, Unsupported } {
+    // a map can hold an alias to itself, that has no end
+    if e.depth >= MAX_DEPTH { fail Unsupported { what: "nodes this deep" } }
+    e.depth += 1
+    e.explode_one(id)?
+    e.depth -= 1
+}
+
+priv const MAX_DEPTH: u32 = 12_000
+
+priv fn Eval.explode_one(mut e: Eval, id: u32) fails { Bad, Unsupported } {
     if e.t.nodes[id].extra != 0 {
         let x: yaml.Extra = e.t.extra(id)
         x.anchor = yaml.Text {}
@@ -263,7 +273,13 @@ pub fn Eval.explode(mut e: Eval, id: u32) fails { Bad, Unsupported } {
         .Map => {
             let k: u32 = e.first(id)
             while k != 0 && !e.value(k).eq("<<") { k = e.next(e.next(k)) }
-            if k != 0 { return if e.merge_to_spec { e.expand_merge(id)? } else { e.expand_merge_old(id)? } }
+            if k != 0 {
+                // this needs far more stack
+                e.depth += 20
+                if e.merge_to_spec { e.expand_merge(id)? } else { e.expand_merge_old(id)? }
+                e.depth -= 20
+                return
+            }
             k = e.first(id)
             while k != 0 { e.explode(k)?; k = e.next(k) }
         }

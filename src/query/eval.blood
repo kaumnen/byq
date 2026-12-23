@@ -48,6 +48,8 @@ pub struct Eval {
     priv slots_used: u64 = 0
     /// a map or list became an alias: yq would still find what was in it
     priv hollow: bool = false
+    /// of `explode`
+    priv depth: u32 = 0
     /// what the expression does last
     priv last: u32 = 0
     /// for `match.blood`
@@ -83,6 +85,7 @@ pub fn Eval.clear(mut e: Eval, keep: bool) {
     e.vars.truncate(1)
     e.slots.clear()
     e.hollow = false
+    e.depth = 0
 }
 
 /// `c` with the nodes from `from` to the end of the pool.

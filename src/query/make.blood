@@ -51,7 +51,8 @@ priv fn calc(mut e: Eval, c: Ctx, x: Exp, l: u32, r: u32) -> u32 needs { World }
         .Equals => calc_equals(mut e, l, r, true)
         .NotEquals => calc_equals(mut e, l, r, false)
         .Or | .And => e.bool_at(if l == 0 { r } else { l }, e.truthy(r))
-        .Alternative => if r == 0 { l } else { r }
+        // the right side may have changed the left one
+        .Alternative => if r == 0 || (l != 0 && e.truthy(l)) { l } else { r }
         .CreateMap => {
             let map: u32 = e.t.add(yaml.Node { kind: .Map, tag: yaml.TAG_MAP })
             let w: Tail = Tail { parent: map }
