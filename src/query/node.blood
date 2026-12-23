@@ -355,13 +355,13 @@ pub fn Eval.update(mut e: Eval, id: u32, from: u32, flags: u32) fails { Unsuppor
     if id == from { return }
     let other: yaml.Node = e.t.nodes[from]
     if (!(e.kind(id) is .Scalar) && e.first(id) == 0) || e.guess(id)? != e.guess(from)? { e.t.nodes[id].style = other.style }
-    let old_tag: u16 = e.tag(id)
+    // `from` may have `id` inside of it, then this half done node gets copied too
+    e.t.nodes[id].tag = e.tag(id)
     e.t.nodes[id].child = 0
     e.t.nodes[id].kind = other.kind
     let w: Tail = Tail { parent: id }
     if !(other.kind is .Alias) { e.add_all(mut w, from) }
     e.t.nodes[id].text = other.text
-    e.t.nodes[id].tag = old_tag
     e.update_attributes(id, from, flags)
 }
 

@@ -46,6 +46,8 @@ pub struct Eval {
     priv slots: Vec<u32> = []
     priv slots_from: u64 = 0
     priv slots_used: u64 = 0
+    /// a map or list became an alias: yq would still find what was in it
+    priv hollow: bool = false
     /// where lines start, filled when someone asks
     priv lines: Vec<u32> = []
 }
@@ -74,6 +76,7 @@ pub fn Eval.clear(mut e: Eval) {
     e.pool.clear()
     e.vars.truncate(1)
     e.slots.clear()
+    e.hollow = false
 }
 
 /// `c` with the nodes from `from` to the end of the pool.
@@ -116,6 +119,7 @@ pub fn Eval.is_together(e: Eval, c: Ctx) -> bool {
 
 pub fn run(mut e: Eval, c: Ctx, id: u32) -> Ctx needs { World } fails { Bad, Unsupported } {
     if id == 0 { return c }
+    if e.hollow { fail Unsupported { what: "more after an alias takes the place of a map or list" } }
     let x: Exp = e.exps[id]
     match x.op {
         .Dot => c

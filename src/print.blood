@@ -25,10 +25,11 @@ pub fn Printer.node(mut p: Printer, mut e: Eval, id: u32, o: Opts) fails { Bad, 
     if tag != yaml.TAG_NULL && !(tag == yaml.TAG_BOOL && e.value(id).eq("false")) { p.matched = true }
     let from: u64 = p.out.len()
     if o.output == Format.Json {
-        if n.kind is .Scalar && o.unwrap {
+        if e.has_alias(id) { e.explode(id)? }
+        if e.kind(id) is .Scalar && o.unwrap {
             p.out.push_bytes(e.value(id))
             p.out.push_byte('\n')
-        } else { fail Unsupported { what: "json output" } }
+        } else { json.emit(e.t, e.src.view_of(), id, o.indent, mut p.out)? }
         p.last_doc = home.doc
         end(mut p, from, o)?
         return
@@ -66,7 +67,7 @@ priv fn end(mut p: Printer, from: u64, o: Opts) fails { Bad } {
     p.out.push_byte(0)
 }
 
-priv fn contains(b: [u8], what: [u8]) -> bool { std.bytes.find(b, 0, b.len, what) < b.len }
+priv fn contains(b: [u8], what: [u8]) -> bool { what.len == 0 || std.bytes.find(b, 0, b.len, what) < b.len }
 
 /// Lines of comments, directives and marks. Anything else becomes a comment.
 priv fn put_lead(mut out: std.bytes.Bytes, b: [u8], no_doc: bool) {

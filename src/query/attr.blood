@@ -76,12 +76,15 @@ priv fn style_of(name: [u8]) -> u8 fails { Bad } {
 /// `style = "x"`, `tag |= "x"` and the others
 priv fn op_assign_attr(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
     let text: yaml.Text = yaml.Text {}
+    let l: Ctx = c
+    // for comments yq looks at the left side first
+    if x.op == Op.AssignComment { l = run(mut e, c.writing(), x.lhs)? }
     if !x.update {
         let r: Ctx = run(mut e, c.reading(), x.rhs)?
         if r.len > 0 { text = e.t.nodes[e.at(r, 0)].text }
         if x.op == Op.AssignStyle { style_of(e.text(text))? }
     }
-    let l: Ctx = run(mut e, c.writing(), x.lhs)?
+    if x.op != Op.AssignComment { l = run(mut e, c.writing(), x.lhs)? }
     for i in 0..l.len {
         let id: u32 = e.pool[l.at + i]
         if x.update {
@@ -106,6 +109,7 @@ priv fn Eval.set_attr(mut e: Eval, id: u32, x: Exp, text: yaml.Text) fails { Bad
         }
         .AssignAlias => {
             if text.len == 0 { return }
+            if e.first(id) != 0 { e.hollow = true }
             if !(e.kind(id) is .Alias) { e.t.nodes[id].child = 0; e.t.nodes[id].tag = e.tag(id) }
             e.t.nodes[id].kind = .Alias
             e.t.nodes[id].text = text
@@ -218,6 +222,18 @@ priv fn Eval.find_lines(mut e: Eval, from: u32) fails { Unsupported } {
 }
 
 // Aliases and merge keys.
+
+/// Is there anything to `explode`?
+pub fn Eval.has_alias(e: Eval, id: u32) -> bool {
+    if e.kind(id) is .Alias { return true }
+    let map: bool = e.kind(id) is .Map
+    let k: u32 = e.first(id)
+    while k != 0 {
+        if (map && e.value(k).eq("<<")) || (!(e.kind(k) is .Scalar) && e.has_alias(k)) { return true }
+        k = e.next(k)
+    }
+    false
+}
 
 /// Puts what aliases and merge keys stand for in their place. yq's `explodeNode`
 pub fn Eval.explode(mut e: Eval, id: u32) fails { Bad, Unsupported } {
