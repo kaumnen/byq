@@ -1,0 +1,25 @@
+name: bench
+
+# started by hand, the runners are too uneven to time every push
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/blood
+      - name: build it like the release
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq musl-dev
+          BLOOD_CPU=-march=x86-64 blood build uq.main -o uq --target x86_64-unknown-linux-musl
+      - name: compare with similar tools
+        run: python3 tests/bench.py ./uq | tee -a "$GITHUB_STEP_SUMMARY"
