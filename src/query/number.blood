@@ -1,0 +1,287 @@
+/// Numbers the way Go and yq read and print them. Ported from yq's lib.go and Go's strconv.
+namespace byq
+
+/// How yq prints an integer again after arithmetic.
+@derive(Copy, Eq)
+pub enum IntFormat { Decimal, Hex, Octal }
+
+@derive(Copy)
+pub struct GoInt {
+    pub value: i64
+    pub format: IntFormat = .Decimal
+}
+
+priv fn skip_underscores(s: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < s.len && s[i] == '_' { i += 1 }
+    i
+}
+
+@inline
+priv fn is_sign_at(s: [u8], i: u64) -> bool { i < s.len && (s[i] == '+' || s[i] == '-') }
+
+/// value of a hex digit, 16 when it is none
+@inline
+priv fn hex_value(c: u8) -> u64 {
+    let x: u8 = c | 0x20
+    if c >= '0' && c <= '9' { (c - '0').to_u64() } else if x >= 'a' && x <= 'f' { (x - 'a').to_u64() + 10 } else { 16 }
+}
+
+/// yq's `parseInt64`: decimal, `0x1F` or `0o17`, underscores anywhere. `.None` when it is something else or too big.
+pub fn go_parse_int(s: [u8]) -> Option<GoInt> {
+    let i: u64 = skip_underscores(s, 0)
+    let signed: bool = is_sign_at(s, i)
+    let neg: bool = signed && s[i] == '-'
+    if signed { i = skip_underscores(s, i + 1) }
+    let format: IntFormat = .Decimal
+    let base: u64 = 10
+    if i < s.len && s[i] == '0' {
+        let k: u64 = skip_underscores(s, i + 1)
+        let c: u8 = if k < s.len { s[k] } else { 0 }
+        if c == 'x' || c == 'X' { format = .Hex; base = 16 }
+        if c == 'o' { format = .Octal; base = 8 }
+        if base != 10 {
+            i = skip_underscores(s, k + 1)
+            // Go gets the rest without the prefix, so `0x-1F` is fine
+            if !signed && is_sign_at(s, i) {
+                neg = s[i] == '-'
+                i += 1
+            }
+        }
+    }
+    let .Some(v) = digits_value(s, i, base, if neg { 1u64 << 63 } else { (1u64 << 63) - 1 }) else { return .None }
+    .Some(GoInt { value: if neg { 0i64.wrapping_sub(v.to_i64()) } else { v.to_i64() }, format: format })
+}
+
+priv fn digits_value(s: [u8], from: u64, base: u64, max: u64) -> Option<u64> {
+    let v: u64 = 0
+    let any: bool = false
+    for i in from..s.len {
+        if s[i] == '_' { continue }
+        let d: u64 = hex_value(s[i])
+        if d >= base || v > (max - d) / base { return .None }
+        v = v * base + d
+        any = true
+    }
+    if any { .Some(v) } else { .None }
+}
+
+/// Go's `%v`, `0x%X` and `0o%o`
+pub fn go_push_int(mut out: std.bytes.Bytes, format: IntFormat, value: i64) {
+    if format is .Decimal { out.push_i64(value); return }
+    out.push_str(if format is .Hex { "0x" } else { "0o" })
+    if value < 0 { out.push_byte('-') }
+    let v: u64 = if value < 0 { 0u64.wrapping_sub(value.to_u64()) } else { value.to_u64() }
+    let bits: u64 = if format is .Hex { 4 } else { 3 }
+    let shift: u64 = 0
+    while shift + bits < 64 && v >> (shift + bits) != 0 { shift += bits }
+    let hex: [u8] = "0123456789ABCDEF"
+    loop {
+        out.push_byte(hex[(v >> shift) & ((1u64 << bits) - 1)])
+        if shift == 0 { break }
+        shift -= bits
+    }
+}
+
+/// Go's `strconv.ParseFloat(s, 64)`. `.None` for all its errors, also for a number that is too big.
+pub fn go_parse_float(s: [u8]) -> Option<f64> {
+    let i: u64 = if is_sign_at(s, 0) { 1 } else { 0 }
+    if i == s.len { return .None }
+    if s[i] | 0x20 == 'i' {
+        if !same_word(s[i..s.len], "inf") && !same_word(s[i..s.len], "infinity") { return .None }
+        return .Some(std.f64.from_bits(if s[0] == '-' { 0xfff0_0000_0000_0000 } else { std.f64.INF }))
+    }
+    if i == 0 && same_word(s, "nan") { return .Some(0.0 / 0.0) }
+    if i + 2 < s.len && s[i] == '0' && s[i + 1] | 0x20 == 'x' { return parse_hex_float(s, i + 2) }
+    let underscores: bool = false
+    if !is_decimal_float(s, i, mut underscores) { return .None }
+    if !underscores { return parse_finite(s) }
+    if !underscores_fit(s, i, false) { return .None }
+    let plain: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len)
+    for c in s { if c != '_' { plain.push_byte(c) } }
+    parse_finite(plain.view_of())
+}
+
+priv fn same_word(s: [u8], lower: [u8]) -> bool {
+    if s.len != lower.len { return false }
+    for i in 0..s.len { if s[i] | 0x20 != lower[i] { return false } }
+    true
+}
+
+priv fn parse_finite(s: [u8]) -> Option<f64> {
+    let v: f64 = std.num.parse_f64_bytes(s) catch { std.Malformed { .. } => return .None }
+    if v.abs().to_bits() < std.f64.INF { .Some(v) } else { .None }
+}
+
+/// Digits with at most one point among them, then maybe an exponent.
+priv fn is_decimal_float(s: [u8], from: u64, mut underscores: bool) -> bool {
+    let i: u64 = from
+    let digits: bool = false
+    let point: bool = false
+    while i < s.len {
+        let c: u8 = s[i]
+        if c >= '0' && c <= '9' { digits = true }
+        else if c == '_' { underscores = true }
+        else if c == '.' && !point { point = true }
+        else { break }
+        i += 1
+    }
+    if !digits { return false }
+    if i == s.len { return true }
+    s[i] | 0x20 == 'e' && read_exponent(s, i + 1, mut underscores) is .Some(_)
+}
+
+/// A decimal exponent that goes up to the end. Go stops counting at five digits.
+priv fn read_exponent(s: [u8], from: u64, mut underscores: bool) -> Option<i64> {
+    let i: u64 = if is_sign_at(s, from) { from + 1 } else { from }
+    if i >= s.len || s[i] == '_' { return .None }
+    let e: i64 = 0
+    for k in i..s.len {
+        let c: u8 = s[k]
+        if c == '_' { underscores = true; continue }
+        if c < '0' || c > '9' { return .None }
+        if e < 10000 { e = e * 10 + (c - '0').to_i64() }
+    }
+    .Some(if s[from] == '-' { 0 - e } else { e })
+}
+
+/// Go wants an underscore to be between two digits, a base prefix counts as one.
+priv fn underscores_fit(s: [u8], from: u64, hex: bool) -> bool {
+    let digit: bool = hex
+    for i in from..s.len {
+        if s[i] == '_' {
+            if !digit || i + 1 == s.len || !is_digit_of(s[i + 1], hex) { return false }
+        }
+        digit = is_digit_of(s[i], hex)
+    }
+    true
+}
+
+@inline
+priv fn is_digit_of(c: u8, hex: bool) -> bool { hex_value(c) < (if hex { 16u64 } else { 10u64 }) }
+
+/// `0x1.8p3`, `from` is behind the prefix. Rounds to even like Go's `atofHex`.
+priv fn parse_hex_float(s: [u8], from: u64) -> Option<f64> {
+    let i: u64 = from
+    let m: u64 = 0
+    let exp: i64 = 0
+    let digits: bool = false
+    let point: bool = false
+    let lost: bool = false
+    let underscores: bool = false
+    while i < s.len {
+        let c: u8 = s[i]
+        let d: u64 = hex_value(c)
+        if d < 16 {
+            digits = true
+            if m >> 60 == 0 {
+                m = m << 4 | d
+                if point { exp -= 4 }
+            } else {
+                if d != 0 { lost = true }
+                if !point { exp += 4 }
+            }
+        }
+        else if c == '_' { underscores = true }
+        else if c == '.' && !point { point = true }
+        else { break }
+        i += 1
+    }
+    if !digits || i == s.len || s[i] | 0x20 != 'p' { return .None }
+    let .Some(e) = read_exponent(s, i + 1, mut underscores) else { return .None }
+    if underscores && !underscores_fit(s, from, true) { return .None }
+    let sign: u64 = if s[0] == '-' { 1u64 << 63 } else { 0 }
+    if m == 0 { return .Some(std.f64.from_bits(sign)) }
+    // 53 bits and two more to round with, the last one also stands for all that got lost
+    exp += e + 52
+    while m >> 54 == 0 { m = m << 1; exp -= 1 }
+    if lost { m |= 1 }
+    while m >> 55 != 0 { m = m >> 1 | m & 1; exp += 1 }
+    while m > 1 && exp < -1024 { m = m >> 1 | m & 1; exp += 1 }
+    let round: u64 = m & 3
+    m = m >> 2
+    round |= m & 1
+    exp += 2
+    if round == 3 {
+        m += 1
+        if m == 1u64 << 53 { m = m >> 1; exp += 1 }
+    }
+    if m >> 52 == 0 { return .Some(std.f64.from_bits(sign | m)) }
+    if exp > 1023 { return .None }
+    .Some(std.f64.from_bits(sign | (exp + 1023).to_u64() << 52 | m & ((1u64 << 52) - 1)))
+}
+
+/// The shortest digits that stand for a float: `0.digits * 10^point`.
+@derive(Copy)
+priv struct FloatDigits {
+    priv d: [u8; 24] = [0; 24]
+    priv n: u64 = 0
+    priv point: i64 = 0
+}
+
+priv fn float_digits(x: f64) -> FloatDigits {
+    let s: str = ""
+    s.push_f64_shortest_compact(x.abs())
+    let b: [u8] = s
+    let r: FloatDigits = FloatDigits {}
+    let end: u64 = std.bytes.find_byte(b, 0, b.len, 'e')
+    let point: bool = false
+    for i in 0..end {
+        if b[i] == '.' { point = true; continue }
+        if b[i] == '0' && r.n == 0 {
+            if point { r.point -= 1 }
+            continue
+        }
+        r.d[r.n] = b[i]
+        r.n += 1
+        if !point { r.point += 1 }
+    }
+    if end < b.len {
+        let e: i64 = 0
+        for i in end + 1..b.len { if b[i] >= '0' { e = e * 10 + (b[i] - '0').to_i64() } }
+        r.point += if b[end + 1] == '-' { 0 - e } else { e }
+    }
+    while r.n > 0 && r.d[r.n - 1] == '0' { r.n -= 1 }
+    if r.n == 0 { r.d[0] = '0'; r.n = 1; r.point = 1 }
+    r
+}
+
+/// Prints the sign, and all of it when it is no number.
+priv fn push_odd_float(mut out: std.bytes.Bytes, x: f64) -> bool {
+    let bits: u64 = x.to_bits()
+    if bits & 0x7fff_ffff_ffff_ffff > std.f64.INF { out.push_str("NaN"); return true }
+    if bits & 0x7fff_ffff_ffff_ffff == std.f64.INF { out.push_str(if bits >> 63 == 1 { "-Inf" } else { "+Inf" }); return true }
+    if bits >> 63 == 1 { out.push_byte('-') }
+    false
+}
+
+/// Go's `%v` of a float64: `999999.5`, `1e+06`, `1e-05`
+pub fn go_push_float(mut out: std.bytes.Bytes, x: f64) {
+    if push_odd_float(mut out, x) { return }
+    let r: FloatDigits = float_digits(x)
+    let e: i64 = r.point - 1
+    if e >= -4 && e < 6 { push_plain(mut out, r); return }
+    out.push_byte(r.d[0])
+    if r.n > 1 {
+        out.push_byte('.')
+        for i in 1..r.n { out.push_byte(r.d[i]) }
+    }
+    out.push_str(if e < 0 { "e-" } else { "e+" })
+    if e.abs() < 10 { out.push_byte('0') }
+    out.push_i64(e.abs())
+}
+
+/// Go's `strconv.FormatFloat(x, 'f', -1, 64)`: never an exponent
+pub fn go_push_fixed(mut out: std.bytes.Bytes, x: f64) {
+    if push_odd_float(mut out, x) { return }
+    push_plain(mut out, float_digits(x))
+}
+
+priv fn push_plain(mut out: std.bytes.Bytes, r: FloatDigits) {
+    let n: i64 = r.n.to_i64()
+    if r.point <= 0 { out.push_byte('0') }
+    for i in std.num.min(r.point, 0)..std.num.max(n, r.point) {
+        if i == r.point { out.push_byte('.') }
+        out.push_byte(if i < 0 || i >= n { '0' } else { r.d[i.to_u64()] })
+    }
+}
