@@ -80,3 +80,11 @@ test "match, capture and sub" {
         assert answer("test(\"1\")", "1\n") == "bad"
     }
 }
+
+test "yq knows the key that a key had as a value" {
+    provide { Sealed } {
+        assert answer(".[\"b\"] | key", "a: 1\n") == "b\n"
+        assert answer(".[\"b\"] | key | key", "a: 1\n") == "unsupported"
+        assert answer(".a | key | key", "a: 1\n") == ""
+    }
+}

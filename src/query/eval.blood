@@ -59,6 +59,8 @@ pub struct Eval {
     priv zones: Zones
     /// nodes that yq has in two lists, see `share`
     priv shared: Vec<bool> = []
+    /// a key of a map was a value before: yq still knows the key it had
+    priv keyed_keys: bool = false
     /// for `envsubst.blood`
     priv letters: Vec<ReRange> = []
     /// where lines start, filled when someone asks
@@ -92,6 +94,7 @@ pub fn Eval.clear(mut e: Eval, keep: bool) {
     e.vars.truncate(1)
     e.slots.clear()
     e.shared.clear()
+    e.keyed_keys = false
     e.hollow = false
     e.depth = 0
 }

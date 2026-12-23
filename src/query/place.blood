@@ -40,7 +40,7 @@ priv fn run_place(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Ba
 /// Operators with one result for each node, 0 for none.
 priv fn Eval.place(mut e: Eval, id: u32, i: u32, x: Exp) -> u32 fails { Bad, Unsupported } {
     match x.op {
-        .Key => e.key_node(id)
+        .Key => e.key_node(id)?
         .IsKey => e.bool_at(id, e.t.nodes[id].key == yaml.IS_KEY)
         .Parent => e.parent(id, x.num)
         .Parents => {
@@ -80,8 +80,9 @@ priv fn Eval.place(mut e: Eval, id: u32, i: u32, x: Exp) -> u32 fails { Bad, Uns
 }
 
 /// An index has no node of its own.
-priv fn Eval.key_node(mut e: Eval, id: u32) -> u32 {
+priv fn Eval.key_node(mut e: Eval, id: u32) -> u32 fails { Unsupported } {
     let n: yaml.Node = e.t.nodes[id]
+    if n.key == yaml.IS_KEY && e.keyed_keys { fail Unsupported { what: "the key of a key" } }
     if n.key == yaml.IS_KEY || n.key == 0 { return 0 }
     if n.key & yaml.AT_INDEX == 0 { return n.key }
     let text: yaml.Text = e.int_text(index_of(n.key).to_i64())
