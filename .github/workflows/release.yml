@@ -30,7 +30,7 @@ jobs:
             cpu: -march=armv8-a
             old: qemu-aarch64 -cpu cortex-a53
           - name: darwin_arm64
-            os: macos-15
+            os: macos-26
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
