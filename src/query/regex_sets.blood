@@ -1,0 +1,205 @@
+/// Sets of characters for regular expressions, ported from Go 1.27 (regexp/syntax, unicode).
+namespace byq
+
+@derive(Copy, Eq)
+priv struct ReRange {
+    priv lo: u32
+    priv hi: u32
+}
+
+priv const RE_MAX: u32 = 0x10ffff
+
+/// Appends a range, or makes one of the last two bigger. `re_clean` has to come after the last one.
+priv fn re_add(mut s: Vec<ReRange>, lo: u32, hi: u32) {
+    let n: u64 = s.len()
+    for k in 1u64..=2 {
+        if n < k { break }
+        let r: ReRange = s[n - k]
+        if lo <= r.hi + 1 && r.lo <= hi + 1 {
+            s[n - k] = ReRange { lo: std.num.min(lo, r.lo), hi: std.num.max(hi, r.hi) }
+            return
+        }
+    }
+    s.push(ReRange { lo, hi })
+}
+
+/// Sorts and joins what touches.
+priv fn re_clean(mut s: Vec<ReRange>) {
+    s.sort_by { a, b => a.lo.cmp(b.lo) }
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let r: ReRange = s[i]
+        if n > 0 && r.lo <= s[n - 1].hi + 1 {
+            s[n - 1].hi = std.num.max(s[n - 1].hi, r.hi)
+        } else {
+            s[n] = r
+            n += 1
+        }
+    }
+    s.truncate(n)
+}
+
+/// All that a clean set doesn't have.
+priv fn re_negate(s: [ReRange]) -> Vec<ReRange> {
+    let out: Vec<ReRange> = []
+    let next: u32 = 0
+    for r in s {
+        if r.lo > next { out.push(ReRange { lo: next, hi: r.lo - 1 }) }
+        next = r.hi + 1
+    }
+    if next <= RE_MAX { out.push(ReRange { lo: next, hi: RE_MAX }) }
+    out
+}
+
+/// Is `c` in a clean set?
+priv fn re_has(s: [ReRange], c: u32) -> bool {
+    let lo: u64 = 0
+    let hi: u64 = s.len()
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        if s[mid].hi < c { lo = mid + 1 } else { hi = mid }
+    }
+    lo < s.len() && s[lo].lo <= c
+}
+
+// The packed tables.
+
+priv fn re_number(b: [u8], mut at: u64) -> u32 {
+    let v: u32 = 0
+    let shift: u32 = 0
+    while b[at] >= ']' {
+        v |= (b[at] - ']').to_u32() << shift
+        shift += 5
+        at += 1
+    }
+    v |= (b[at] - '0').to_u32() << shift
+    at += 1
+    v
+}
+
+/// Adds the ranges of one line of `RE_SETS`, `at` is where they start.
+priv fn re_unpack(b: [u8], from: u64, mut s: Vec<ReRange>) {
+    let at: u64 = from
+    let next: u32 = 0
+    while at < b.len() {
+        let lo: u32 = next + re_number(b, mut at)
+        let hi: u32 = lo + re_number(b, mut at)
+        s.push(ReRange { lo, hi })
+        next = hi + 1
+    }
+}
+
+/// The set that `\p{name}` means, clean. The name is as `re_canonical` makes it.
+priv fn re_named_set(name: [u8]) -> Option<Vec<ReRange>> {
+    if name.eq("Any") { return .Some([ReRange { lo: 0, hi: RE_MAX }]) }
+    if name.eq("Ascii") { return .Some([ReRange { lo: 0, hi: 0x7f }]) }
+    if name.eq("Assigned") {
+        let .Some(none) = re_named_set("Cn") else { return .None }
+        return .Some(re_negate(none))
+    }
+    let major: bool = name.len() == 1 && std.bytes.find_byte("CLMNPSZ", 0, 7, name[0]) < 7
+    let found: Vec<ReRange> = []
+    let all: [u8] = RE_SETS
+    let at: u64 = 0
+    while at < all.len() {
+        let from: u64 = at
+        let to: u64 = std.bytes.next_line(all, mut at)
+        let line: [u8] = all[from..to]
+        if major {
+            if line[0] == name[0] && line[2] == ' ' { re_unpack(line, 3, mut found) }
+            continue
+        }
+        let n: u64 = name.len()
+        if n >= line.len() || !line[..n].eq(name) { continue }
+        if line[n] == '=' { return re_named_set(line[n + 1..]) }
+        if line[n] == ' ' {
+            re_unpack(line, n + 1, mut found)
+            return .Some(found)
+        }
+    }
+    if !major { return .None }
+    re_clean(mut found)
+    .Some(found)
+}
+
+/// How names are compared: big first letter, small ones after it, no `_`, `-` and spaces.
+priv fn re_canonical(name: [u32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in name {
+        if c == '_' || c == '-' || c == ' ' { continue }
+        // no name has these, and 0 stays unknown
+        let b: u8 = if c < 0x80 { c.to_u8() } else { 0 }
+        let small: bool = b >= 'a' && b <= 'z'
+        let big: bool = b >= 'A' && b <= 'Z'
+        out.push(if out.len() == 0 && small || out.len() > 0 && big { b ^ 0x20 } else { b })
+    }
+    out
+}
+
+/// The other cases of characters.
+priv struct ReFolds {
+    priv runs: Vec<ReFold>
+}
+
+@derive(Copy)
+priv struct ReFold {
+    priv lo: u32
+    priv hi: u32
+    /// 0 for pairs
+    priv step: i32
+}
+
+/// Reads the table when it is needed for the first time.
+priv fn re_load_folds(mut f: ReFolds) {
+    if f.runs.len() > 0 { return }
+    let b: [u8] = RE_FOLDS
+    let at: u64 = 0
+    let next: u32 = 0
+    while at < b.len() {
+        let lo: u32 = next + re_number(b, mut at)
+        let hi: u32 = lo + re_number(b, mut at)
+        let step: u32 = re_number(b, mut at)
+        f.runs.push(ReFold { lo, hi, step: (step >> 1).to_i32() ^ -((step & 1).to_i32()) })
+        next = hi + 1
+    }
+}
+
+/// The first run that ends at `c` or after it.
+priv fn re_fold_run(f: ReFolds, c: u32) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = f.runs.len()
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        if f.runs[mid].hi < c { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Go's `unicode.SimpleFold`: the next character that is the same without case. The last one leads to the first.
+priv fn re_fold(mut f: ReFolds, c: u32) -> u32 {
+    if c < 'A' { return c }
+    re_load_folds(mut f)
+    let k: u64 = re_fold_run(f, c)
+    if k == f.runs.len() || f.runs[k].lo > c { return c }
+    let r: ReFold = f.runs[k]
+    if r.step != 0 { return (c.to_i32() + r.step).to_u32() }
+    if (c - r.lo) & 1 == 0 { c + 1 } else { c - 1 }
+}
+
+/// Adds the characters from `lo` to `hi` in all their cases.
+priv fn re_add_folded(mut f: ReFolds, mut s: Vec<ReRange>, lo: u32, hi: u32) {
+    re_add(mut s, lo, hi)
+    re_load_folds(mut f)
+    let k: u64 = re_fold_run(f, lo)
+    while k < f.runs.len() && f.runs[k].lo <= hi {
+        let r: ReFold = f.runs[k]
+        for c in std.num.max(lo, r.lo)..=std.num.min(hi, r.hi) {
+            let x: u32 = re_fold(mut f, c)
+            while x != c {
+                re_add(mut s, x, x)
+                x = re_fold(mut f, x)
+            }
+        }
+        k += 1
+    }
+}

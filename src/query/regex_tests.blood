@@ -1,0 +1,115 @@
+namespace byq
+
+priv fn compiles(pattern: [u8]) -> bool {
+    GoRegex.compile(pattern) catch { Bad { .. } => return false, Unsupported { .. } => return false }
+    true
+}
+
+/// All matches as text: `,` between groups, `;` after a match, `-` for a group that took no part.
+priv fn found(pattern: [u8], text: [u8]) -> str fails { Bad, Unsupported } {
+    let re: GoRegex = GoRegex.compile(pattern)?
+    let spans: Vec<i64> = re.find_all(text, true)
+    let groups: u64 = re.names.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for k in 0..spans.len() / 2 {
+        let from: i64 = spans[2 * k]
+        if from < 0 { out.push_byte('-') } else { out.push_bytes(text[from.to_u64()..spans[2 * k + 1].to_u64()]) }
+        out.push_byte(if (k + 1) % groups == 0 { ';' } else { ',' })
+    }
+    out.into_str_lossy()
+}
+
+priv fn replaced(pattern: [u8], text: [u8], template: [u8]) -> str fails { Bad, Unsupported } {
+    let re: GoRegex = GoRegex.compile(pattern)?
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    re.replace_all(text, template, mut out)
+    out.into_str_lossy()
+}
+
+test "patterns that Go rejects" {
+    for p in ["(", ")", "[", "[]", "a**", "*a", "a{2}{3}", "a{1001}", "a{2,1}", "(?:a{10}){101}"] {
+        assert !compiles(p)
+    }
+    for p in ["[b-a]", "[a-\\d]", "[[:nope:]]", "(?=a)", "(?i-)", "(?P<a b>c)"] {
+        assert !compiles(p)
+    }
+    for p in ["\\", "\\C", "\\1", "\\8", "\\Z", "\\q", "\\x{110000}", "\\p{Nope}"] {
+        assert !compiles(p)
+    }
+    assert !compiles(b"a\xff")
+}
+
+test "patterns that look wrong and are not" {
+    assert found("[]a]{,2}", "]{,2}")? == "]{,2};"
+    assert found("a{2", "a{2")? == "a{2;"
+    assert found("[[:word]", "[:")? == "[;:;"
+    assert found("\\Q.*\\E+", "a.***")? == ".***;"
+    assert compiles("(?:a{10}){100}")
+}
+
+test "the first alternative wins, not the longest" {
+    assert found("a|ab", "ab")? == "a;"
+    assert found("(a+?)(a*)", "aaa")? == "aaa,a,aa;"
+    assert found("(?U)(a+)(a+?)", "aaa")? == "aaa,a,aa;"
+}
+
+test "groups that took no part" {
+    assert found("(a)|(b)", "ab")? == "a,a,-;b,-,b;"
+    assert found("(?:(a)|b)*", "ab")? == "ab,a;"
+    assert found("(a){0}(b)", "b")? == "b,-,b;"
+}
+
+test "empty matches" {
+    assert found("a*", "baac")? == ";aa;;"
+    assert found("(|a)*", "aa")? == ",;,;,;"
+    assert replaced("a*", "baac", "x")? == "xbxcx"
+    assert replaced("", "é", "-")? == "-é-"
+}
+
+test "classes are ascii, folding is not" {
+    assert found("\\w+\\b", "aé b_1")? == "a;b_1;"
+    assert found("(?i)k\\w", "Kſ")? == "Kſ;"
+    assert found("\\p{Greek}+|\\PL", "aβγ1")? == "βγ;1;"
+    assert found("(?i)\\p{Lu}", "aǅ1")? == "a;ǅ;"
+}
+
+test "lines and the end of the text" {
+    assert found("^b$$", "a\nb")? == ""
+    assert found("(?m)^.$$", "a\nb")? == "a;b;"
+    assert found("a.b", "a\nb")? == ""
+    assert found("(?s)a.b", "a\nb")? == "a\nb;"
+}
+
+test "bytes that are no utf-8 match as one character" {
+    let re: GoRegex = GoRegex.compile("�")?
+    assert re.find_all(b"a\xe6\x97", true) == [1, 2, 2, 3]
+}
+
+test "templates" {
+    assert replaced("(?P<n>a)(b)?", "ab", "$$1x-$${1}x-$$n-$${2}-$$$$-$$-$${")? == "-ax-a-b-$$-$$-$${"
+    assert replaced("(a)", "a", "$$01$$9$$1é")? == ""
+    assert replaced("(?P<n>a)|(?P<n>b)", "ab", "[$$n]")? == "[a][b]"
+}
+
+test "names" {
+    let re: GoRegex = GoRegex.compile("(?P<a>x)(y)(?<b_1>z)")?
+    assert re.names == ["", "a", "", "b_1"]
+}
+
+test "a surrogate is not supported" {
+    let why: str = try { GoRegex.compile("^\\x{D800}")?; "" } catch {
+        Bad { msg } => msg
+        Unsupported { what } => what
+    }
+    assert why == "a surrogate in a regular expression"
+}
+
+test "deep and slow patterns" {
+    let re: GoRegex = GoRegex.compile("(?:(x+x+)+)+y")?
+    assert !re.is_match(Vec.filled<u8>(20_000, 'x'))
+    let deep: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _k in 0..1001 { deep.push_byte('(') }
+    for _k in 0..1001 { deep.push_byte(')') }
+    assert !compiles(deep.view_of())
+    assert compiles(deep.view_range(2, 2000))
+}

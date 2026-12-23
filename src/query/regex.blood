@@ -1,0 +1,631 @@
+/// Regular expressions that find and replace the same as Go's `regexp`. Ported from Go 1.27 (regexp, regexp/syntax).
+/// Runs all alternatives side by side, so it takes linear time.
+namespace byq
+
+@derive(Copy, Eq)
+priv enum ReCode {
+    Fail, Match, Nop
+    /// `out` first, then `arg`
+    Alt
+    /// keeps the place in `arg` of `spans`
+    Save
+    /// looks at both sides, `arg` is a `ReOp` number
+    Look
+    /// one character, which is `arg`
+    Char
+    /// `arg` is the number of a set
+    Set
+    NotNewline, Any
+}
+
+@derive(Copy)
+priv struct ReInst {
+    priv code: ReCode
+    priv out: u32 = 0
+    priv arg: u32 = 0
+}
+
+@derive(Copy)
+priv struct ReSet {
+    /// a bit for each character up to 63, and from there up to 127
+    priv low: u64 = 0
+    priv high: u64 = 0
+    /// where the other ones are in `ranges`
+    priv from: u32 = 0
+    priv to: u32 = 0
+}
+
+/// Alternatives that are still open after some character, the best one first.
+priv struct ReThreads {
+    /// instructions that wait for a character, or `Match`
+    priv at: Vec<u32>
+    /// `slots` of each
+    priv spans: Vec<i64>
+}
+
+@derive(Copy)
+priv enum ReJob {
+    Go(u32)
+    /// puts back what `Save` changed
+    Undo { slot: u32, old: i64 }
+}
+
+/// The instructions.
+priv struct ReProg {
+    priv code: Vec<ReInst>
+    priv sets: Vec<ReSet>
+    priv ranges: Vec<ReRange>
+    priv start: u32 = 0
+    /// only matches at the start of the text
+    priv anchored: bool = false
+    /// the bytes a match can start with
+    priv first: [bool; 256] = [true; 256]
+    /// can match without a character
+    priv can_be_empty: bool = false
+}
+
+/// What a search needs, kept for the next one.
+priv struct ReWork {
+    priv now: ReThreads
+    priv next: ReThreads
+    priv jobs: Vec<ReJob>
+    /// of the alternative that is followed
+    priv spans: Vec<i64>
+    /// the last step an instruction was seen in
+    priv seen: Vec<u64>
+    priv step: u64 = 0
+}
+
+pub struct GoRegex {
+    /// name of each group, "" when it has none, 0 is the whole match
+    pub names: Vec<str>
+    /// start and end of each group in the last match, -1 for a group that took no part
+    pub spans: Vec<i64>
+    priv prog: ReProg
+    priv work: ReWork
+}
+
+/// Fails with `Bad` for what Go doesn't compile.
+pub fn GoRegex.compile(pattern: [u8]) -> GoRegex fails { Bad, Unsupported } {
+    let (tree, root) = re_parse(pattern) catch {
+        Bad { msg } => fail Bad { msg: "error parsing regexp: $msg: `${std.text.from_utf8_lossy(pattern)}`" }
+    }
+    let prog: ReProg = ReProg { code: [ReInst { code: .Fail }], sets: [], ranges: [] }
+    let all: ReFrag = prog.build(mut tree, root)?
+    let end: ReFrag = prog.inst(.Match, 0)
+    prog.patch(all, end.start)
+    prog.start = all.start
+    prog.find_first()
+    let work: ReWork = ReWork {
+        now: ReThreads { at: [], spans: [] }
+        next: ReThreads { at: [], spans: [] }
+        jobs: []
+        spans: []
+        seen: Vec.filled(prog.code.len(), 0)
+    }
+    GoRegex { names: std.mem.replace(mut tree.names, []), spans: [], prog, work }
+}
+
+// The tree to instructions.
+
+/// Instructions whose end is open. Open ends are a list: each number is an instruction times two, plus one for `arg`,
+/// and what stands there is the next one. 0 is the end.
+@derive(Copy)
+priv struct ReFrag {
+    priv start: u32
+    priv head: u32 = 0
+    priv tail: u32 = 0
+    /// can match without a character
+    priv empty: bool = true
+}
+
+priv fn ReProg.inst(mut p: ReProg, code: ReCode, arg: u32) -> ReFrag {
+    let i: u32 = p.code.len().to_u32()
+    p.code.push(ReInst { code, arg })
+    ReFrag { start: i, head: i << 1, tail: i << 1 }
+}
+
+/// Sets what the open end `at` leads to and gives what was there.
+priv fn ReProg.lead(mut p: ReProg, at: u32, to: u32) -> u32 {
+    let i: ReInst = p.code[at >> 1]
+    let old: u32 = if at & 1 == 0 { i.out } else { i.arg }
+    if at & 1 == 0 { i.out = to } else { i.arg = to }
+    p.code[at >> 1] = i
+    old
+}
+
+/// Leads all open ends of `f` to `to`.
+priv fn ReProg.patch(mut p: ReProg, f: ReFrag, to: u32) {
+    let at: u32 = f.head
+    while at != 0 { at = p.lead(at, to) }
+}
+
+priv fn ReProg.cat(mut p: ReProg, a: ReFrag, b: ReFrag) -> ReFrag {
+    p.patch(a, b.start)
+    ReFrag { start: a.start, head: b.head, tail: b.tail, empty: a.empty && b.empty }
+}
+
+/// The open ends of both.
+priv fn ReProg.join(mut p: ReProg, a: ReFrag, b: ReFrag) -> ReFrag {
+    p.lead(a.tail, b.head)
+    ReFrag { start: a.start, head: a.head, tail: b.tail, empty: a.empty || b.empty }
+}
+
+/// `f` or nothing. The open end of the result is only the one that skips `f`.
+priv fn ReProg.branch(mut p: ReProg, f: ReFrag, lazy: bool) -> ReFrag {
+    let alt: ReFrag = p.inst(.Alt, 0)
+    let skip: u32 = if lazy { alt.start << 1 } else { alt.start << 1 | 1 }
+    p.lead(skip ^ 1, f.start)
+    ReFrag { start: alt.start, head: skip, tail: skip }
+}
+
+priv fn ReProg.quest(mut p: ReProg, f: ReFrag, lazy: bool) -> ReFrag {
+    let alt: ReFrag = p.branch(f, lazy)
+    p.join(alt, f)
+}
+
+priv fn ReProg.plus(mut p: ReProg, f: ReFrag, lazy: bool) -> ReFrag {
+    let alt: ReFrag = p.branch(f, lazy)
+    p.patch(f, alt.start)
+    ReFrag { start: f.start, head: alt.head, tail: alt.tail, empty: f.empty }
+}
+
+priv fn ReProg.star(mut p: ReProg, f: ReFrag, lazy: bool) -> ReFrag {
+    // `(f+)?` tries things in the right order when `f` can be empty
+    if f.empty { return p.quest(p.plus(f, lazy), lazy) }
+    let loops: ReFrag = p.plus(f, lazy)
+    ReFrag { start: loops.head >> 1, head: loops.head, tail: loops.tail }
+}
+
+priv fn ReProg.build(mut p: ReProg, mut t: ReTree, n: u32) -> ReFrag fails { Unsupported } {
+    let op: ReOp = t.nodes[n].op
+    let lazy: bool = t.nodes[n].flags & RE_LAZY != 0
+    match op {
+        .Empty => p.inst(.Nop, 0)
+        .Literal => {
+            let fold: bool = t.nodes[n].flags & RE_FOLD != 0
+            let f: ReFrag = p.char(mut t.folds, t.nodes[n].text[0], fold)?
+            for i in 1..t.nodes[n].text.len() { f = p.cat(f, p.char(mut t.folds, t.nodes[n].text[i], fold)?) }
+            f
+        }
+        .Set => {
+            // `group` keeps the number of the set for the next time
+            if t.nodes[n].group == 0 {
+                p.add_set(t.nodes[n].set)
+                t.nodes[n].group = p.sets.len().to_u32()
+            }
+            p.char_inst(.Set, t.nodes[n].group - 1)
+        }
+        .NotNewline => p.char_inst(.NotNewline, 0)
+        .Any => p.char_inst(.Any, 0)
+        .Capture => {
+            let group: u32 = t.nodes[n].group
+            let from: ReFrag = p.inst(.Save, group << 1)
+            let f: ReFrag = p.cat(from, p.build(mut t, t.nodes[n].subs[0])?)
+            p.cat(f, p.inst(.Save, group << 1 | 1))
+        }
+        .Star => p.star(p.build(mut t, t.nodes[n].subs[0])?, lazy)
+        .Plus => p.plus(p.build(mut t, t.nodes[n].subs[0])?, lazy)
+        .Quest => p.quest(p.build(mut t, t.nodes[n].subs[0])?, lazy)
+        .Repeat => p.build_repeat(mut t, n, lazy)?
+        .Concat | .Alternate => {
+            let f: ReFrag = p.build(mut t, t.nodes[n].subs[0])?
+            for i in 1..t.nodes[n].subs.len() {
+                let g: ReFrag = p.build(mut t, t.nodes[n].subs[i])?
+                if op == ReOp.Concat {
+                    f = p.cat(f, g)
+                    continue
+                }
+                let alt: ReFrag = p.inst(.Alt, g.start)
+                p.code[alt.start].out = f.start
+                f = ReFrag { start: alt.start, ..p.join(f, g) }
+            }
+            f
+        }
+        _ => p.inst(.Look, re_look(op))
+    }
+}
+
+/// `x{2,}` is `xx+` and `x{2,4}` is `xx(x(x)?)?`
+priv fn ReProg.build_repeat(mut p: ReProg, mut t: ReTree, n: u32, lazy: bool) -> ReFrag fails { Unsupported } {
+    let sub: u32 = t.nodes[n].subs[0]
+    let min: u32 = t.nodes[n].min
+    let max: u32 = t.nodes[n].max
+    let end: ReFrag = p.build(mut t, sub)?
+    if max == RE_NO_MAX { end = p.plus(end, lazy) }
+    else if max > min {
+        end = p.quest(end, lazy)
+        for _k in min + 1..max {
+            let f: ReFrag = p.build(mut t, sub)?
+            end = p.quest(p.cat(f, end), lazy)
+        }
+        if min == 0 { return end }
+        min += 1
+    }
+    for _k in 1..min {
+        let f: ReFrag = p.build(mut t, sub)?
+        end = p.cat(f, end)
+    }
+    end
+}
+
+priv fn ReProg.char_inst(mut p: ReProg, code: ReCode, arg: u32) -> ReFrag {
+    ReFrag { empty: false, ..p.inst(code, arg) }
+}
+
+priv fn ReProg.char(mut p: ReProg, mut folds: ReFolds, c: u32, fold: bool) -> ReFrag fails { Unsupported } {
+    // Go mixes these up with U+FFFD in some places
+    if c >= 0xd800 && c <= 0xdfff { fail Unsupported { what: "a surrogate in a regular expression" } }
+    if !fold || re_fold(mut folds, c) == c { return p.char_inst(.Char, c) }
+    let set: Vec<ReRange> = []
+    re_add_folded(mut folds, mut set, c, c)
+    re_clean(mut set)
+    p.add_set(set)
+    p.char_inst(.Set, (p.sets.len() - 1).to_u32())
+}
+
+priv fn ReProg.add_set(mut p: ReProg, set: [ReRange]) {
+    let s: ReSet = ReSet { from: p.ranges.len().to_u32() }
+    for r in set {
+        for c in r.lo..std.num.min(r.hi + 1, 128) {
+            if c < 64 { s.low |= 1u64 << c } else { s.high |= 1u64 << (c - 64) }
+        }
+        if r.hi >= 128 { p.ranges.push(ReRange { lo: std.num.max(r.lo, 128), hi: r.hi }) }
+    }
+    s.to = p.ranges.len().to_u32()
+    p.sets.push(s)
+}
+
+/// Sets `first`, `can_be_empty` and `anchored`.
+priv fn ReProg.find_first(mut p: ReProg) {
+    let at: u32 = p.start
+    while p.code[at].code is .Look | .Save | .Nop {
+        if p.code[at].code == ReCode.Look && p.code[at].arg == re_look(.BeginText) { p.anchored = true }
+        at = p.code[at].out
+    }
+    p.first = [false; 256]
+    let todo: Vec<u32> = [p.start]
+    let seen: Vec<bool> = Vec.filled(p.code.len(), false)
+    while todo.len() > 0 {
+        let i: u32 = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        if seen[i] { continue }
+        seen[i] = true
+        let inst: ReInst = p.code[i]
+        match inst.code {
+            .Fail => ()
+            .Match => { p.can_be_empty = true }
+            .Alt => {
+                todo.push(inst.out)
+                todo.push(inst.arg)
+            }
+            .Save | .Look | .Nop => todo.push(inst.out)
+            _ => { for b in 0u64..256 { if p.can_start(inst, b.to_u32()) { p.first[b] = true } } }
+        }
+    }
+}
+
+/// Can a character that starts with byte `b` match? Any byte from 128 on can start any other character.
+priv fn ReProg.can_start(p: ReProg, i: ReInst, b: u32) -> bool {
+    if b < 128 { return p.takes(i, b) }
+    match i.code {
+        .Char => i.arg >= 128
+        .Set => p.sets[i.arg].to > p.sets[i.arg].from
+        _ => true
+    }
+}
+
+// Running.
+
+/// Can `i` match the character `c`?
+@inline
+@overflow(wrap)
+priv fn ReProg.takes(p: ReProg, i: ReInst, c: u32) -> bool {
+    match i.code {
+        .Char => c == i.arg
+        .Set => {
+            let s: ReSet = p.sets[i.arg]
+            if c < 64 { (s.low >> c) & 1 != 0 }
+            else if c < 128 { (s.high >> (c - 64)) & 1 != 0 }
+            else { re_has(p.ranges.view_of()[s.from.to_u64()..s.to.to_u64()], c) }
+        }
+        .NotNewline => c != '\n'
+        .Any => true
+        _ => false
+    }
+}
+
+priv const RE_LOOK_BEGIN_LINE: u32 = 0
+priv const RE_LOOK_END_LINE: u32 = 1
+priv const RE_LOOK_BEGIN_TEXT: u32 = 2
+priv const RE_LOOK_END_TEXT: u32 = 3
+priv const RE_LOOK_WORD: u32 = 4
+priv const RE_LOOK_NO_WORD: u32 = 5
+
+priv fn re_look(op: ReOp) -> u32 {
+    match op {
+        .BeginLine => RE_LOOK_BEGIN_LINE
+        .EndLine => RE_LOOK_END_LINE
+        .BeginText => RE_LOOK_BEGIN_TEXT
+        .EndText => RE_LOOK_END_TEXT
+        .Word => RE_LOOK_WORD
+        _ => RE_LOOK_NO_WORD
+    }
+}
+
+priv fn re_is_word(text: [u8], at: u64) -> bool {
+    at < text.len() && (text[at] == '_' || re_is_alnum(text[at].to_u32()))
+}
+
+/// Is `look` true between the characters at `at`? Only ASCII ones matter for that.
+priv fn re_looks(look: u32, text: [u8], at: u64) -> bool {
+    match look {
+        RE_LOOK_BEGIN_LINE => at == 0 || text[at - 1] == '\n'
+        RE_LOOK_END_LINE => at == text.len() || text[at] == '\n'
+        RE_LOOK_BEGIN_TEXT => at == 0
+        RE_LOOK_END_TEXT => at == text.len()
+        _ => {
+            let word: bool = (at > 0 && re_is_word(text, at - 1)) != re_is_word(text, at)
+            word == (look == RE_LOOK_WORD)
+        }
+    }
+}
+
+/// Follows instructions from `start` until they need a character, and adds those to `next`.
+@overflow(wrap)
+priv fn re_follow(p: ReProg, mut w: ReWork, text: [u8], at: u64, start: u32) {
+    w.jobs.clear()
+    let i: u32 = start
+    loop {
+        if w.seen[i] != w.step {
+            w.seen[i] = w.step
+            let inst: ReInst = p.code[i]
+            match inst.code {
+                .Alt => {
+                    w.jobs.push(.Go(inst.arg))
+                    i = inst.out
+                    continue
+                }
+                .Nop => {
+                    i = inst.out
+                    continue
+                }
+                .Look => {
+                    if re_looks(inst.arg, text, at) {
+                        i = inst.out
+                        continue
+                    }
+                }
+                .Save => {
+                    if inst.arg.to_u64() < w.spans.len() {
+                        w.jobs.push(.Undo { slot: inst.arg, old: w.spans[inst.arg] })
+                        w.spans[inst.arg] = at.to_i64()
+                    }
+                    i = inst.out
+                    continue
+                }
+                .Fail => ()
+                _ => {
+                    w.next.at.push(i)
+                    for x in w.spans { w.next.spans.push(x) }
+                }
+            }
+        }
+        loop {
+            let left: u64 = w.jobs.len()
+            if left == 0 { return }
+            let job: ReJob = w.jobs[left - 1]
+            w.jobs.truncate(left - 1)
+            match job {
+                .Go(to) => {
+                    i = to
+                    break
+                }
+                .Undo { slot, old } => { w.spans[slot] = old }
+            }
+        }
+    }
+}
+
+/// Go's `find`. `spans` gets the first `slots` places, all of them are -1 when nothing is found.
+@overflow(wrap)
+priv fn re_run(p: ReProg, mut w: ReWork, mut spans: [i64], text: [u8], from: u64) -> bool {
+    let slots: u64 = spans.len()
+    w.spans.clear()
+    for k in 0..slots {
+        spans[k] = -1
+        w.spans.push(-1)
+    }
+    w.next.at.clear()
+    w.next.spans.clear()
+    w.step += 1
+    let found: bool = false
+    let at: u64 = from
+    loop {
+        // `next` has what is open before the character at `at`
+        if w.next.at.len() == 0 {
+            if found || p.anchored && at != 0 { return found }
+            if !p.can_be_empty {
+                while at < text.len() && !p.first[text[at]] { at += 1 }
+                if at >= text.len() { return false }
+            }
+            w.step += 1
+        }
+        if !found {
+            for k in 0..slots { w.spans[k] = -1 }
+            if slots > 0 { w.spans[0] = at.to_i64() }
+            re_follow(p, mut w, text, at, p.start)
+        }
+        std.mem.swap(mut w.now, mut w.next)
+        w.next.at.clear()
+        w.next.spans.clear()
+        w.step += 1
+        let after: u64 = at
+        let end: bool = at >= text.len()
+        let c: u32 = if end { 0 } else { re_char(text, mut after) }
+        for t in 0..w.now.at.len() {
+            let inst: ReInst = p.code[w.now.at[t]]
+            if inst.code == ReCode.Match {
+                found = true
+                if slots == 0 { return true }
+                for k in 0..slots { spans[k] = w.now.spans[t * slots + k] }
+                spans[1] = at.to_i64()
+                // the others are worse
+                break
+            }
+            if end || !p.takes(inst, c) { continue }
+            for k in 0..slots { w.spans[k] = w.now.spans[t * slots + k] }
+            re_follow(p, mut w, text, after, inst.out)
+        }
+        if end { return found }
+        at = after
+    }
+}
+
+/// Finds only the first `slots` places.
+priv fn GoRegex.run(mut re: GoRegex, text: [u8], from: u64, slots: u64) -> bool {
+    if re.spans.len() == 0 { re.spans = Vec.filled(2 * re.names.len(), -1) }
+    re_run(re.prog, mut re.work, mut re.spans.slice_mut(0, slots), text, from)
+}
+
+pub fn GoRegex.is_match(mut re: GoRegex, text: [u8]) -> bool { re.run(text, 0, 0) }
+
+/// Finds the first match from byte `from` on and puts it into `spans`. What is before `from` counts for `^` and `\b`.
+pub fn GoRegex.find(mut re: GoRegex, text: [u8], from: u64) -> bool { re.run(text, from, 2 * re.names.len()) }
+
+/// The `spans` of all matches one after the other, or only those of the first one.
+pub fn GoRegex.find_all(mut re: GoRegex, text: [u8], global: bool) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let at: u64 = 0
+    // end of the last match
+    let last: i64 = -1
+    while at <= text.len() && re.find(text, at) {
+        let end: u64 = re.spans[1].to_u64()
+        // an empty match can't be where the last one ended
+        if end != at || re.spans[0] != last { out.append_copy(re.spans) }
+        if !global { break }
+        last = re.spans[1]
+        at = if end == at { re_next(text, at) } else { end }
+    }
+    out
+}
+
+/// Where the character after the one at `at` is, also after the end.
+priv fn re_next(text: [u8], at: u64) -> u64 {
+    if at >= text.len() { return at + 1 }
+    let next: u64 = at
+    re_char(text, mut next)
+    next
+}
+
+@derive(Copy)
+priv enum RePiece {
+    /// a part of the template
+    Text { from: u64, to: u64 }
+    /// where its name is in the template
+    Name { from: u64, to: u64 }
+    Group(u64)
+}
+
+/// Appends `text` with all matches replaced.
+/// `$1`, `${1}`, `$name` and `${name}` in the template are groups, `$$` is `$`.
+pub fn GoRegex.replace_all(mut re: GoRegex, text: [u8], template: [u8], mut out: std.bytes.Bytes) {
+    let pieces: Vec<RePiece> = re_pieces(template)
+    let plain: bool = std.bytes.find_byte(template, 0, template.len(), '$') == template.len()
+    let slots: u64 = if plain { 2 } else { 2 * re.names.len() }
+    let last: u64 = 0
+    let at: u64 = 0
+    while at <= text.len() && re.run(text, at, slots) {
+        let from: u64 = re.spans[0].to_u64()
+        let to: u64 = re.spans[1].to_u64()
+        out.push_bytes(text[last..from])
+        // an empty match right after another one doesn't count
+        if to > last || from == 0 { re.expand(text, template, pieces, mut out) }
+        last = to
+        at = std.num.max(re_next(text, at), to)
+    }
+    out.push_bytes(text[last..])
+}
+
+priv fn GoRegex.expand(re: GoRegex, text: [u8], template: [u8], pieces: Vec<RePiece>, mut out: std.bytes.Bytes) {
+    for piece in pieces {
+        match piece {
+            .Text { from, to } => out.push_bytes(template[from..to])
+            .Group(n) => { re.put_group(text, n, mut out) }
+            .Name { from, to } => {
+                // the first one with this name that took part
+                for n in 0..re.names.len() {
+                    let name: [u8] = re.names[n]
+                    if name.eq(template[from..to]) && re.put_group(text, n, mut out) { break }
+                }
+            }
+        }
+    }
+}
+
+/// False when the group took no part.
+priv fn GoRegex.put_group(re: GoRegex, text: [u8], n: u64, mut out: std.bytes.Bytes) -> bool {
+    if n >= re.names.len() || re.spans[2 * n] < 0 { return false }
+    out.push_bytes(text[re.spans[2 * n].to_u64()..re.spans[2 * n + 1].to_u64()])
+    true
+}
+
+/// Splits a template. A `$` without a name after it is text.
+priv fn re_pieces(b: [u8]) -> Vec<RePiece> {
+    let out: Vec<RePiece> = []
+    let letters: Vec<ReRange> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < b.len() {
+        if b[at] != '$' {
+            at += 1
+            continue
+        }
+        out.push(.Text { from, to: at })
+        from = at
+        at += 1
+        if at < b.len() && b[at] == '$' {
+            from = at
+            at += 1
+            continue
+        }
+        let brace: bool = at < b.len() && b[at] == '{'
+        let start: u64 = if brace { at + 1 } else { at }
+        let end: u64 = re_name_end(b, start, mut letters)
+        if end == start || brace && (end == b.len() || b[end] != '}') { continue }
+        out.push(re_piece(b, start, end))
+        at = if brace { end + 1 } else { end }
+        from = at
+    }
+    out.push(.Text { from, to: b.len() })
+    out
+}
+
+/// `letters` is for the letters and digits of Unicode, if there are any.
+priv fn re_name_end(b: [u8], from: u64, mut letters: Vec<ReRange>) -> u64 {
+    let at: u64 = from
+    while at < b.len() {
+        let next: u64 = at
+        let c: u32 = re_char(b, mut next)
+        if c >= 128 {
+            if letters.len() == 0 {
+                letters.append_copy(re_named_set("L") ?? [])
+                letters.append_copy(re_named_set("Nd") ?? [])
+                re_clean(mut letters)
+            }
+            if !re_has(letters, c) { break }
+        } else if c != '_' && !re_is_alnum(c) { break }
+        at = next
+    }
+    at
+}
+
+/// A number is a group, but not with a 0 in front. Too big ones are names, which nothing has.
+priv fn re_piece(b: [u8], from: u64, to: u64) -> RePiece {
+    let n: u64 = 0
+    for c in b[from..to] {
+        if c < '0' || c > '9' || n >= 100_000_000 { return .Name { from, to } }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    if b[from] == '0' && to > from + 1 { .Name { from, to } } else { .Group(n) }
+}

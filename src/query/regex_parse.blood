@@ -1,0 +1,1019 @@
+/// Text of a regular expression to its tree, ported from Go 1.27 (regexp/syntax: parse.go, simplify.go).
+/// Accepts what Go accepts and builds the same tree, so the limits on size and depth are the same too.
+namespace byq
+
+// Flags, with Go's numbers. Go's other flags are always on for `regexp.Compile`.
+
+/// `(?i)`
+priv const RE_FOLD: u32 = 1
+/// `(?s)`
+priv const RE_DOT_NL: u32 = 8
+/// not `(?m)`
+priv const RE_ONE_LINE: u32 = 16
+/// `(?U)`, or a repeat that has or lost its `?`
+priv const RE_LAZY: u32 = 32
+/// `$` and not `\z`
+priv const RE_DOLLAR: u32 = 256
+
+priv const RE_MAX_HEIGHT: u64 = 1000
+/// instructions
+priv const RE_MAX_SIZE: u64 = 3_355_443
+/// characters in all sets
+priv const RE_MAX_RUNES: u64 = 33_554_432
+
+/// Sorted like in Go: of two that match one character, the later one is more complex.
+@derive(Copy, Eq, Ord)
+priv enum ReOp {
+    Empty, Literal, Set, NotNewline, Any
+    BeginLine, EndLine, BeginText, EndText, Word, NoWord
+    Capture, Star, Plus, Quest, Repeat, Concat, Alternate
+    /// only on the stack
+    Paren, Bar
+}
+
+priv struct ReNode {
+    priv op: ReOp = .Empty
+    priv flags: u32 = 0
+    priv subs: Vec<u32> = []
+    /// of a `Literal`
+    priv text: Vec<u32> = []
+    /// of a `Set`
+    priv set: Vec<ReRange> = []
+    priv min: u32 = 0
+    /// `RE_NO_MAX` when there is none
+    priv max: u32 = 0
+    /// number of the group, 0 when it only groups
+    priv group: u32 = 0
+}
+
+priv const RE_NO_MAX: u32 = 0xffff_ffff
+
+/// A parser, and the tree when it is done.
+priv struct ReTree {
+    /// 0 is none
+    priv nodes: Vec<ReNode>
+    /// names of the groups, 0 is the whole match
+    priv names: Vec<str>
+    priv folds: ReFolds
+    priv s: Vec<u32>
+    priv at: u64 = 0
+    priv flags: u32 = RE_ONE_LINE
+    priv stack: Vec<u32> = []
+    /// nodes to use again
+    priv free: Vec<u32> = []
+    /// characters in sets so far
+    priv runes: u64 = 0
+    /// product of all repeats so far
+    priv repeats: u64 = 1
+    /// instructions per node, 0 is unknown, empty until it matters
+    priv sizes: Vec<u64> = []
+    priv heights: Vec<u64> = []
+}
+
+/// Gives the tree and its root.
+priv fn re_parse(pattern: [u8]) -> (ReTree, u32) fails { Bad } {
+    if !std.bytes.is_valid_utf8(pattern) { fail Bad { msg: "invalid UTF-8" } }
+    let s: Vec<u32> = Vec.with_capacity(pattern.len())
+    let at: u64 = 0
+    while at < pattern.len() { s.push(re_char(pattern, mut at)) }
+    let p: ReTree = ReTree { nodes: [ReNode {}], names: [""], folds: ReFolds { runs: [] }, s }
+    let repeated: bool = false
+    while p.at < p.s.len() { repeated = p.item(repeated)? }
+    p.close_group()?
+    if p.stack.len() != 1 { fail Bad { msg: "missing closing )" } }
+    let root: u32 = p.simplify(p.stack[0])
+    (p, root)
+}
+
+/// The character at `at`, which moves behind it. Each byte that is no UTF-8 is U+FFFD.
+@inline
+priv fn re_char(b: [u8], mut at: u64) -> u32 {
+    let c: u8 = b[at]
+    if c < 0x80 {
+        at += 1
+        return c.to_u32()
+    }
+    re_wide_char(b, mut at)
+}
+
+priv fn re_wide_char(b: [u8], mut at: u64) -> u32 {
+    let d: std.text.Decoded = std.bytes.decode_utf8_at(b, at) catch {
+        std.Malformed { .. } => {
+            at += 1
+            return 0xfffd
+        }
+    }
+    at += d.len
+    d.c
+}
+
+/// The character `k` places on, 0 after the end. Nothing asks for a real 0.
+@inline
+priv fn ReTree.peek(p: ReTree, k: u64) -> u32 {
+    if p.at + k < p.s.len() { p.s[p.at + k] } else { 0 }
+}
+
+/// Parses one item. `repeated` and the result say if it was a repeat.
+priv fn ReTree.item(mut p: ReTree, repeated: bool) -> bool fails { Bad } {
+    let c: u32 = p.s[p.at]
+    if c == '\\' {
+        p.escape()?
+        return false
+    }
+    if c == '[' {
+        p.bracket()?
+        return false
+    }
+    if c == '(' && p.peek(1) == '?' {
+        p.perl_group()?
+        return false
+    }
+    if c == '{' {
+        let min: u32 = 0
+        let max: u32 = 0
+        if !p.counts(mut min, mut max)? {
+            p.at += 1
+            p.literal(c)?
+            return false
+        }
+        p.repeat(.Repeat, min, max, repeated)?
+        return true
+    }
+    p.at += 1
+    if c == '*' || c == '+' || c == '?' {
+        p.repeat(if c == '*' { ReOp.Star } else if c == '+' { ReOp.Plus } else { ReOp.Quest }, 0, 0, repeated)?
+        return true
+    }
+    let line: bool = p.flags & RE_ONE_LINE == 0
+    if c == '(' { p.open_group("")? }
+    else if c == '|' {
+        p.concat()?
+        if !p.swap_bar() { p.op(.Bar)? }
+    } else if c == ')' { p.right_paren()? }
+    else if c == '^' { p.op(if line { ReOp.BeginLine } else { ReOp.BeginText })? }
+    else if c == '$' {
+        if line { p.op(.EndLine)? } else {
+            let n: u32 = p.node(.EndText)
+            p.nodes[n].flags |= RE_DOLLAR
+            p.push(n)?
+        }
+    } else if c == '.' { p.op(if p.flags & RE_DOT_NL != 0 { ReOp.Any } else { ReOp.NotNewline })? }
+    else { p.literal(c)? }
+    false
+}
+
+// Nodes.
+
+priv fn ReTree.node(mut p: ReTree, op: ReOp) -> u32 {
+    let n: ReNode = ReNode { op, flags: p.flags }
+    let free: u64 = p.free.len()
+    if free > 0 {
+        let id: u32 = p.free[free - 1]
+        p.free.truncate(free - 1)
+        p.nodes[id] = n
+        return id
+    }
+    p.nodes.push(n)
+    if p.sizes.len() > 0 { p.sizes.push(0) }
+    if p.heights.len() > 0 { p.heights.push(0) }
+    (p.nodes.len() - 1).to_u32()
+}
+
+/// `n` is not needed any more. Go forgets its height then and keeps its size.
+priv fn ReTree.drop(mut p: ReTree, n: u32) {
+    if p.heights.len() > 0 { p.heights[n] = 0 }
+    p.free.push(n)
+}
+
+priv fn ReTree.op(mut p: ReTree, op: ReOp) fails { Bad } { p.push(p.node(op))? }
+
+priv fn ReTree.literal(mut p: ReTree, c: u32) fails { Bad } {
+    let n: u32 = p.node(.Literal)
+    let least: u32 = c
+    if p.flags & RE_FOLD != 0 {
+        let x: u32 = re_fold(mut p.folds, c)
+        while x != c {
+            least = std.num.min(least, x)
+            x = re_fold(mut p.folds, x)
+        }
+    }
+    p.nodes[n].text.push(least)
+    p.push(n)?
+}
+
+priv fn ReTree.push(mut p: ReTree, n: u32) fails { Bad } {
+    p.runes += p.nodes[n].text.len() + 2 * p.nodes[n].set.len()
+    let flags: u32 = 0
+    let c: u32 = RE_MAX + 1
+    if p.nodes[n].op == ReOp.Set { c = p.only_char(n, mut flags) }
+    if p.join_text(c, flags) { return }
+    if c <= RE_MAX {
+        p.nodes[n].op = .Literal
+        p.nodes[n].flags = flags
+        p.nodes[n].set = []
+        p.nodes[n].text = [c]
+    }
+    p.stack.push(n)
+    p.check_limits(n)?
+}
+
+/// The character of a set like `[a]` or `[Aa]` and the flags for a literal with it.
+/// More than `RE_MAX` when it has others.
+priv fn ReTree.only_char(mut p: ReTree, n: u32, mut flags: u32) -> u32 {
+    let count: u64 = p.nodes[n].set.len()
+    if count == 0 || count > 2 { return RE_MAX + 1 }
+    let a: ReRange = p.nodes[n].set[0]
+    let b: ReRange = p.nodes[n].set[count - 1]
+    flags = p.flags & ~RE_FOLD
+    if count == 1 && a.lo == a.hi { return a.lo }
+    flags = p.flags | RE_FOLD
+    let two: bool = if count == 1 { a.lo + 1 == a.hi } else { a.lo == a.hi && b.lo == b.hi }
+    if two && re_fold(mut p.folds, a.lo) == b.hi && re_fold(mut p.folds, b.hi) == a.lo { a.lo } else { RE_MAX + 1 }
+}
+
+/// Joins two literals on top of the stack.
+/// When there were two and `c` is a character, `c` takes the place of the second.
+priv fn ReTree.join_text(mut p: ReTree, c: u32, flags: u32) -> bool {
+    let n: u64 = p.stack.len()
+    if n < 2 { return false }
+    let top: u32 = p.stack[n - 1]
+    let below: u32 = p.stack[n - 2]
+    if p.nodes[top].op != ReOp.Literal || p.nodes[below].op != ReOp.Literal { return false }
+    if (p.nodes[top].flags ^ p.nodes[below].flags) & RE_FOLD != 0 { return false }
+    let text: Vec<u32> = std.mem.replace(mut p.nodes[top].text, [])
+    p.nodes[below].text.append_copy(text)
+    if c <= RE_MAX {
+        p.nodes[top].text.push(c)
+        p.nodes[top].flags = flags
+        return true
+    }
+    p.stack.truncate(n - 1)
+    p.drop(top)
+    false
+}
+
+// Limits.
+
+priv fn ReTree.check_limits(mut p: ReTree, n: u32) fails { Bad } {
+    if p.runes > RE_MAX_RUNES { fail Bad { msg: "expression too large" } }
+    p.check_size(n)?
+    p.check_height(n)?
+}
+
+priv fn ReTree.check_size(mut p: ReTree, n: u32) fails { Bad } {
+    if p.sizes.len() == 0 {
+        // cheap as long as all nodes times all repeats is small
+        if p.nodes[n].op == ReOp.Repeat {
+            let max: u32 = p.nodes[n].max
+            let times: u64 = std.num.max(if max == RE_NO_MAX { p.nodes[n].min } else { max }, 1).to_u64()
+            p.repeats = if times > RE_MAX_SIZE / p.repeats { RE_MAX_SIZE } else { p.repeats * times }
+        }
+        if p.nodes.len() - 1 < RE_MAX_SIZE / p.repeats { return }
+        p.sizes = Vec.filled(p.nodes.len(), 0)
+        for i in 0..p.stack.len() { p.check_size(p.stack[i])? }
+    }
+    if p.count_size(n) > RE_MAX_SIZE { fail Bad { msg: "expression too large" } }
+}
+
+priv fn ReTree.count_size(mut p: ReTree, n: u32) -> u64 {
+    let subs: u64 = 0
+    for i in 0..p.nodes[n].subs.len() {
+        let sub: u32 = p.nodes[n].subs[i]
+        subs += if p.sizes[sub] != 0 { p.sizes[sub] } else { p.count_size(sub) }
+    }
+    let min: u64 = p.nodes[n].min.to_u64()
+    let max: u64 = p.nodes[n].max.to_u64()
+    let size: u64 = match p.nodes[n].op {
+        .Literal => p.nodes[n].text.len()
+        .Capture | .Star => 2 + subs
+        .Plus | .Quest => 1 + subs
+        .Concat => subs
+        .Alternate => subs + p.nodes[n].subs.len() - 1
+        .Repeat => {
+            if p.nodes[n].max != RE_NO_MAX { max * subs + max - min }
+            else if min == 0 { 2 + subs }
+            else { 1 + min * subs }
+        }
+        _ => 1
+    }
+    p.sizes[n] = std.num.max(size, 1)
+    p.sizes[n]
+}
+
+priv fn ReTree.check_height(mut p: ReTree, n: u32) fails { Bad } {
+    if p.nodes.len() - 1 < RE_MAX_HEIGHT { return }
+    if p.heights.len() == 0 {
+        p.heights = Vec.filled(p.nodes.len(), 0)
+        for i in 0..p.stack.len() { p.check_height(p.stack[i])? }
+    }
+    if p.count_height(n) > RE_MAX_HEIGHT { fail Bad { msg: "expression nests too deeply" } }
+}
+
+priv fn ReTree.count_height(mut p: ReTree, n: u32) -> u64 {
+    let height: u64 = 1
+    for i in 0..p.nodes[n].subs.len() {
+        let sub: u32 = p.nodes[n].subs[i]
+        let h: u64 = if p.heights[sub] != 0 { p.heights[sub] } else { p.count_height(sub) }
+        height = std.num.max(height, h + 1)
+    }
+    p.heights[n] = height
+    height
+}
+
+/// No more than `n` copies of anything in it?
+priv fn ReTree.repeat_is_valid(p: ReTree, id: u32, n: u32) -> bool {
+    let left: u32 = n
+    if p.nodes[id].op == ReOp.Repeat {
+        let m: u32 = p.nodes[id].max
+        if m == 0 { return true }
+        if m == RE_NO_MAX { m = p.nodes[id].min }
+        if m > n { return false }
+        if m > 0 { left /= m }
+    }
+    for sub in p.nodes[id].subs {
+        if !p.repeat_is_valid(sub, left) { return false }
+    }
+    true
+}
+
+// Repeats, groups and alternatives.
+
+/// `p.at` is after the operator.
+priv fn ReTree.repeat(mut p: ReTree, op: ReOp, min: u32, max: u32, repeated: bool) fails { Bad } {
+    let flags: u32 = p.flags
+    if p.peek(0) == '?' {
+        p.at += 1
+        flags ^= RE_LAZY
+    }
+    if repeated { fail Bad { msg: "invalid nested repetition operator" } }
+    let top: u64 = p.stack.len()
+    if top == 0 || p.nodes[p.stack[top - 1]].op >= ReOp.Paren {
+        fail Bad { msg: "missing argument to repetition operator" }
+    }
+    let n: u32 = p.node(op)
+    p.nodes[n].min = min
+    p.nodes[n].max = max
+    p.nodes[n].flags = flags
+    p.nodes[n].subs.push(p.stack[top - 1])
+    p.stack[top - 1] = n
+    p.check_limits(n)?
+    // no maximum is the biggest number
+    if op == ReOp.Repeat && (min >= 2 || max >= 2 && max != RE_NO_MAX) && !p.repeat_is_valid(n, 1000) {
+        fail Bad { msg: "invalid repeat count" }
+    }
+}
+
+/// `{2}`, `{2,}` or `{2,3}`. When it is none of them, it is just text and `p.at` stays.
+priv fn ReTree.counts(mut p: ReTree, mut min: u32, mut max: u32) -> bool fails { Bad } {
+    let at: u64 = p.at + 1
+    if !p.integer(mut at, mut min) { return false }
+    max = min
+    if at < p.s.len() && p.s[at] == ',' {
+        at += 1
+        if at < p.s.len() && p.s[at] == '}' { max = RE_NO_MAX }
+        else if !p.integer(mut at, mut max) { return false }
+    }
+    if at >= p.s.len() || p.s[at] != '}' { return false }
+    if min > 1000 || max != RE_NO_MAX && (max > 1000 || min > max) { fail Bad { msg: "invalid repeat count" } }
+    p.at = at + 1
+    true
+}
+
+/// A number without zeros in front, 1001 stands for all that are too big.
+priv fn ReTree.integer(p: ReTree, mut at: u64, mut v: u32) -> bool {
+    let from: u64 = at
+    v = 0
+    while at < p.s.len() && p.s[at] >= '0' && p.s[at] <= '9' {
+        v = std.num.min(v * 10 + p.s[at] - '0', 1001)
+        at += 1
+    }
+    at > from && (p.s[from] != '0' || at == from + 1)
+}
+
+priv fn ReTree.open_group(mut p: ReTree, move name: str) fails { Bad } {
+    let n: u32 = p.node(.Paren)
+    p.nodes[n].group = p.names.len().to_u32()
+    p.names.push(move name)
+    p.push(n)?
+}
+
+/// `(?P<name>`, `(?<name>`, `(?i)` or `(?i:`
+priv fn ReTree.perl_group(mut p: ReTree) fails { Bad } {
+    let python: bool = p.peek(2) == 'P' && p.peek(3) == '<'
+    if python || p.peek(2) == '<' {
+        p.at += if python { 4 } else { 3 }
+        let name: str = ""
+        while p.peek(0) != '>' {
+            let c: u32 = p.peek(0)
+            if c != '_' && !re_is_alnum(c) { fail Bad { msg: "invalid named capture" } }
+            name.push_char(std.text.Char(c))
+            p.at += 1
+        }
+        p.at += 1
+        if name.is_empty() { fail Bad { msg: "invalid named capture" } }
+        p.open_group(move name)?
+        return
+    }
+    p.at += 2
+    let flags: u32 = p.flags
+    let on: bool = true
+    let any: bool = false
+    loop {
+        let c: u32 = p.peek(0)
+        p.at += 1
+        if c == ')' || c == ':' {
+            if !on && !any { break }
+            if c == ':' { p.op(.Paren)? }
+            p.flags = flags
+            return
+        }
+        if c == '-' {
+            if !on { break }
+            on = false
+            any = false
+            continue
+        }
+        let bit: u32 = if c == 'i' { RE_FOLD }
+            else if c == 'm' { RE_ONE_LINE }
+            else if c == 's' { RE_DOT_NL }
+            else if c == 'U' { RE_LAZY }
+            else { 0 }
+        if bit == 0 { break }
+        flags = if on != (c == 'm') { flags | bit } else { flags & ~bit }
+        any = true
+    }
+    fail Bad { msg: "invalid or unsupported Perl syntax" }
+}
+
+priv fn re_is_alnum(c: u32) -> bool { c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' }
+
+priv fn ReTree.right_paren(mut p: ReTree) fails { Bad } {
+    p.close_group()?
+    let n: u64 = p.stack.len()
+    if n < 2 || p.nodes[p.stack[n - 2]].op != ReOp.Paren { fail Bad { msg: "unexpected )" } }
+    let inner: u32 = p.stack[n - 1]
+    let paren: u32 = p.stack[n - 2]
+    p.stack.truncate(n - 2)
+    p.flags = p.nodes[paren].flags
+    if p.nodes[paren].group == 0 {
+        p.push(inner)?
+        return
+    }
+    p.nodes[paren].op = .Capture
+    p.nodes[paren].subs = [inner]
+    p.push(paren)?
+}
+
+/// Takes what is above the last `(` or `|` from the stack.
+priv fn ReTree.take_top(mut p: ReTree) -> Vec<u32> {
+    let i: u64 = p.stack.len()
+    while i > 0 && p.nodes[p.stack[i - 1]].op < ReOp.Paren { i -= 1 }
+    let subs: Vec<u32> = p.stack.slice(i, p.stack.len())
+    p.stack.truncate(i)
+    subs
+}
+
+priv fn ReTree.concat(mut p: ReTree) fails { Bad } {
+    p.join_text(RE_MAX + 1, 0)
+    let subs: Vec<u32> = p.take_top()
+    let n: u32 = if subs.len() == 0 { p.node(.Empty) } else { p.collapse(subs, .Concat, 0)? }
+    p.push(n)?
+}
+
+/// Puts one node for all alternatives of the group on the stack.
+priv fn ReTree.close_group(mut p: ReTree) fails { Bad } {
+    p.concat()?
+    if p.swap_bar() { p.stack.truncate(p.stack.len() - 1) }
+    let subs: Vec<u32> = p.take_top()
+    p.tidy_set(subs[subs.len() - 1])
+    p.push(p.collapse(subs, .Alternate, 0)?)?
+}
+
+/// Cleans a set that got more, and turns one with everything into `Any`.
+priv fn ReTree.tidy_set(mut p: ReTree, n: u32) {
+    if p.nodes[n].op != ReOp.Set { return }
+    re_clean(mut p.nodes[n].set)
+    let count: u64 = p.nodes[n].set.len()
+    if count == 0 || p.nodes[n].set[0].lo != 0 || p.nodes[n].set[count - 1].hi != RE_MAX { return }
+    if count == 1 { p.nodes[n].op = .Any }
+    else if count == 2 && p.nodes[n].set[0].hi == 9 && p.nodes[n].set[1].lo == 11 { p.nodes[n].op = .NotNewline }
+    else { return }
+    p.nodes[n].set = []
+}
+
+/// Does it always match one character?
+priv fn ReTree.is_char(p: ReTree, n: u32) -> bool {
+    match p.nodes[n].op {
+        .Literal => p.nodes[n].text.len() == 1
+        .Set | .NotNewline | .Any => true
+        _ => false
+    }
+}
+
+/// Adds what `from` matches to `to`, which is not the simpler one.
+priv fn ReTree.merge(mut p: ReTree, to: u32, from: u32) {
+    match p.nodes[to].op {
+        .NotNewline => {
+            let newline: bool = match p.nodes[from].op {
+                .Literal => p.nodes[from].text[0] == '\n'
+                .Set => (p.nodes[from].set.find_index { r => r.lo <= '\n' && r.hi >= '\n' }).is_some()
+                _ => false
+            }
+            if newline { p.nodes[to].op = .Any }
+        }
+        .Set => p.add_node(to, from)
+        .Literal => {
+            let c: u32 = p.nodes[to].text[0]
+            if p.nodes[from].text[0] == c && p.nodes[from].flags == p.nodes[to].flags { return }
+            p.add_node(to, to)
+            p.add_node(to, from)
+            p.nodes[to].op = .Set
+            p.nodes[to].text = []
+        }
+        _ => ()
+    }
+}
+
+priv fn ReTree.add_node(mut p: ReTree, to: u32, from: u32) {
+    if p.nodes[from].op == ReOp.Literal {
+        let c: u32 = p.nodes[from].text[0]
+        if p.nodes[from].flags & RE_FOLD != 0 { re_add_folded(mut p.folds, mut p.nodes[to].set, c, c) }
+        else { re_add(mut p.nodes[to].set, c, c) }
+        return
+    }
+    for i in 0..p.nodes[from].set.len() {
+        let r: ReRange = p.nodes[from].set[i]
+        re_add(mut p.nodes[to].set, r.lo, r.hi)
+    }
+}
+
+/// When there is a `|` below the top of the stack, swaps them, or joins the top with what is below the `|`.
+priv fn ReTree.swap_bar(mut p: ReTree) -> bool {
+    let n: u64 = p.stack.len()
+    if n < 2 || p.nodes[p.stack[n - 2]].op != ReOp.Bar { return false }
+    let top: u32 = p.stack[n - 1]
+    if n >= 3 {
+        let below: u32 = p.stack[n - 3]
+        if p.is_char(top) && p.is_char(below) {
+            if p.nodes[top].op > p.nodes[below].op {
+                p.stack[n - 3] = top
+                p.merge(top, below)
+                p.drop(below)
+            } else {
+                p.merge(below, top)
+                p.drop(top)
+            }
+            p.stack.truncate(n - 1)
+            return true
+        }
+        p.tidy_set(below)
+    }
+    p.stack[n - 1] = p.stack[n - 2]
+    p.stack[n - 2] = top
+    true
+}
+
+/// One node for all of `subs`, without a `Concat` in a `Concat` and so on.
+priv fn ReTree.collapse(mut p: ReTree, subs: [u32], op: ReOp, depth: u64) -> u32 fails { Bad } {
+    if subs.len() == 1 { return subs[0] }
+    // each level makes the tree higher
+    if depth > RE_MAX_HEIGHT { fail Bad { msg: "expression nests too deeply" } }
+    let n: u32 = p.node(op)
+    let all: Vec<u32> = []
+    for sub in subs {
+        if p.nodes[sub].op == op {
+            all.append_copy(p.nodes[sub].subs)
+            p.drop(sub)
+        } else { all.push(sub) }
+    }
+    if op == ReOp.Alternate {
+        all = p.factor(move all, depth)?
+        if all.len() == 1 {
+            p.drop(n)
+            return all[0]
+        }
+    }
+    p.nodes[n].subs = all
+    n
+}
+
+// `ABC|ABD|AEF|BCX|BCY` to `A(B[CD]|EF)|BC[XY]`. Go does this in four rounds.
+
+priv fn ReTree.factor(mut p: ReTree, move subs: Vec<u32>, depth: u64) -> Vec<u32> fails { Bad } {
+    if subs.len() < 2 { return subs }
+    subs = p.factor_text(move subs, depth)?
+    subs = p.factor_first(move subs, depth)?
+    p.join_ends(p.join_sets(move subs))
+}
+
+/// Round 1: the same text at the start.
+priv fn ReTree.factor_text(mut p: ReTree, move subs: Vec<u32>, depth: u64) -> Vec<u32> fails { Bad } {
+    let out: Vec<u32> = []
+    let start: u64 = 0
+    // what `subs[start]` starts with, and how much of it the others have too
+    let lead: u32 = 0
+    let len: u64 = 0
+    for i in 0..=subs.len() {
+        let next: u32 = if i < subs.len() { p.first_text(subs[i]) } else { 0 }
+        if i < subs.len() && (p.nodes[next].flags ^ p.nodes[lead].flags) & RE_FOLD == 0 {
+            let same: u64 = 0
+            let most: u64 = std.num.min(len, p.nodes[next].text.len())
+            while same < most && p.nodes[lead].text[same] == p.nodes[next].text[same] { same += 1 }
+            if same > 0 {
+                len = same
+                continue
+            }
+        }
+        if i == start + 1 { out.push(subs[start]) }
+        else if i > start {
+            let prefix: u32 = p.node(.Literal)
+            p.nodes[prefix].flags = p.nodes[lead].flags & RE_FOLD
+            p.nodes[prefix].text = p.nodes[lead].text.slice(0, len)
+            for j in start..i {
+                subs[j] = p.cut_text(subs[j], len)
+                p.check_limits(subs[j])?
+            }
+            out.push(p.prefixed(prefix, subs[start..i], depth)?)
+        }
+        start = i
+        lead = next
+        len = p.nodes[next].text.len()
+    }
+    out
+}
+
+/// `prefix(sub|sub)`
+priv fn ReTree.prefixed(mut p: ReTree, prefix: u32, subs: [u32], depth: u64) -> u32 fails { Bad } {
+    let suffix: u32 = p.collapse(subs, .Alternate, depth + 1)?
+    let n: u32 = p.node(.Concat)
+    p.nodes[n].subs = [prefix, suffix]
+    n
+}
+
+/// The literal that `n` starts with, or 0.
+priv fn ReTree.first_text(p: ReTree, n: u32) -> u32 {
+    let first: u32 = if p.nodes[n].op == ReOp.Concat { p.nodes[n].subs[0] } else { n }
+    if p.nodes[first].op == ReOp.Literal { first } else { 0 }
+}
+
+/// `n` without the first `len` characters.
+priv fn ReTree.cut_text(mut p: ReTree, n: u32, len: u64) -> u32 {
+    if p.nodes[n].op == ReOp.Concat {
+        let first: u32 = p.cut_text(p.nodes[n].subs[0], len)
+        if p.nodes[first].op != ReOp.Empty { return n }
+        p.drop(first)
+        return p.without_first(n)
+    }
+    p.nodes[n].text.drop_front(len)
+    if p.nodes[n].text.len() == 0 { p.nodes[n].op = .Empty }
+    n
+}
+
+/// A `Concat` without its first part.
+priv fn ReTree.without_first(mut p: ReTree, n: u32) -> u32 {
+    p.nodes[n].subs.drop_front(1)
+    if p.nodes[n].subs.len() > 1 { return n }
+    let only: u32 = p.nodes[n].subs[0]
+    p.drop(n)
+    only
+}
+
+/// Round 2: the same set at the start.
+priv fn ReTree.factor_first(mut p: ReTree, move subs: Vec<u32>, depth: u64) -> Vec<u32> fails { Bad } {
+    let out: Vec<u32> = []
+    let start: u64 = 0
+    let first: u32 = 0
+    for i in 0..=subs.len() {
+        let next: u32 = if i < subs.len() { p.first_part(subs[i]) } else { 0 }
+        if first != 0 && next != 0 && p.is_fixed(first) && p.same(first, next) { continue }
+        if i == start + 1 { out.push(subs[start]) }
+        else if i > start {
+            for j in start..i {
+                subs[j] = p.cut_first(subs[j], j != start)
+                p.check_limits(subs[j])?
+            }
+            out.push(p.prefixed(first, subs[start..i], depth)?)
+        }
+        start = i
+        first = next
+    }
+    out
+}
+
+/// What `n` starts with, or 0.
+priv fn ReTree.first_part(p: ReTree, n: u32) -> u32 {
+    let first: u32 = if p.nodes[n].op == ReOp.Concat { p.nodes[n].subs[0] } else { n }
+    if p.nodes[first].op == ReOp.Empty { 0 } else { first }
+}
+
+/// One character, or a fixed number of them?
+priv fn ReTree.is_fixed(p: ReTree, n: u32) -> bool {
+    p.is_char(n) || p.nodes[n].op == ReOp.Repeat && p.nodes[n].min == p.nodes[n].max && p.is_char(p.nodes[n].subs[0])
+}
+
+priv fn ReTree.cut_first(mut p: ReTree, n: u32, drop: bool) -> u32 {
+    if p.nodes[n].op == ReOp.Concat {
+        if drop { p.drop(p.nodes[n].subs[0]) }
+        return p.without_first(n)
+    }
+    if drop { p.drop(n) }
+    p.node(.Empty)
+}
+
+/// Do they match the same in the same way? Only for what `is_fixed`.
+priv fn ReTree.same(p: ReTree, a: u32, b: u32) -> bool {
+    if p.nodes[a].op != p.nodes[b].op { return false }
+    let flags: u32 = p.nodes[a].flags ^ p.nodes[b].flags
+    match p.nodes[a].op {
+        .Literal => flags & RE_FOLD == 0 && p.nodes[a].text.view_of().eq(p.nodes[b].text)
+        .Set => flags & RE_FOLD == 0 && p.nodes[a].set.view_of().eq(p.nodes[b].set)
+        .Repeat => flags & RE_LAZY == 0 && p.nodes[a].min == p.nodes[b].min && p.nodes[a].max == p.nodes[b].max
+            && p.same(p.nodes[a].subs[0], p.nodes[b].subs[0])
+        _ => true
+    }
+}
+
+/// Round 3: `a|[bc]` to `[abc]`.
+priv fn ReTree.join_sets(mut p: ReTree, move subs: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let start: u64 = 0
+    while start < subs.len() {
+        let end: u64 = start
+        // the most complex one gets the others
+        let most: u64 = start
+        while end < subs.len() && p.is_char(subs[end]) {
+            let a: u32 = subs[most]
+            let b: u32 = subs[end]
+            let same_op: bool = p.nodes[a].op == p.nodes[b].op
+            if p.nodes[a].op < p.nodes[b].op || same_op && p.nodes[a].set.len() < p.nodes[b].set.len() { most = end }
+            end += 1
+        }
+        if end > start + 1 {
+            let to: u32 = subs[most]
+            subs[most] = subs[start]
+            subs[start] = to
+            for sub in subs[start + 1..end] {
+                p.merge(to, sub)
+                p.drop(sub)
+            }
+            p.tidy_set(to)
+        }
+        out.push(subs[start])
+        start = std.num.max(end, start + 1)
+    }
+    out
+}
+
+/// Round 4: of empty alternatives in a row only one stays.
+priv fn ReTree.join_ends(p: ReTree, subs: Vec<u32>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..subs.len() {
+        if i + 1 < subs.len() && p.nodes[subs[i]].op == ReOp.Empty && p.nodes[subs[i + 1]].op == ReOp.Empty { continue }
+        out.push(subs[i])
+    }
+    out
+}
+
+// Escapes and sets.
+
+priv fn ReTree.escape(mut p: ReTree) fails { Bad } {
+    let c: u32 = p.peek(1)
+    let op: ReOp = if c == 'A' { ReOp.BeginText }
+        else if c == 'z' { ReOp.EndText }
+        else if c == 'b' { ReOp.Word }
+        else if c == 'B' { ReOp.NoWord }
+        else { ReOp.Empty }
+    if op != ReOp.Empty {
+        p.at += 2
+        p.op(op)?
+        return
+    }
+    if c == 'Q' {
+        p.at += 2
+        while p.at < p.s.len() {
+            if p.peek(0) == '\\' && p.peek(1) == 'E' {
+                p.at += 2
+                return
+            }
+            p.literal(p.s[p.at])?
+            p.at += 1
+        }
+        return
+    }
+    let n: u32 = p.node(.Set)
+    let set: Vec<ReRange> = []
+    if p.class_escape(mut set)? {
+        p.nodes[n].set = set
+        p.push(n)?
+        return
+    }
+    p.drop(n)
+    p.literal(p.char_escape()?)?
+}
+
+/// One character after a `\`, with `p.at` on the `\`.
+priv fn ReTree.char_escape(mut p: ReTree) -> u32 fails { Bad } {
+    p.at += 1
+    if p.at == p.s.len() { fail Bad { msg: "trailing backslash at end of expression" } }
+    let c: u32 = p.s[p.at]
+    p.at += 1
+    if c < 0x80 && !re_is_alnum(c) { return c }
+    if c == 'a' { return 7 }
+    if c == 'f' { return 12 }
+    if c == 'n' { return 10 }
+    if c == 'r' { return 13 }
+    if c == 't' { return 9 }
+    if c == 'v' { return 11 }
+    // one digit that is not 0 would be a back reference
+    let octal: bool = p.peek(0) >= '0' && p.peek(0) <= '7'
+    if c == '0' || c >= '1' && c <= '7' && octal {
+        let v: u32 = c - '0'
+        for _k in 0..2 {
+            if p.peek(0) < '0' || p.peek(0) > '7' { break }
+            v = v * 8 + p.peek(0) - '0'
+            p.at += 1
+        }
+        return v
+    }
+    if c == 'x' {
+        let v: u32 = 0
+        let digits: u64 = 0
+        let braces: bool = p.peek(0) == '{'
+        if braces { p.at += 1 }
+        while braces || digits < 2 {
+            let d: u32 = re_hex(p.peek(0))
+            if d == 16 { break }
+            v = v * 16 + d
+            if v > RE_MAX { break }
+            digits += 1
+            p.at += 1
+        }
+        if !braces && digits == 2 { return v }
+        if braces && digits > 0 && p.peek(0) == '}' {
+            p.at += 1
+            return v
+        }
+    }
+    fail Bad { msg: "invalid escape sequence" }
+}
+
+/// 16 when it is no hex digit
+priv fn re_hex(c: u32) -> u32 {
+    if c >= '0' && c <= '9' { c - '0' }
+    else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+    else if c >= 'A' && c <= 'F' { c - 'A' + 10 }
+    else { 16 }
+}
+
+/// Adds the characters of `\d`, `\pN`, `\p{Greek}` and the like. When there is something else, `p.at` stays.
+priv fn ReTree.class_escape(mut p: ReTree, mut set: Vec<ReRange>) -> bool fails { Bad } {
+    if p.peek(0) != '\\' { return false }
+    let c: u32 = p.peek(1)
+    if c == 'p' || c == 'P' {
+        p.unicode_class(mut set, c == 'P')?
+        return true
+    }
+    let ranges: [u8] = if c == 'd' || c == 'D' { "09" }
+        else if c == 's' || c == 'S' { "\t\n\x0c\r  " }
+        else if c == 'w' || c == 'W' { "09AZ__az" }
+        else { "" }
+    if ranges.len() == 0 { return false }
+    p.at += 2
+    p.add_class(mut set, ranges, c < 'a')
+    true
+}
+
+/// `ranges` has the first and the last character of each range.
+priv fn ReTree.add_class(mut p: ReTree, mut set: Vec<ReRange>, ranges: [u8], negate: bool) {
+    let more: Vec<ReRange> = []
+    for i in 0..ranges.len() / 2 { more.push(ReRange { lo: ranges[2 * i].to_u32(), hi: ranges[2 * i + 1].to_u32() }) }
+    p.add_set(mut set, move more, negate)
+}
+
+/// Adds a clean set, in all cases when `(?i)` is on.
+priv fn ReTree.add_set(mut p: ReTree, mut to: Vec<ReRange>, move set: Vec<ReRange>, negate: bool) {
+    if p.flags & RE_FOLD != 0 {
+        let all: Vec<ReRange> = []
+        for r in set { re_add_folded(mut p.folds, mut all, r.lo, r.hi) }
+        re_clean(mut all)
+        set = all
+    }
+    if negate { set = re_negate(set) }
+    for r in set { re_add(mut to, r.lo, r.hi) }
+}
+
+priv fn ReTree.unicode_class(mut p: ReTree, mut set: Vec<ReRange>, big: bool) fails { Bad } {
+    let from: u64 = p.at + 2
+    let to: u64 = from + 1
+    if p.peek(2) == '{' {
+        from += 1
+        while to < p.s.len() && p.s[to] != '}' { to += 1 }
+    }
+    if to > p.s.len() || p.peek(2) == '{' && to == p.s.len() { fail Bad { msg: "invalid character class range" } }
+    let negate: bool = big
+    if from < to && p.s[from] == '^' {
+        negate = !negate
+        from += 1
+    }
+    let name: Vec<u8> = re_canonical(p.s[from..to])
+    let .Some(found) = re_named_set(name) else { fail Bad { msg: "invalid character class range" } }
+    p.at = if p.peek(2) == '{' { to + 1 } else { to }
+    // Go has no other cases for this one
+    let flags: u32 = p.flags
+    if name.view_of().eq("Lc") || name.view_of().eq("Casedletter") { p.flags &= ~RE_FOLD }
+    p.add_set(mut set, move found, negate)
+    p.flags = flags
+}
+
+/// Adds the characters of `[:alpha:]` or `[:^alpha:]`.
+priv fn ReTree.posix_class(mut p: ReTree, mut set: Vec<ReRange>) -> bool fails { Bad } {
+    if p.peek(0) != '[' || p.peek(1) != ':' { return false }
+    let from: u64 = p.at + 2
+    let to: u64 = from
+    while to + 1 < p.s.len() && (p.s[to] != ':' || p.s[to + 1] != ']') { to += 1 }
+    if to + 1 >= p.s.len() { return false }
+    let negate: bool = from < to && p.s[from] == '^'
+    if negate { from += 1 }
+    let name: str = ""
+    for c in p.s[from..to] { name.push_byte(if c < 0x80 { c.to_u8() } else { '?' }) }
+    let ranges: [u8] = match name {
+        "alnum" => "09AZaz"
+        "alpha" => "AZaz"
+        "ascii" => "\x00\x7f"
+        "blank" => "\t\t  "
+        "cntrl" => "\x00\x1f\x7f\x7f"
+        "digit" => "09"
+        "graph" => "!~"
+        "lower" => "az"
+        "print" => " ~"
+        "punct" => "!/:@[`{~"
+        "space" => "\t\r  "
+        "upper" => "AZ"
+        "word" => "09AZ__az"
+        "xdigit" => "09AFaf"
+        _ => fail Bad { msg: "invalid character class range" }
+    }
+    p.at = to + 2
+    p.add_class(mut set, ranges, negate)
+    true
+}
+
+/// `[...]`
+priv fn ReTree.bracket(mut p: ReTree) fails { Bad } {
+    let n: u32 = p.node(.Set)
+    let set: Vec<ReRange> = []
+    p.at += 1
+    let negate: bool = p.peek(0) == '^'
+    if negate { p.at += 1 }
+    let first: bool = true
+    while first || p.peek(0) != ']' {
+        first = false
+        if p.posix_class(mut set)? || p.class_escape(mut set)? { continue }
+        let lo: u32 = p.set_char()?
+        let hi: u32 = lo
+        if p.peek(0) == '-' && p.at + 1 < p.s.len() && p.peek(1) != ']' {
+            p.at += 1
+            hi = p.set_char()?
+            if hi < lo { fail Bad { msg: "invalid character class range" } }
+        }
+        if p.flags & RE_FOLD != 0 { re_add_folded(mut p.folds, mut set, lo, hi) } else { re_add(mut set, lo, hi) }
+    }
+    p.at += 1
+    re_clean(mut set)
+    p.nodes[n].set = if negate { re_negate(set) } else { set }
+    p.push(n)?
+}
+
+priv fn ReTree.set_char(mut p: ReTree) -> u32 fails { Bad } {
+    if p.at >= p.s.len() { fail Bad { msg: "missing closing ]" } }
+    let c: u32 = p.s[p.at]
+    if c == '\\' { return p.char_escape()? }
+    p.at += 1
+    c
+}
+
+// What is left of the tree has no needless repeats.
+
+priv fn ReTree.simplify(mut p: ReTree, n: u32) -> u32 {
+    for i in 0..p.nodes[n].subs.len() { p.nodes[n].subs[i] = p.simplify(p.nodes[n].subs[i]) }
+    let op: ReOp = p.nodes[n].op
+    if op < ReOp.Star || op > ReOp.Repeat { return n }
+    let sub: u32 = p.nodes[n].subs[0]
+    if op == ReOp.Repeat {
+        let min: u32 = p.nodes[n].min
+        let max: u32 = p.nodes[n].max
+        if max == 0 {
+            p.nodes[n] = ReNode {}
+            return n
+        }
+        if min == 1 && max == 1 { return sub }
+        if max == RE_NO_MAX && min == 0 { op = .Star }
+        else if max == RE_NO_MAX && min == 1 { op = .Plus }
+        else if min == 0 && max == 1 { op = .Quest }
+        p.nodes[n].op = op
+    }
+    if p.nodes[sub].op == ReOp.Empty { return sub }
+    let as_lazy: bool = (p.nodes[n].flags ^ p.nodes[sub].flags) & RE_LAZY == 0
+    if op != ReOp.Repeat && op == p.nodes[sub].op && as_lazy { return sub }
+    n
+}
