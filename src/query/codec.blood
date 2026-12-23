@@ -23,7 +23,13 @@ pub fn Eval.write(mut e: Eval, id: u32, how: How, mut out: std.bytes.Bytes)
         .Json => if !(e.kind(id) is .Scalar && how.unwrap) {
             let from: u64 = out.len()
             json.emit(e.t, e.src.view_of(), id, how.indent, mut out)?
-            if how.colors { add_colors(mut out, from) }
+            if how.colors { add_colors(mut out, from, how.format) }
+            return
+        }
+        .Toml => {
+            let from: u64 = out.len()
+            toml.emit(e.t, e.src.view_of(), id, mut out)?
+            if how.colors && !(e.kind(id) is .Scalar) { add_colors(mut out, from, how.format) }
             return
         }
         .Csv | .Tsv | .Props => if !(e.kind(id) is .Scalar) {
@@ -59,13 +65,13 @@ pub fn Eval.write_yaml(e: Eval, id: u32, how: How, mut out: std.bytes.Bytes) fai
     let from: u64 = out.len()
     yaml.emit(e.t, e.src.view_of(), id, how.look, mut out)?
     put_lead(mut out, e.text(e.t.extra(id).foot), how.no_doc, how.colors)
-    if how.colors { add_colors(mut out, from) }
+    if how.colors { add_colors(mut out, from, how.format) }
 }
 
-priv fn add_colors(mut out: std.bytes.Bytes, from: u64) {
+priv fn add_colors(mut out: std.bytes.Bytes, from: u64, format: Format) {
     let plain: Vec<u8> = out.view_range(from, out.len()).to_vec()
     out.truncate(from)
-    color.paint(plain, mut out)
+    if format == Format.Toml { toml.paint(plain, mut out) } else { color.paint(plain, mut out) }
 }
 
 /// Reads the first document in `x`, none when there is nothing. `first` is false for more input of `eval-all`.

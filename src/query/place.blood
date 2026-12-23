@@ -278,7 +278,7 @@ pub fn Eval.move_key_comment(mut e: Eval, id: u32) {
     theirs.line = yaml.Text {}
     e.t.set_extra(id, mine)
     e.t.set_extra(key, theirs)
-    e.t.nodes[id].style = yaml.FLOW
+    e.set_look(id, yaml.FLOW)
 }
 
 // `setpath` and `delpaths`

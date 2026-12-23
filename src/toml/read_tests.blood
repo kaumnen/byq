@@ -1,0 +1,67 @@
+namespace byq
+
+priv fn from_toml(doc: str) -> str needs { World, Posix, std.sys.Stdio } { converted(.Toml, .Yaml, doc) }
+
+test "toml values" {
+    provide { Sealed } {
+        assert from_toml("a = [1_0, 0xFf, 1.5e3, -inf, true, 1979-05-27T07:32:00Z]") ==
+            "a:\n  - 1_0\n  - 0xFf\n  - 1.5e3\n  - -inf\n  - true\n  - 1979-05-27T07:32:00Z\n"
+        assert from_toml("a = \"\\u00e9\\x41\"\nb = 'C:\\x'\nc = \"\"\"\nx \\\n   y\"\"\"\"") == "a: éA\nb: C:\\x\nc: x y\"\n"
+        assert from_toml("a = \"1\"") == "a: \"1\"\n"
+    }
+}
+
+test "toml that yq does not take" {
+    provide { Sealed } {
+        for v in ["0b1", "+nan", "01", "1__0", "9223372036854775808", "1979-05-27", "07:32:00", "1979-05-27T07:32:00", "\"\\q\"",
+            "\"\\ud800\"", "[1 2]", "[,]", "{ a = 1 # x\n}", "\"a\nb\"", "'\x01'", "1 2", ""] {
+            assert from_toml("a = $v\n") == "bad"
+        }
+        for doc in ["a", "[a", "[a]]", "[[a]", "a. = 1", "= 1", "[a] b = 1"] { assert from_toml(doc) == "bad" }
+    }
+}
+
+test "toml tables" {
+    provide { Sealed } {
+        assert from_toml("[a.b]\nc = 1\n[[l]]\nx.y = 1\n[l.z]\n[[l]]\n[a]\nd = 2\n") ==
+            "a:\n  b:\n    c: 1\n  d: 2\nl:\n  - x:\n      y: 1\n    z: {}\n  - {}\n"
+        assert from_toml("a = 1\n[[a]]\n") == "bad"
+        assert from_toml("a = 1\n[a]\nb = 1\n") == "bad"
+    }
+}
+
+test "toml tables that are there twice" {
+    provide { Sealed } {
+        // arrays grow and other values are replaced
+        assert from_toml("[a]\nb = [1]\nc = 1\n[a]\nb = [2]\nc = 2\n") == "a:\n  b:\n    - 1\n    - 2\n  c: 2\n"
+        assert from_toml("a = 1\na.b = 2\n") == "a: 1\n"
+        assert from_toml("a = [{b.c = 1, b.d = 2}]\n") == "a:\n  - b:\n      c: 1\n    b:\n      d: 2\n"
+        assert from_toml("a = {b.c = 1, b.d = 2}\n") == "a:\n  b:\n    d: 2\n"
+    }
+}
+
+test "toml keys that are patterns or indexes to yq" {
+    provide { Sealed } {
+        assert from_toml("ab = 1\nac = 2\nb = 3\n\"a*\" = 4\n") == "ab: 4\nac: 4\nb: 3\n"
+        assert from_toml("a = [1]\na.2 = 3\n") == "a:\n  - 1\n  - null\n  - 3\n"
+    }
+}
+
+test "toml comments" {
+    provide { Sealed } {
+        assert from_toml("# top\n\n# too\na = 1 # b\n[c] # gone\n# x\nd = 1\n# e\n[e]\n# gone\n") ==
+            "# top\n# too\na: 1 # b\nc:\n  d: 1\n  # x\ne: {\n  # e\n  # gone\n}\n"
+        assert from_toml("a = [ # one\n  # two\n  1, # three\n  2\n  # four\n]\n") == "a:\n  # one\n  - 1\n  # three\n  - 2\n"
+        assert converted(.Toml, .Yaml, "# only\n") == ""
+    }
+}
+
+test "a toml table with many keys" {
+    provide { Sealed } {
+        let doc: std.bytes.Bytes = std.bytes.Bytes.new()
+        let want: std.bytes.Bytes = std.bytes.Bytes.new()
+        for round in 1..3 { for i in 0..900 { doc.push_str("k$i = $round\n") } }
+        for i in 0..900 { want.push_str("k$i: 2\n") }
+        assert from_toml(doc.into_str_lossy()) == want.into_str_lossy()
+    }
+}

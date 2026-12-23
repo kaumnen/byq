@@ -1,0 +1,30 @@
+namespace byq
+
+priv fn to_toml(doc: str) -> str needs { World, Posix, std.sys.Stdio } { converted(.Yaml, .Toml, doc) }
+
+test "prints toml" {
+    provide { Sealed } {
+        // pairs first, a map with nothing but tables has no header
+        assert to_toml("a: {b: {c: 1}}\nl: [{x: 1}, {y: {z: 2}}]\ns: \"é\\t\\u200b\"\nn: ~\n\"x y\": [1, ~, {q: 1}]\n") ==
+            "s = \"é\\t\\u200b\"\n\"x y\" = [1, \"\", { q = 1 }]\n\n[a.b]\nc = 1\n\n[[l]]\nx = 1\n[[l]]\n\n[l.y]\nz = 2\n"
+        assert to_toml("a: &x [1]\nb: *x\n") == "a = [1]\nb = [1]\n"
+        assert to_toml("x") == "x\n"
+        assert to_toml("[1]") == "bad"
+    }
+}
+
+test "toml in color" {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    toml.paint("[a]\nb = [-1e-5, true] # c\n\"d\" = \"\\\"\"\n", mut out)
+    assert out.into_str_lossy().replace("\x1b", "^") ==
+        "^[33;1m[a]^[0;22m\n^[36mb^[0m = [^[95m-1e-5^[0m, ^[95mtrue^[0m] ^[90m# c^[0m\n^[32m\"d\"^[0m = ^[32m\"\\\"\"^[0m\n"
+}
+
+test "toml stays what it was" {
+    provide { Sealed } {
+        for doc in ["# a\nb = { c = 1, d = { e = 1979-05-27T07:32:00Z } }  # f\n\n# g\n[h]\n# i\nj = 0xFF\n[[h.k]]\nl = 1\n",
+            "a = [\n  # b\n  1,\n\n  2,\n]\n", "[a]\nb = [{ c = 1 }, { d = 2 }]\n"] {
+            assert converted(.Toml, .Toml, doc) == doc
+        }
+    }
+}

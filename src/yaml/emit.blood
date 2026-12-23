@@ -245,6 +245,8 @@ priv fn Printer.node(mut p: Printer, t: Tree, src: [u8], id: u32, mut out: std.b
         let v: [u8] = t.bytes(src, n.text)
         p.scan = scan_scalar(v)
         p.desolve(v, n)
+        // yq's empty tag
+        if p.tag >= TAG_OTHER && t.tags[p.tag - TAG_OTHER].len == 0 { p.tag = TAG_AUTO }
         check_anchor(t, src, p.anchor)?
         if p.scan & SCAN_ODD != 0 && !v.is_valid_utf8() { return p.binary(t, src, n, v, mut out)? }
         p.place_node(t, src, n, v, mut out)

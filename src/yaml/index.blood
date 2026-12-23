@@ -1,0 +1,104 @@
+/// Keys of maps that a reader still adds to.
+namespace byq.yaml
+
+/// Maps with more keys than this get an index.
+priv const FEW: u32 = 16
+
+pub struct Index {
+    /// keys by the hash of their map and text
+    priv slots: Vec<u32> = []
+    priv used: u64 = 0
+    /// the last child of maps that are in `slots`, and of lists
+    priv ends: Map<u32, u32>
+}
+
+@derive(Copy)
+pub struct Found {
+    /// 0 when the map has no such key
+    pub key: u32 = 0
+    /// the last child when there is no such key
+    pub last: u32 = 0
+}
+
+pub fn Index.new() -> Index { Index { ends: Map.new() } }
+
+pub fn Index.find(mut x: Index, t: Tree, src: [u8], map: u32, key: Text) -> Found {
+    let last: u32 = x.end_of(map)
+    if last != 0 { return Found { key: x.slots[x.slot(t, src, map, key)], last: last } }
+    let f: Found = Found { key: t.nodes[map].child }
+    let n: u32 = 0
+    while f.key != 0 {
+        if same_text(t, src, t.nodes[f.key].text, key) { return f }
+        f.last = t.nodes[f.key].next
+        f.key = t.nodes[f.last].next
+        n += 1
+    }
+    if n < FEW { return f }
+    let k: u32 = t.nodes[map].child
+    while k != 0 { x.insert(t, src, k); k = t.nodes[t.nodes[k].next].next }
+    x.ends.insert(map, f.last)
+    f
+}
+
+/// Adds a pair behind `last`, 0 when the map is empty.
+pub fn Index.add(mut x: Index, mut t: Tree, src: [u8], map: u32, last: u32, key: Text, value: u32) {
+    let tag: u16 = if key.len == 2 && t.bytes(src, key).eq("<<") { TAG_MERGE } else { TAG_STR }
+    let id: u32 = t.add(Node { text: key, tag: tag, parent: map, key: IS_KEY, next: value })
+    if last == 0 { t.nodes[map].child = id } else { t.nodes[last].next = id }
+    t.nodes[value].next = 0
+    t.nodes[value].parent = map
+    t.nodes[value].key = id
+    if x.end_of(map) != 0 {
+        x.insert(t, src, id)
+        x.ends.insert(map, value)
+    }
+}
+
+/// The last child when it is known, or 0.
+@inline
+pub fn Index.end_of(x: Index, id: u32) -> u32 { if x.ends.len() == 0 { 0 } else { x.ends.lookup(id) ?? 0 } }
+
+/// For lists.
+pub fn Index.set_end(mut x: Index, list: u32, last: u32) { x.ends.insert(list, last) }
+
+/// To call before a node gets other content.
+pub fn Index.forget(mut x: Index, mut t: Tree, id: u32) {
+    if x.end_of(id) == 0 { return }
+    x.ends.insert(id, 0)
+    if !(t.nodes[id].kind is .Map) { return }
+    // nobody finds the old keys then
+    let k: u32 = t.nodes[id].child
+    while k != 0 { t.nodes[k].parent = 0; k = t.nodes[t.nodes[k].next].next }
+}
+
+@inline
+priv fn same_text(t: Tree, src: [u8], a: Text, b: Text) -> bool { a.len == b.len && t.bytes(src, a).eq(t.bytes(src, b)) }
+
+/// Where a key is, or where it can go.
+priv fn Index.slot(x: Index, t: Tree, src: [u8], map: u32, key: Text) -> u64 {
+    let h: u64 = 0xcbf2_9ce4_8422_2325 ^ map.to_u64()
+    for c in t.bytes(src, key) { h = (h ^ c.to_u64()).wrapping_mul(0x100_0000_01b3) }
+    let mask: u64 = x.slots.len() - 1
+    let at: u64 = (h ^ (h >> 32)) & mask
+    while x.slots[at] != 0 {
+        let k: Node = t.nodes[x.slots[at]]
+        if k.parent == map && same_text(t, src, k.text, key) { break }
+        at = (at + 1) & mask
+    }
+    at
+}
+
+priv fn Index.insert(mut x: Index, t: Tree, src: [u8], key: u32) {
+    if x.used * 2 >= x.slots.len() {
+        let old: Vec<u32> = std.mem.take(mut x.slots)
+        x.slots = std.Vec.filled(std.num.max(old.len() * 2, 1024), 0u32)
+        for i in 0..old.len() {
+            if old[i] == 0 { continue }
+            let at: u64 = x.slot(t, src, t.nodes[old[i]].parent, t.nodes[old[i]].text)
+            x.slots[at] = old[i]
+        }
+    }
+    let at: u64 = x.slot(t, src, t.nodes[key].parent, t.nodes[key].text)
+    if x.slots[at] == 0 { x.used += 1 }
+    x.slots[at] = key
+}

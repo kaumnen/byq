@@ -57,7 +57,7 @@ pub fn Eval.traverse(mut e: Eval, c: Ctx, id: u32, s: Step, flags: u32) fails { 
 priv fn Eval.create(mut e: Eval, map: u32, key: u32, flags: u32) fails { Unsupported } {
     e.touch(map)?
     let w: Tail = e.tail(map)
-    if w.count == 0 { e.t.nodes[map].style = 0 }
+    if w.count == 0 { e.set_look(map, 0) }
     let null: yaml.Text = e.null
     let value: u32 = e.t.add(yaml.Node { text: null, tag: yaml.TAG_NULL })
     e.link_pair(mut w, key, value)

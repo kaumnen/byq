@@ -1,0 +1,426 @@
+/// Keys, values and comments.
+namespace byq.toml
+
+/// go-toml gives up at about the same depth.
+priv const MAX_LEVELS: u64 = 10000
+
+@inline
+priv fn byte_at(src: [u8], i: u64) -> u8 { if i < src.len { src[i] } else { 0 } }
+
+@inline
+priv fn skip_blanks(src: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < src.len && (src[i] == ' ' || src[i] == '\t') { i += 1 }
+    i
+}
+
+/// Blanks and line breaks.
+@inline
+priv fn skip_lines(src: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    loop {
+        let c: u8 = byte_at(src, i)
+        if c == ' ' || c == '\t' || c == '\n' { i += 1 }
+        else if c == '\r' && byte_at(src, i + 1) == '\n' { i += 2 }
+        else { return i }
+    }
+}
+
+@inline
+priv fn range(from: u64, to: u64) -> byq.yaml.Text { byq.yaml.Text { at: from.to_u32(), len: (to - from).to_u32() } }
+
+/// What the side buffer got since `start`.
+priv fn side_from(t: byq.yaml.Tree, start: u64) -> byq.yaml.Text {
+    byq.yaml.Text { at: start.to_u32() | byq.yaml.SIDE, len: (t.side.len() - start).to_u32() }
+}
+
+/// `key = value`, leaves the key in `path`.
+pub fn Reader.pair(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) -> u32 fails { byq.Bad, byq.Unsupported } {
+    r.key(src, mut t)?
+    r.sign(src, '=')?
+    r.at = skip_blanks(src, r.at)
+    let mark: u64 = r.made.len()
+    let value: u32 = r.value(src, mut t)?
+    r.settle(mut t, mark)
+    value
+}
+
+/// Reads a key and the blanks around it, adds its parts to `path`.
+pub fn Reader.key(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) fails { byq.Bad, byq.Unsupported } {
+    loop {
+        r.at = skip_blanks(src, r.at)
+        let part: byq.yaml.Text = r.key_part(src, mut t)?
+        r.path.push(part)
+        r.at = skip_blanks(src, r.at)
+        if byte_at(src, r.at) != '.' { return r.check_depth()? }
+        r.at += 1
+    }
+}
+
+/// Every key can have a list of tables around its map.
+priv fn Reader.check_depth(r: Reader) fails { byq.Unsupported } {
+    if (r.table.len() + r.path.len()) * 2 + r.arrays > MAX_LEVELS { fail byq.Unsupported { what: "TOML nested this deep" } }
+}
+
+priv fn Reader.key_part(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) -> byq.yaml.Text fails { byq.Bad } {
+    let c: u8 = byte_at(src, r.at)
+    if c != '"' && c != '\'' {
+        let from: u64 = r.at
+        while is_bare(byte_at(src, r.at)) { r.at += 1 }
+        if r.at == from { fail r.bad(src, "expected a key") }
+        return range(from, r.at)
+    }
+    let part: byq.yaml.Text = r.short_string(src, mut t, c)?
+    let b: [u8] = t.bytes(src, part)
+    if byq.is_glob(b) || b.eq("<<") { r.odd = true; r.tangled = true }
+    part
+}
+
+@inline
+priv fn is_bare(c: u8) -> bool {
+    let x: u8 = c | 0x20
+    (x >= 'a' && x <= 'z') || is_digit(c) || c == '-' || c == '_'
+}
+
+/// Adds a value as a node that has no place yet.
+priv fn Reader.value(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) -> u32 fails { byq.Bad, byq.Unsupported } {
+    let c: u8 = byte_at(src, r.at)
+    if c == '[' { return r.array(src, mut t)? }
+    if c == '{' { return r.inline_table(src, mut t)? }
+    let n: byq.yaml.Node = if c == '"' || c == '\'' {
+        let long: bool = byte_at(src, r.at + 1) == c && byte_at(src, r.at + 2) == c
+        let text: byq.yaml.Text = if long { r.long_string(src, mut t, c)? } else { r.short_string(src, mut t, c)? }
+        byq.yaml.Node { text: text, tag: byq.yaml.TAG_STR }
+    } else if c == 't' { byq.yaml.Node { text: r.word(src, "true")?, tag: byq.yaml.TAG_BOOL } }
+        else if c == 'f' { byq.yaml.Node { text: r.word(src, "false")?, tag: byq.yaml.TAG_BOOL } }
+        else if is_digit(c) && is_date(src, r.at) { r.date(src, mut t)? }
+        else { r.number(src)? }
+    t.add(n)
+}
+
+priv fn Reader.word(mut r: Reader, src: [u8], word: [u8]) -> byq.yaml.Text fails { byq.Bad } {
+    let from: u64 = r.at
+    for c in word {
+        if byte_at(src, r.at) != c { fail r.bad(src, "expected a value") }
+        r.at += 1
+    }
+    range(from, r.at)
+}
+
+priv fn Reader.array(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) -> u32 fails { byq.Bad, byq.Unsupported } {
+    let mark: u64 = r.made.len()
+    let seq: u32 = t.add(byq.yaml.Node { kind: .Seq, tag: byq.yaml.TAG_SEQ })
+    let last: u32 = 0
+    // only the first comment before an item stays
+    let note: byq.yaml.Text = byq.yaml.Text {}
+    let after: bool = false
+    r.arrays += 1
+    r.check_depth()?
+    r.at += 1
+    loop {
+        r.at = skip_lines(src, r.at)
+        let c: u8 = byte_at(src, r.at)
+        if c == ']' { break }
+        if c == '#' {
+            let text: byq.yaml.Text = r.comment(src)?
+            if note.len == 0 { note = text }
+            continue
+        }
+        if (c == ',') != after { fail r.bad(src, "expected ${if after { "a comma" } else { "a value" }} in an array") }
+        after = !after
+        if c == ',' { r.at += 1; continue }
+        let id: u32 = r.value(src, mut t)?
+        if note.len > 0 { t.set_extra(id, byq.yaml.Extra { head: note }); note = byq.yaml.Text {} }
+        add_item(mut t, seq, last, id)
+        last = id
+    }
+    r.at += 1
+    r.arrays -= 1
+    r.made.truncate(mark)
+    seq
+}
+
+priv fn Reader.inline_table(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) -> u32 fails { byq.Bad, byq.Unsupported } {
+    let map: u32 = t.add(byq.yaml.Node { kind: .Map, tag: byq.yaml.TAG_MAP, style: byq.yaml.INLINE })
+    let last: u32 = 0
+    let after: bool = false
+    let from: u64 = r.path.len()
+    r.at += 1
+    loop {
+        r.at = skip_lines(src, r.at)
+        let c: u8 = byte_at(src, r.at)
+        if c == '}' { break }
+        if c == '#' { fail r.bad(src, "yq takes no comments in inline tables") }
+        if (c == ',') != after { fail r.bad(src, "expected ${if after { "a comma" } else { "a key" }} in an inline table") }
+        after = !after
+        if c == ',' { r.at += 1; continue }
+        let value: u32 = r.pair(src, mut t)?
+        while r.path.len() > from + 1 {
+            let inner: u32 = r.make_map(mut t)
+            r.keys.add(mut t, src, inner, 0, r.path[r.path.len() - 1], value)
+            r.path.truncate(r.path.len() - 1)
+            value = inner
+        }
+        // here yq doesn't look if the key is there
+        if r.keys.find(t, src, map, r.path[from]).key != 0 { r.odd = true; r.tangled = true }
+        r.keys.add(mut t, src, map, last, r.path[from], value)
+        last = value
+        r.path.truncate(from)
+    }
+    r.at += 1
+    map
+}
+
+/// A map that a dotted key asks for.
+pub fn Reader.make_map(mut r: Reader, mut t: byq.yaml.Tree) -> u32 {
+    let id: u32 = t.add(byq.yaml.Node { kind: .Map, text: r.null })
+    r.made.push(id)
+    id
+}
+
+/// A table or a key takes the maps that were made since `mark`.
+pub fn Reader.settle(mut r: Reader, mut t: byq.yaml.Tree, mark: u64) {
+    for i in mark..r.made.len() {
+        // another value may be there by now
+        if t.nodes[r.made[i]].kind is .Map { t.nodes[r.made[i]].text = byq.yaml.Text {} }
+    }
+    r.made.truncate(mark)
+}
+
+// Numbers and dates.
+
+@inline
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// The end of digits with single underscores between them, `base` is 8, 10 or 16.
+priv fn Reader.digits(mut r: Reader, src: [u8], base: u8) fails { byq.Bad } {
+    let last: u8 = 0
+    loop {
+        let c: u8 = byte_at(src, r.at)
+        let fits: bool = is_digit(c) && c - '0' < base || base == 16 && c | 0x20 >= 'a' && c | 0x20 <= 'f'
+        if !fits && (c != '_' || last == '_' || last == 0) { break }
+        last = c
+        r.at += 1
+    }
+    if last == 0 || last == '_' { fail r.bad(src, "expected a digit") }
+}
+
+priv fn Reader.number(mut r: Reader, src: [u8]) -> byq.yaml.Node fails { byq.Bad } {
+    let from: u64 = r.at
+    let signed: bool = src.len > from && (src[from] == '+' || src[from] == '-')
+    if signed { r.at += 1 }
+    let first: u64 = r.at
+    let c: u8 = byte_at(src, first)
+    if c == 'i' || c == 'n' {
+        let text: byq.yaml.Text = r.word(src, if c == 'i' { "inf" } else { "nan" })?
+        if signed && c == 'n' { fail r.bad(src, "yq takes no sign before nan") }
+        return byq.yaml.Node { text: range(from, first + text.len.to_u64()), tag: byq.yaml.TAG_FLOAT }
+    }
+    if !is_digit(c) { fail r.bad(src, "expected a value") }
+    let x: u8 = byte_at(src, first + 1)
+    if c == '0' && (x == 'x' || x == 'o' || x == 'b') {
+        if signed { fail r.bad(src, "a number like this has no sign") }
+        if x == 'b' { fail r.bad(src, "yq can't read binary numbers") }
+        r.at += 2
+        r.digits(src, if x == 'x' { 16 } else { 8 })?
+        return r.checked(src, from, false)?
+    }
+    r.digits(src, 10)?
+    if c == '0' && r.at > first + 1 { fail r.bad(src, "a number can't start with zeros") }
+    let float: bool = false
+    if byte_at(src, r.at) == '.' {
+        r.at += 1
+        r.digits(src, 10)?
+        float = true
+    }
+    if byte_at(src, r.at) | 0x20 == 'e' {
+        r.at += 1
+        if byte_at(src, r.at) == '+' || byte_at(src, r.at) == '-' { r.at += 1 }
+        r.digits(src, 10)?
+        return r.checked(src, from, true)?
+    }
+    // it fits when it is short
+    if r.at - from > 18 { return r.checked(src, from, float)? }
+    byq.yaml.Node { text: range(from, r.at), tag: if float { byq.yaml.TAG_FLOAT } else { byq.yaml.TAG_INT } }
+}
+
+/// The number from `from` on, when Go can read it.
+priv fn Reader.checked(r: Reader, src: [u8], from: u64, float: bool) -> byq.yaml.Node fails { byq.Bad } {
+    let b: [u8] = src[from..r.at]
+    if float { if byq.go_parse_float(b) is .None { fail r.bad(src, "the number is too big") } }
+    else if byq.go_parse_int(b) is .None { fail r.bad(src, "the number is too big") }
+    byq.yaml.Node { text: range(from, r.at), tag: if float { byq.yaml.TAG_FLOAT } else { byq.yaml.TAG_INT } }
+}
+
+/// `12:` or `1234-`
+@inline
+priv fn is_date(src: [u8], at: u64) -> bool {
+    if !is_digit(byte_at(src, at + 1)) { return false }
+    let c: u8 = byte_at(src, at + 2)
+    c == ':' || (is_digit(c) && is_digit(byte_at(src, at + 3)) && byte_at(src, at + 4) == '-')
+}
+
+/// yq only takes dates with a time and a zone. Their tag is empty.
+priv fn Reader.date(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) -> byq.yaml.Node
+    fails { byq.Bad, byq.Unsupported } {
+    let from: u64 = r.at
+    loop {
+        let c: u8 = byte_at(src, r.at)
+        let part: bool = is_digit(c) || c == ':' || c == '-' || c == '+' || c == '.' || c | 0x20 == 'z' || c | 0x20 == 't'
+            || (c == ' ' && is_digit(byte_at(src, r.at + 1)))
+        if !part { break }
+        r.at += 1
+    }
+    if !byq.is_date_time(src[from..r.at]) { fail r.bad(src, "yq only takes dates like 2006-01-02T15:04:05Z") }
+    if r.no_tag == 0 {
+        r.no_tag = t.tag_id(src, "", byq.yaml.Text {})?
+    }
+    byq.yaml.Node { text: range(from, r.at), tag: r.no_tag }
+}
+
+// Text.
+
+/// Where a comment ends, or a string has something other than plain text: ascii without controls, quotes and `\`.
+@inline
+@overflow(wrap)
+priv fn plain_end(b: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < b.len {
+        if i + 32 <= b.len {
+            let v: simd<u8, 32> = std.simd.u8x32.load(b, i)
+            let m: u32 = ((v < 0x20u8) | (v >= 0x7fu8) | (v == '"') | (v == '\'') | (v == '\\')).bitmask()
+            if m == 0 { i += 32; continue }
+            return i + m.trailing_zeros().to_u64()
+        }
+        let c: u8 = b[i]
+        if c < 0x20 || c >= 0x7f || c == '"' || c == '\'' || c == '\\' { return i }
+        i += 1
+    }
+    b.len
+}
+
+/// Goes on to a byte that is `a`, `b` or a control other than a tab, or to the end of the input.
+priv fn Reader.text(mut r: Reader, src: [u8], a: u8, b: u8) -> u8 fails { byq.Bad } {
+    loop {
+        r.at = plain_end(src, r.at)
+        if r.at == src.len { return 0 }
+        let c: u8 = src[r.at]
+        if c == a || c == b || (c < 0x20 && c != '\t') { return c }
+        if c < 0x7f { r.at += 1; continue }
+        let from: u64 = r.at
+        while r.at < src.len && src[r.at] >= 0x80 { r.at += 1 }
+        if c == 0x7f || !src[from..r.at].is_valid_utf8() { fail r.bad(src, "a character that TOML does not allow") }
+    }
+}
+
+pub fn Reader.comment(mut r: Reader, src: [u8]) -> byq.yaml.Text fails { byq.Bad } {
+    let from: u64 = r.at
+    let c: u8 = r.text(src, '\n', '\n')?
+    if r.at < src.len && c != '\n' && !(c == '\r' && byte_at(src, r.at + 1) == '\n') {
+        fail r.bad(src, "a character that TOML does not allow")
+    }
+    range(from, r.at)
+}
+
+/// The backslash, or 0 for quotes in which it means nothing.
+@inline
+priv fn escape_of(quote: u8) -> u8 { if quote == '"' { '\\' } else { quote } }
+
+/// `"text"` or `'text'`. It stays in the input when it has no escapes.
+@inline
+priv fn Reader.short_string(mut r: Reader, src: [u8], mut t: byq.yaml.Tree, quote: u8) -> byq.yaml.Text
+    fails { byq.Bad } {
+    r.at += 1
+    let from: u64 = r.at
+    let start: u64 = t.side.len()
+    let done: u64 = from
+    loop {
+        let c: u8 = r.text(src, quote, escape_of(quote))?
+        if c == quote && r.at < src.len { break }
+        if c != '\\' { fail r.bad(src, "a string that does not end") }
+        t.side.push_bytes(src[done..r.at])
+        r.unescape(src, mut t.side)?
+        done = r.at
+    }
+    r.at += 1
+    if done == from { return range(from, r.at - 1) }
+    t.side.push_bytes(src[done..r.at - 1])
+    side_from(t, start)
+}
+
+/// A string in three quotes.
+priv fn Reader.long_string(mut r: Reader, src: [u8], mut t: byq.yaml.Tree, quote: u8) -> byq.yaml.Text
+    fails { byq.Bad } {
+    r.at += 3
+    if byte_at(src, r.at) == '\r' && byte_at(src, r.at + 1) == '\n' { r.at += 1 }
+    if byte_at(src, r.at) == '\n' { r.at += 1 }
+    let from: u64 = r.at
+    let start: u64 = t.side.len()
+    let done: u64 = from
+    loop {
+        let c: u8 = r.text(src, quote, escape_of(quote))?
+        if r.at == src.len { fail r.bad(src, "a string that does not end") }
+        if c == '\n' { r.at += 1; continue }
+        if c == '\r' && byte_at(src, r.at + 1) == '\n' { r.at += 2; continue }
+        if c == '\\' {
+            t.side.push_bytes(src[done..r.at])
+            if !r.skip_break(src)? { r.unescape(src, mut t.side)? }
+            done = r.at
+            continue
+        }
+        if c != quote { fail r.bad(src, "a character that TOML does not allow") }
+        let first: u64 = r.at
+        while byte_at(src, r.at) == quote { r.at += 1 }
+        let n: u64 = r.at - first
+        if n < 3 { continue }
+        if n > 5 { fail r.bad(src, "too many quotes at the end of a string") }
+        // the last three end the string
+        if done == from { return range(from, r.at - 3) }
+        t.side.push_bytes(src[done..r.at - 3])
+        return side_from(t, start)
+    }
+}
+
+/// A backslash at the end of a line hides the break and all space after it.
+priv fn Reader.skip_break(mut r: Reader, src: [u8]) -> bool fails { byq.Bad } {
+    let c: u8 = byte_at(src, r.at + 1)
+    if c != ' ' && c != '\t' && c != '\n' && c != '\r' { return false }
+    r.at = skip_blanks(src, r.at + 1)
+    if byte_at(src, r.at) == '\r' { r.at += 1 }
+    if byte_at(src, r.at) != '\n' { fail r.bad(src, "nothing can be escaped here") }
+    r.at = skip_lines(src, r.at)
+    true
+}
+
+/// Reads an escape and adds what it stands for.
+priv fn Reader.unescape(mut r: Reader, src: [u8], mut out: std.bytes.Bytes) fails { byq.Bad } {
+    let c: u8 = byte_at(src, r.at + 1)
+    r.at += 2
+    match c {
+        '"' | '\\' => out.push_byte(c)
+        'b' => out.push_byte(8)
+        'f' => out.push_byte(12)
+        'n' => out.push_byte('\n')
+        'r' => out.push_byte('\r')
+        't' => out.push_byte('\t')
+        'e' => out.push_byte(27)
+        'x' => r.unescape_hex(src, 2, mut out)?
+        'u' => r.unescape_hex(src, 4, mut out)?
+        'U' => r.unescape_hex(src, 8, mut out)?
+        _ => fail r.bad(src, "an escape that TOML does not know")
+    }
+}
+
+priv fn Reader.unescape_hex(mut r: Reader, src: [u8], digits: u64, mut out: std.bytes.Bytes) fails { byq.Bad } {
+    let v: u32 = 0
+    for _ in 0..digits {
+        let c: u8 = byte_at(src, r.at)
+        let x: u8 = c | 0x20
+        if is_digit(c) { v = v << 4 | (c - '0').to_u32() }
+        else if x >= 'a' && x <= 'f' { v = v << 4 | (x - 'a' + 10).to_u32() }
+        else { fail r.bad(src, "expected a hex digit") }
+        r.at += 1
+    }
+    if v > 0x10ffff || (v >= 0xd800 && v < 0xe000) { fail r.bad(src, "an escape that is not a character") }
+    let _: u64 = out.push_scalar(v)
+}

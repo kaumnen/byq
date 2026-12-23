@@ -32,7 +32,7 @@ test "what yq refuses and what byq can't do yet" {
         assert refuses("-o nope . x") == "bad"
         assert refuses("-e=maybe . x") == "bad"
         assert refuses("-o lua . x") == "unsupported"
-        assert refuses(". x.TOML") == "unsupported"
+        assert refuses(". x.TF") == "unsupported"
         assert refuses("-i . x") == "ok"
         assert refuses("-i . -") == "bad"
     }

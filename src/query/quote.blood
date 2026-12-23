@@ -1,0 +1,76 @@
+/// Go's `strconv.Quote`, `%q` in its formats.
+namespace byq
+
+/// Knows which characters Go shows as they are.
+pub struct Quoter { priv shown: Vec<ReRange> = [] }
+
+pub fn Quoter.new() -> Quoter { Quoter {} }
+
+/// `b` in double quotes, with escapes for what can't be seen.
+pub fn Quoter.push(mut q: Quoter, mut out: std.bytes.Bytes, b: [u8]) {
+    out.push_byte('"')
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < b.len {
+        let c: u8 = b[i]
+        if c >= 0x20 && c < 0x7f && c != '"' && c != '\\' { i += 1; continue }
+        let n: u64 = if c < 0x80 { 1 } else { std.num.max(quote_width(b, i), 1) }
+        if c >= 0x80 && n > 1 && q.is_shown(b[i..i + n]) { i += n; continue }
+        out.push_bytes(b[done..i])
+        quote_escape(mut out, b[i..i + n])
+        i += n
+        done = i
+    }
+    out.push_bytes(b[done..b.len])
+    out.push_byte('"')
+}
+
+/// Bytes of the character at `i`, 0 when it is not UTF-8.
+priv fn quote_width(b: [u8], i: u64) -> u64 {
+    let n: u64 = if b[i] >= 0xf0 { 4 } else if b[i] >= 0xe0 { 3 } else { 2 }
+    if i + n <= b.len && b[i..i + n].is_valid_utf8() { n } else { 0 }
+}
+
+priv fn quote_code(b: [u8]) -> u32 {
+    let v: u32 = b[0].to_u32() & (0xffu32 >> (b.len.to_u32() + 1))
+    for i in 1..b.len { v = v << 6 | (b[i] & 0x3f).to_u32() }
+    v
+}
+
+/// Go's `IsPrint` for a character that is not ascii: letters, marks, numbers, punctuation and symbols.
+priv fn Quoter.is_shown(mut q: Quoter, b: [u8]) -> bool {
+    let c: u32 = quote_code(b)
+    // most are in here
+    if c < 0x378 { return c > 0xa0 && c != 0xad }
+    if q.shown.len() == 0 {
+        for name in ["L", "M", "N", "P", "S"] {
+            if re_named_set(name) is .Some(s) { q.shown.append_copy(s) }
+        }
+        re_clean(mut q.shown)
+    }
+    re_has(q.shown, c)
+}
+
+@cold
+priv fn quote_escape(mut out: std.bytes.Bytes, b: [u8]) {
+    let c: u8 = b[0]
+    let short: u8 = match c {
+        '"' => '"'
+        '\\' => '\\'
+        7 => 'a'
+        8 => 'b'
+        9 => 't'
+        10 => 'n'
+        11 => 'v'
+        12 => 'f'
+        13 => 'r'
+        _ => 0
+    }
+    out.push_byte('\\')
+    if short != 0 { out.push_byte(short); return }
+    let v: u32 = if b.len == 1 { c.to_u32() } else { quote_code(b) }
+    let digits: u32 = if b.len == 1 { 2 } else if v < 0x10000 { 4 } else { 8 }
+    out.push_byte(if digits == 2 { 'x' } else if digits == 4 { 'u' } else { 'U' })
+    let hex: [u8] = "0123456789abcdef"
+    for i in 1..=digits { out.push_byte(hex[(v >> ((digits - i) * 4)) & 15]) }
+}

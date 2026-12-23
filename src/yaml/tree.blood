@@ -22,6 +22,10 @@ pub const FOLDED: u8 = 16
 pub const FLOW: u8 = 32
 /// any style that makes a scalar a string
 pub const QUOTED: u8 = 30
+/// `Node.style` has this too: a map that TOML gets as an inline table
+pub const INLINE: u8 = 64
+/// all but `INLINE`
+pub const LOOK: u8 = 63
 
 /// a plain scalar without a tag, `resolve` works out its type when someone asks
 pub const TAG_AUTO: u16 = 0

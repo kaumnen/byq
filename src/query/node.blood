@@ -347,6 +347,11 @@ pub fn Eval.freeze(mut e: Eval, id: u32) {
     e.shared.push(true)
 }
 
+/// Sets the style, `INLINE` stays what it was.
+pub fn Eval.set_look(mut e: Eval, id: u32, style: u8) {
+    e.t.nodes[id].style = e.t.nodes[id].style & yaml.INLINE | style & yaml.LOOK
+}
+
 /// To call before a node changes.
 @inline
 pub fn Eval.touch(e: Eval, id: u32) fails { Unsupported } {
@@ -380,9 +385,9 @@ pub fn Eval.update_attributes(mut e: Eval, id: u32, from: u32, flags: u32) fails
         n.text = yaml.Text {}
         n.kind = other.kind
     }
-    if flags & CLOBBER_TAGS != 0 || n.tag == 0 || e.is_core(n.tag) { n.tag = e.tag(from) }
+    if flags & CLOBBER_TAGS != 0 || e.is_core(n.tag) || e.tag_text(id).len == 0 { n.tag = e.tag(from) }
     if other.kind is .Alias { n.child = other.child }
-    if n.style == 0 { n.style = other.style }
+    n.style = (if n.style & yaml.LOOK == 0 { other.style } else { n.style }) & yaml.LOOK | other.style & yaml.INLINE
     e.t.nodes[id] = n
     if other.extra == 0 && (n.extra == 0 || flags & KEEP_ANCHOR != 0) { return }
     let theirs: yaml.Extra = e.t.extra(from)

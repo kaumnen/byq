@@ -173,14 +173,14 @@ priv fn Eval.add_lists(mut e: Eval, l: u32, r: u32) -> u32 {
     if e.is_null(r) { return new }
     if e.kind(r) is .Seq { e.add_all(mut w, r); return new }
     let item: u32 = e.copy_deep(r)
-    if first != 0 { e.t.nodes[item].style = e.t.nodes[first].style }
+    if first != 0 { e.set_look(item, e.t.nodes[first].style) }
     e.link_item(mut w, item)
     new
 }
 
 priv fn Eval.add_maps(mut e: Eval, l: u32, r: u32) -> u32 fails { Unsupported } {
     let new: u32 = e.copy_bare(l)
-    if e.first(l) == 0 { e.t.nodes[new].style = 0 }
+    if e.first(l) == 0 { e.set_look(new, 0) }
     let w: Tail = Tail { parent: new }
     e.add_all(mut w, l)
     let k: u32 = e.first(r)

@@ -1,0 +1,163 @@
+/// TOML to `Tree`. Ported from yq's decoder_toml.go, takes what version 2.4.3 of pelletier/go-toml takes.
+namespace byq.toml
+
+/// Reads the one document that a file has.
+pub struct Reader {
+    priv from: u64
+    priv at: u64
+    priv done: bool = false
+    priv root: u32 = 0
+    /// the map that takes the next pair: the root, or a table that gets its place when it is complete
+    priv open: u32 = 0
+    /// the open table starts with `[[`
+    priv is_list: bool = false
+    /// the path of the open table
+    priv table: Vec<byq.yaml.Text> = []
+    /// the keys that were read, a pair in an inline table has its own after those of the pair around it
+    priv path: Vec<byq.yaml.Text> = []
+    /// comments for what comes next
+    priv notes: Vec<byq.yaml.Text> = []
+    /// how many arrays are open
+    priv arrays: u64 = 0
+    /// maps that a dotted key made, they lose their text when a table takes them
+    priv made: Vec<u32> = []
+    /// "null", what yq leaves in such a map
+    priv null: byq.yaml.Text = byq.yaml.Text {}
+    /// yq's empty tag, for dates
+    priv no_tag: u16 = 0
+    /// some key means more to yq than its name, or is there twice
+    priv odd: bool = false
+    /// that key is in the value that was read
+    priv tangled: bool = false
+    priv keys: byq.yaml.Index
+}
+
+/// `from` is where the input starts.
+pub fn Reader.new(from: u64) -> Reader { Reader { from: from, at: from, keys: byq.yaml.Index.new() } }
+
+@derive(Copy)
+priv enum Line {
+    End
+    Comment { text: byq.yaml.Text }
+    Table { list: bool }
+    Pair { value: u32, note: byq.yaml.Text }
+}
+
+/// The root, `.None` when there are no keys or it was given out before.
+pub fn Reader.next(mut r: Reader, mut e: byq.Eval) -> Option<u32>
+    needs { byq.World } fails { byq.Bad, byq.Unsupported } {
+    if r.done { return .None }
+    r.done = true
+    r.null = e.null
+    r.root = e.t.add(byq.yaml.Node { kind: .Map, tag: byq.yaml.TAG_MAP })
+    r.open = r.root
+    let seen: bool = false
+    // the open table has a pair
+    let used: bool = true
+    loop {
+        let line: Line = r.line(e.src.view_of(), mut e.t)?
+        if line is .Comment(text) { r.notes.push(text); continue }
+        let pair: bool = match line { .Pair { .. } => true, _ => false }
+        if !seen || (!used && !pair) { r.add_notes(e.src.view_of(), mut e.t, r.open) }
+        if line is .End { break }
+        seen = true
+        match line {
+            .Table(list) => {
+                r.close(mut e)?
+                r.open = e.t.add(byq.yaml.Node { kind: .Map, tag: byq.yaml.TAG_MAP })
+                r.is_list = list
+                std.mem.swap(mut r.table, mut r.path)
+                r.add_notes(e.src.view_of(), mut e.t, r.open)
+                used = false
+            }
+            .Pair { value, note } => {
+                r.add_notes(e.src.view_of(), mut e.t, value)
+                if note.len > 0 { e.t.set_extra(value, byq.yaml.Extra { line: note, ..e.t.extra(value) }) }
+                r.put(mut e, value)?
+                used = true
+            }
+            _ => {}
+        }
+    }
+    r.close(mut e)?
+    if e.t.nodes[r.root].child == 0 { .None } else { .Some(r.root) }
+}
+
+/// Puts the open table where it belongs.
+priv fn Reader.close(mut r: Reader, mut e: byq.Eval) needs { byq.World } fails { byq.Bad, byq.Unsupported } {
+    if r.open == r.root { return }
+    std.mem.swap(mut r.table, mut r.path)
+    let table: u32 = r.open
+    r.open = r.root
+    r.settle(mut e.t, 0)
+    if r.is_list { r.put_item(mut e, table)? } else { r.put_table(mut e, table)? }
+    std.mem.swap(mut r.table, mut r.path)
+}
+
+/// Gives the comments that wait to a node, below those that it has.
+priv fn Reader.add_notes(mut r: Reader, src: [u8], mut t: byq.yaml.Tree, id: u32) {
+    if r.notes.len() == 0 { return }
+    let x: byq.yaml.Extra = t.extra(id)
+    if x.head.len == 0 && r.notes.len() == 1 { x.head = r.notes[0] } else {
+        let all: std.bytes.Bytes = std.bytes.Bytes.new()
+        all.push_bytes(t.bytes(src, x.head))
+        for i in 0..r.notes.len() {
+            if all.len() > 0 { all.push_byte('\n') }
+            all.push_bytes(t.bytes(src, r.notes[i]))
+        }
+        x.head = t.keep(all.view_of())
+    }
+    t.set_extra(id, x)
+    r.notes.clear()
+}
+
+/// The next line that is not empty.
+priv fn Reader.line(mut r: Reader, src: [u8], mut t: byq.yaml.Tree) -> Line fails { byq.Bad, byq.Unsupported } {
+    r.at = skip_lines(src, r.at)
+    if r.at == src.len { return .End }
+    r.path.clear()
+    if src[r.at] == '#' {
+        let text: byq.yaml.Text = r.comment(src)?
+        r.line_end(src)?
+        return .Comment(text)
+    }
+    if src[r.at] != '[' {
+        let value: u32 = r.pair(src, mut t)?
+        let note: byq.yaml.Text = r.after(src)?
+        return .Pair { value, note }
+    }
+    let list: bool = byte_at(src, r.at + 1) == '['
+    r.at += if list { 2 } else { 1 }
+    r.key(src, mut t)?
+    r.sign(src, ']')?
+    if list { r.sign(src, ']')? }
+    r.after(src)?
+    .Table(list)
+}
+
+/// What may follow on the same line: a comment.
+priv fn Reader.after(mut r: Reader, src: [u8]) -> byq.yaml.Text fails { byq.Bad } {
+    r.at = skip_blanks(src, r.at)
+    let note: byq.yaml.Text = if byte_at(src, r.at) == '#' { r.comment(src)? } else { byq.yaml.Text {} }
+    r.line_end(src)?
+    note
+}
+
+priv fn Reader.line_end(mut r: Reader, src: [u8]) fails { byq.Bad } {
+    if r.at == src.len { return }
+    if src[r.at] == '\r' { r.at += 1 }
+    if byte_at(src, r.at) != '\n' { fail r.bad(src, "expected the end of the line") }
+    r.at += 1
+}
+
+pub fn Reader.sign(mut r: Reader, src: [u8], c: u8) fails { byq.Bad } {
+    if byte_at(src, r.at) != c { fail r.bad(src, "unexpected character after a key") }
+    r.at += 1
+}
+
+@cold
+pub fn Reader.bad(r: Reader, src: [u8], what: str) -> byq.Bad {
+    let line: u64 = 1
+    for i in r.from..std.num.min(r.at, src.len) { if src[i] == '\n' { line += 1 } }
+    byq.Bad { msg: "TOML line $line: $what" }
+}

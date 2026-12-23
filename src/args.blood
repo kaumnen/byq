@@ -100,6 +100,7 @@ priv fn known_format(v: str) -> Option<Format> {
     match v {
         "yaml" | "y" | "yml" => .Some(.Yaml)
         "json" | "j" => .Some(.Json)
+        "toml" => .Some(.Toml)
         "props" | "p" | "properties" => .Some(.Props)
         "csv" | "c" => .Some(.Csv)
         "tsv" | "t" => .Some(.Tsv)
@@ -113,7 +114,7 @@ priv fn known_format(v: str) -> Option<Format> {
 
 priv fn is_other_format(v: str) -> bool {
     match v {
-        "kyaml" | "ky" | "toml" | "hcl" | "h" | "tf" | "shell" | "s" | "sh" | "lua" | "l"
+        "kyaml" | "ky" | "hcl" | "h" | "tf" | "shell" | "s" | "sh" | "lua" | "l"
         | "ini" | "i" => true
         _ => false
     }

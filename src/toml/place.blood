@@ -1,0 +1,236 @@
+/// Puts values and tables where their keys say, the way yq does it with its own operators.
+namespace byq.toml
+
+/// What a path leads to.
+@derive(Copy)
+priv enum Spot {
+    /// nothing is there yet, the last key goes in this map
+    New { map: u32, last: u32 }
+    Old { id: u32 }
+    /// it goes through a value that has no keys, yq drops what should go there
+    Lost
+    /// through an array by its index
+    Odd
+}
+
+priv fn add_item(mut t: byq.yaml.Tree, seq: u32, last: u32, id: u32) {
+    let index: u32 = if last == 0 { 0 } else { byq.index_of(t.nodes[last].key) + 1 }
+    if last == 0 { t.nodes[seq].child = id } else { t.nodes[last].next = id }
+    t.nodes[id].next = 0
+    t.nodes[id].parent = seq
+    t.nodes[id].key = byq.NEW_INDEX | index
+}
+
+/// The last item, 0 when there is none.
+priv fn Reader.last_item(mut r: Reader, t: byq.yaml.Tree, seq: u32) -> u32 {
+    let last: u32 = r.keys.end_of(seq)
+    if last != 0 { return last }
+    last = t.nodes[seq].child
+    if last != 0 { while t.nodes[last].next != 0 { last = t.nodes[last].next } }
+    last
+}
+
+/// Follows `path`, makes the maps on the way to its last key. `header` is for the path of a table: that goes into the last
+/// item of every array.
+priv fn Reader.walk(mut r: Reader, mut t: byq.yaml.Tree, src: [u8], from: u32, header: bool) -> Spot {
+    let at: u32 = from
+    let n: u64 = r.path.len()
+    for i in 0..n {
+        let f: byq.yaml.Found = r.keys.find(t, src, at, r.path[i])
+        if f.key == 0 {
+            for k in i..n - 1 {
+                let map: u32 = r.make_map(mut t)
+                r.keys.add(mut t, src, at, f.last, r.path[k], map)
+                at = map
+                f.last = 0
+            }
+            if from == r.root { r.made.clear() }
+            return .New { map: at, last: f.last }
+        }
+        at = t.nodes[f.key].next
+        if i == n - 1 { break }
+        if header && t.nodes[at].kind is .Seq {
+            let last: u32 = r.last_item(t, at)
+            if last != 0 { at = last }
+        }
+        match t.nodes[at].kind {
+            .Map => {}
+            .Scalar if t.nodes[at].tag != byq.yaml.TAG_NULL => return .Lost
+            _ => return .Odd
+        }
+    }
+    .Old(at)
+}
+
+/// Puts a value below the open table or the root. yq's `DeeplyAssign`
+pub fn Reader.put(mut r: Reader, mut e: byq.Eval, value: u32) needs { byq.World } fails { byq.Bad, byq.Unsupported } {
+    if r.tangled { r.tangled = false; untangle(mut e, value)? }
+    r.assign(mut e, r.open, value, false)?
+}
+
+pub fn Reader.put_table(mut r: Reader, mut e: byq.Eval, table: u32)
+    needs { byq.World } fails { byq.Bad, byq.Unsupported } {
+    r.assign(mut e, r.root, table, true)?
+}
+
+priv fn Reader.assign(mut r: Reader, mut e: byq.Eval, from: u32, value: u32, header: bool)
+    needs { byq.World } fails { byq.Bad, byq.Unsupported } {
+    let map: bool = e.kind(value) is .Map
+    if !r.odd {
+        match r.walk(mut e.t, e.src.view_of(), from, header) {
+            .New { map, last } => return r.keys.add(mut e.t, e.src.view_of(), map, last, r.path[r.path.len() - 1], value)
+            .Lost => return
+            .Old(id) => {
+                if !map { return r.replace(mut e.t, id, value) }
+                if !(e.kind(id) is .Map) && !e.is_null(id) { fail byq.Bad { msg: "a TOML table in the place of another value" } }
+                return r.merge(mut e.t, e.src.view_of(), id, value)?
+            }
+            .Odd => r.odd = true
+        }
+    }
+    let ids: Vec<u32> = r.search(mut e, from, header)?
+    for i in 0..ids.len() {
+        let new: u32 = if map { e.multiply(byq.Ctx {}, ids[i], value, byq.APPEND | byq.NO_ALIAS)? } else { value }
+        e.update(ids[i], new, 0)?
+    }
+}
+
+/// Adds a table to the list at its path.
+pub fn Reader.put_item(mut r: Reader, mut e: byq.Eval, table: u32)
+    needs { byq.World } fails { byq.Bad, byq.Unsupported } {
+    let list: u32 = e.t.add(byq.yaml.Node { kind: .Seq, tag: byq.yaml.TAG_SEQ })
+    if !r.odd {
+        match r.walk(mut e.t, e.src.view_of(), r.root, true) {
+            .New { map, last } => {
+                add_item(mut e.t, list, 0, table)
+                r.keys.set_end(list, table)
+                return r.keys.add(mut e.t, e.src.view_of(), map, last, r.path[r.path.len() - 1], list)
+            }
+            .Lost => return
+            .Old(id) => if e.kind(id) is .Seq {
+                let last: u32 = r.last_item(e.t, id)
+                add_item(mut e.t, id, last, table)
+                r.keys.set_end(id, table)
+                return
+            }
+            .Odd => {}
+        }
+        r.odd = true
+    }
+    add_item(mut e.t, list, 0, table)
+    let ids: Vec<u32> = r.search(mut e, r.root, true)?
+    for id in ids {
+        if e.is_null(id) { e.update(id, list, 0)?; continue }
+        if !(e.kind(id) is .Seq) { fail byq.Bad { msg: "a list of TOML tables in the place of another value" } }
+        let w: byq.Tail = e.tail(id)
+        e.add_item(mut w, table)
+    }
+}
+
+/// `value` comes later in the file and replaces what is in `id`. yq's `UpdateFrom`
+priv fn Reader.replace(mut r: Reader, mut t: byq.yaml.Tree, id: u32, value: u32) {
+    r.keys.forget(mut t, id)
+    let n: byq.yaml.Node = t.nodes[value]
+    t.nodes[id].text = n.text
+    t.nodes[id].child = n.child
+    replace_look(mut t, id, value)
+    let k: u32 = n.child
+    while k != 0 { t.nodes[k].parent = id; k = t.nodes[k].next }
+}
+
+/// Kind, tag and comments
+priv fn replace_look(mut t: byq.yaml.Tree, id: u32, value: u32) {
+    let n: byq.yaml.Node = t.nodes[value]
+    t.nodes[id].kind = n.kind
+    t.nodes[id].tag = n.tag
+    t.nodes[id].style = n.style
+    if n.extra == 0 { return }
+    let theirs: byq.yaml.Extra = t.extra(value)
+    let mine: byq.yaml.Extra = t.extra(id)
+    if theirs.head.len > 0 { mine.head = theirs.head }
+    if theirs.line.len > 0 { mine.line = theirs.line }
+    t.set_extra(id, mine)
+}
+
+/// Merges a map into a node: arrays grow, other values are replaced. yq's `mergeObjects`
+priv fn Reader.merge(mut r: Reader, mut t: byq.yaml.Tree, src: [u8], id: u32, map: u32) fails { byq.Bad } {
+    if !(t.nodes[id].kind is .Map) {
+        r.keys.forget(mut t, id)
+        t.nodes[id].child = 0
+        t.nodes[id].text = byq.yaml.Text {}
+    }
+    replace_look(mut t, id, map)
+    let k: u32 = t.nodes[map].child
+    while k != 0 {
+        let v: u32 = t.nodes[k].next
+        let next: u32 = t.nodes[v].next
+        let f: byq.yaml.Found = r.keys.find(t, src, id, t.nodes[k].text)
+        if f.key == 0 { r.keys.add(mut t, src, id, f.last, t.nodes[k].text, v) }
+        else { r.merge_value(mut t, src, t.nodes[f.key].next, v)? }
+        k = next
+    }
+}
+
+priv fn Reader.merge_value(mut r: Reader, mut t: byq.yaml.Tree, src: [u8], id: u32, value: u32) fails { byq.Bad } {
+    let kind: byq.yaml.Kind = t.nodes[value].kind
+    if kind is .Map { return r.merge(mut t, src, id, value)? }
+    if kind is .Scalar || t.nodes[id].tag == byq.yaml.TAG_NULL { return r.replace(mut t, id, value) }
+    if !(t.nodes[id].kind is .Seq) { fail byq.Bad { msg: "a TOML array in the place of another value" } }
+    let last: u32 = r.last_item(t, id)
+    let k: u32 = t.nodes[value].child
+    while k != 0 {
+        let next: u32 = t.nodes[k].next
+        add_item(mut t, id, last, k)
+        last = k
+        k = next
+    }
+    if last != 0 { r.keys.set_end(id, last) }
+}
+
+// With the operators, for documents that need it.
+
+/// Every inline table goes through yq's `*`, only those right in an array don't.
+priv fn untangle(mut e: byq.Eval, id: u32) needs { byq.World } fails { byq.Bad, byq.Unsupported } {
+    let map: bool = e.kind(id) is .Map
+    let k: u32 = e.first(id)
+    while k != 0 {
+        let v: u32 = if map { e.next(k) } else { k }
+        untangle(mut e, v)?
+        if map && is_inline(e.t, v) {
+            let null: u32 = e.t.add(byq.yaml.Node { tag: byq.yaml.TAG_NULL })
+            let new: u32 = e.multiply(byq.Ctx {}, null, v, byq.APPEND | byq.NO_ALIAS)?
+            e.t.nodes[v].child = 0
+            e.update(v, new, 0)?
+        }
+        k = e.next(v)
+    }
+}
+
+/// All that `path` leads to.
+priv fn Reader.search(r: Reader, mut e: byq.Eval, from: u32, header: bool) -> Vec<u32>
+    fails { byq.Bad, byq.Unsupported } {
+    let steps: Vec<byq.Step> = []
+    let n: u64 = r.path.len()
+    for i in 0..n {
+        steps.push(byq.Step { text: r.path[i] })
+        if !header || i == n - 1 { continue }
+        let ids: Vec<u32> = search_steps(mut e, from, steps, byq.NO_CREATE)?
+        if ids.len() > 0 && e.kind(ids[0]) is .Seq && e.count(ids[0]) > 0 {
+            steps.push(byq.Step { is_int: true, num: e.count(ids[0]).to_i64() - 1 })
+        }
+    }
+    search_steps(mut e, from, steps, 0)?
+}
+
+priv fn search_steps(mut e: byq.Eval, from: u32, steps: Vec<byq.Step>, flags: u32) -> Vec<u32>
+    fails { byq.Bad, byq.Unsupported } {
+    let ids: Vec<u32> = [from]
+    for s in 0..steps.len() {
+        let mark: u64 = e.pool.len()
+        for i in 0..ids.len() { e.traverse(byq.Ctx {}, ids[i], steps[s], flags)? }
+        ids.clear()
+        for i in mark..e.pool.len() { ids.push(e.pool[i]) }
+        e.pool.truncate(mark)
+    }
+    ids
+}
