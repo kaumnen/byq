@@ -1,0 +1,295 @@
+# Formats
+
+uq picks the format by the name of the first file and prints the same one. `-p` sets what it reads, `-o` what it prints.
+
+| | name | files | read | write |
+|---|---|---|:-:|:-:|
+| [yaml](#yaml) | `yaml`, `y` | `.yaml`, `.yml` | ✓ | ✓ |
+| [kyaml](#kyaml) | `kyaml`, `ky` | | ✓ | ✓ |
+| [json](#json) | `json`, `j` | `.json` | ✓ | ✓ |
+| [xml](#xml) | `xml`, `x` | `.xml` | ✓ | ✓ |
+| [toml](#toml) | `toml` | `.toml` | ✓ | ✓ |
+| [ini](#ini) | `ini` | `.ini` | ✓ | ✓ |
+| [properties](#properties) | `props`, `p` | `.properties` | ✓ | ✓ |
+| [csv and tsv](#csv-and-tsv) | `csv`, `c`, `tsv`, `t` | `.csv`, `.tsv` | ✓ | ✓ |
+| [lua](#lua) | `lua`, `l` | `.lua` | ✓ | ✓ |
+| [base64 and uri](#base64-and-uri) | `base64`, `base64url`, `uri` | | ✓ | ✓ |
+| [shell](#shell) | `shell`, `s` | | | ✓ |
+| [hcl](#hcl) | `hcl` | `.hcl`, `.tf` | not yet | ✓ |
+
+Most examples use this file:
+
+```yaml app.yaml
+name: shop
+db:
+  host: localhost # only for tests
+  ports: [5432, 5433]
+```
+
+## Yaml
+
+Comments, anchors, quotes and the order of keys stay as they are. The indentation is made the same everywhere, `-I` sets how wide it is and `-c` doesn't indent lists below their key. `-P` prints everything in the usual block style.
+
+```sh
+uq -P app.yaml
+```
+
+```yaml
+name: shop
+db:
+  host: localhost # only for tests
+  ports:
+    - 5432
+    - 5433
+```
+
+## Kyaml
+
+The strict yaml that Kubernetes tools can print. All strings have quotes, so nothing is taken for a number or a boolean by accident.
+
+```sh
+uq -o kyaml app.yaml
+```
+
+```yaml
+{
+  name: "shop",
+  db: {
+    host: "localhost", # only for tests
+    ports: [
+      5432,
+      5433,
+    ],
+  },
+}
+```
+
+## Json
+
+```sh
+uq -o json app.yaml
+```
+
+```json
+{
+  "name": "shop",
+  "db": {
+    "host": "localhost",
+    "ports": [
+      5432,
+      5433
+    ]
+  }
+}
+```
+
+`-I 0` prints one line for each result.
+
+```sh
+uq -o json -I 0 '.db' app.yaml
+```
+
+```json
+{"host":"localhost","ports":[5432,5433]}
+```
+
+## Xml
+
+Attributes get a `+@` in front of their name. The text of an element that has attributes too is `+content`. Elements that come more than once become a list.
+
+```xml shop.xml
+<shop open="yes">
+  <item id="1">apple</item>
+  <item id="2">pear</item>
+</shop>
+```
+
+```sh
+uq -o yaml shop.xml
+```
+
+```yaml
+shop:
+  +@open: yes
+  item:
+    - +content: apple
+      +@id: "1"
+    - +content: pear
+      +@id: "2"
+```
+
+```sh
+uq '.shop.item[0].+content = "plum"' shop.xml
+```
+
+```xml
+<shop open="yes">
+  <item id="1">plum</item>
+  <item id="2">pear</item>
+</shop>
+```
+
+The `--xml-...` flags change these names and what is kept.
+
+## Toml
+
+Comments stay here too.
+
+```toml app.toml
+title = "shop"
+
+[db]
+host = "localhost" # only for tests
+port = 5432
+```
+
+```sh
+uq '.db.port = 5433' app.toml
+```
+
+```toml
+title = "shop"
+
+[db]
+host = "localhost"  # only for tests
+port = 5433
+```
+
+## Ini
+
+Sections become maps. All values are strings.
+
+```ini app.ini
+name = shop
+
+[db]
+host = localhost
+port = 5432
+```
+
+```sh
+uq -o json app.ini
+```
+
+```json
+{
+  "name": "shop",
+  "db": {
+    "host": "localhost",
+    "port": "5432"
+  }
+}
+```
+
+## Properties
+
+```sh
+uq -o props app.yaml
+```
+
+```properties
+name = shop
+
+# only for tests
+db.host = localhost
+db.ports.0 = 5432
+db.ports.1 = 5433
+```
+
+`--properties-array-brackets` writes `ports[0]`, `--properties-separator` changes the ` = `.
+
+## Csv and tsv
+
+The first row has the names. Each other row becomes a map.
+
+```csv people.csv
+name,age
+ana,31
+ben,25
+```
+
+```sh
+uq -o yaml people.csv
+```
+
+```yaml
+- name: ana
+  age: 31
+- name: ben
+  age: 25
+```
+
+```sh
+uq 'map(select(.age > 30))' people.csv
+```
+
+```csv
+name,age
+ana,31
+```
+
+Csv can be made from a list of maps or a list of lists. `--csv-separator` sets another character.
+
+## Lua
+
+```sh
+uq -o lua app.yaml
+```
+
+```lua
+return {
+	["name"] = "shop";
+	["db"] = {
+		["host"] = "localhost"; -- only for tests
+		["ports"] = {
+			5432,
+			5433,
+		};
+	};
+};
+```
+
+Files that only have data can be read, files with code in them can't.
+
+## Base64 and uri
+
+They read and write one string.
+
+```sh
+uq -o base64 '.name' app.yaml
+```
+
+```text
+c2hvcA==
+```
+
+## Shell
+
+One variable for each value, ready for `eval`.
+
+```sh
+uq -o shell app.yaml
+```
+
+```ini
+name=shop
+db_host=localhost
+db_ports_0=5432
+db_ports_1=5433
+```
+
+## Hcl
+
+uq can write hcl, but not read it yet. Strings without quotes in yaml have none in hcl either, so give them some first:
+
+```sh
+uq -o hcl '(.. | select(tag == "!!str")) style = "double"' app.yaml
+```
+
+```hcl
+name = "shop"
+db {
+  host = "localhost"
+  ports = [5432, 5433]
+}
+```
