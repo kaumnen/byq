@@ -101,7 +101,7 @@ test "merged keys from other documents" {
     provide { Sealed } {
         let doc: str = "a: &a {x: 1}\nb: &b {x: 2}\nc: {<<: [*a, *b]}\n"
         assert answer(".c.x", doc) == "2\n"
-        assert answer("[.[] | split_doc] | .[2].x", doc) == "2\n"
-        assert answer(".[] | split_doc | .x", doc) == "1\n---\n2\n---\n1\n2\n"
+        assert answer("[.[] | split_doc] | .[2].x", doc) == "1\n---\n2\n"
+        assert answer(".[] | split_doc | .x", doc) == "1\n---\n2\n---\n1\n---\n2\n"
     }
 }
