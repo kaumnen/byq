@@ -1,12 +1,34 @@
+/// Operators byq can't run yet.
 namespace byq
 
-priv fn todo(x: Exp) -> Ctx fails { Unsupported } { fail Unsupported { what: "this operator" } }
+priv fn todo() -> Ctx fails { Unsupported } { fail Unsupported { what: "this operator" } }
 
-priv fn run_math(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo(x)? }
-priv fn run_text(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo(x)? }
-priv fn run_io(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo(x)? }
+// math.blood
+
+priv fn run_math(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo()? }
+
+/// `calc` for `Compare`, `Add`, `Subtract`, `Divide` and `Modulo`
 priv fn calc_more(mut e: Eval, c: Ctx, x: Exp, l: u32, r: u32) -> u32 needs { World } fails { Bad, Unsupported } {
     fail Unsupported { what: "this operator" }
 }
+
+/// yq's `multiplyScalars`
 priv fn calc_times(mut e: Eval, l: u32, r: u32) -> u32 fails { Bad, Unsupported } { fail Unsupported { what: "`*`" } }
+
+/// yq's `add`
 priv fn calc_add(mut e: Eval, c: Ctx, l: u32, r: u32) -> u32 fails { Bad, Unsupported } { fail Unsupported { what: "`+`" } }
+
+// io.blood
+
+/// `Env`, `EnvSubst`, `Load`, `LoadString`, `System`
+priv fn run_io(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo()? }
+
+// match.blood
+
+/// `Test`, `Match`, `Capture`, `Substitute`
+priv fn run_match(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo()? }
+
+// codec.blood
+
+/// `Encode`, `Decode`
+priv fn run_codec(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo()? }

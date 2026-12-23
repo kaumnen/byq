@@ -1,0 +1,64 @@
+namespace byq
+
+/// Nothing outside of the test.
+priv bundle Sealed = {
+    std.sys.Env.Empty, std.sys.Fs.Empty, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed, std.sys.Stdio.Null
+}
+
+/// The results of `expr` on a document, or `bad` or `unsupported`.
+priv fn answer(expr: str, doc: str) -> str needs { World, std.sys.Stdio } {
+    let w: Work = Work { e: Eval.new(), p: Printer.new() }
+    let o: Opts = Opts { files: ["x.yml"] }
+    try {
+        w.exp = w.e.parse(expr)?
+        w.e.files.push("x.yml")
+        file(mut w, std.slice.to_vec(doc), 0, o)?
+        w.p.out.into_str_lossy()
+    } catch {
+        Bad { .. } => "bad"
+        Unsupported { .. } => "unsupported"
+        _ => "io"
+    }
+}
+
+test "finds nodes" {
+    provide { Sealed } {
+        let doc: str = "a: {b: 1, c: [x, y]}\nab: 2\n"
+        assert answer(".a.b", doc) == "1\n"
+        assert answer(".a.c[-1], .a.c[5]", doc) == "y\nnull\n"
+        assert answer(".a.*", doc) == "1\n[x, y]\n"
+        assert answer(".a.c[0:1]", doc) == "- x\n"
+        assert answer(".a.c.b", doc) == "bad"
+        assert answer(".x[0].y = 1 | .x", doc) == "- y: 1\n"
+    }
+}
+
+test "keys of merged maps" {
+    provide { Sealed } {
+        let doc: str = "a: &a {x: 1, y: 2}\nb: {y: 3, <<: *a}\n"
+        assert answer(".b.y, .b.x", doc) == "2\n1\n"
+        assert answer("explode(.b) | .b", doc) == "{y: 2, x: 1}\n"
+    }
+}
+
+test "assignment" {
+    provide { Sealed } {
+        assert answer(".a = .b", "a: 1 # one\nb: {c: 2}\n") == "a: {c: 2} # one\nb: {c: 2}\n"
+        assert answer(".[] |= {\"v\": .}", "a: 1\n") == "a:\n  v: 1\n"
+        assert answer("del(.a[1], .b)", "a: [1, 2, 3]\nb: 1\n") == "a: [1, 3]\n"
+        assert answer("(.a, .b) = 5", "c: 1\n") == "c: 1\na: 5\nb: 5\n"
+    }
+}
+
+test "a change of a copy leaves the document alone" {
+    provide { Sealed } {
+        assert answer(".a as $$x | .a = 2 | $$x", "a: 1\n") == "1\n"
+        assert answer(".a ref $$x | $$x = 2 | .a", "a: 1\n") == "2\n"
+    }
+}
+
+test "sorting mixes numbers and text like go" {
+    provide { Sealed } {
+        assert answer("sort", "[10, \"9\", 2, true, null, a]\n") == "[null, true, 2, 10, \"9\", a]\n"
+    }
+}

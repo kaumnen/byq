@@ -157,9 +157,10 @@ pub fn run(mut e: Eval, c: Ctx, id: u32) -> Ctx needs { World } fails { Bad, Uns
         .Contains | .Map | .Filter | .MapValues | .Pick | .Omit | .ToEntries | .FromEntries | .WithEntries | .Pivot
         | .Unique | .UniqueBy | .GroupBy | .Flatten | .Sort | .SortBy | .SortKeys | .First | .Reverse
         | .Shuffle => run_list(mut e, c, x)?
-        .Interpolate | .Join | .Substitute | .Match | .Capture | .Test | .StartsWith | .EndsWith | .Split | .ChangeCase
-        | .Trim | .ToString => run_text(mut e, c, x)?
-        .Encode | .Decode | .Env | .EnvSubst | .Load | .LoadString | .System => run_io(mut e, c, x)?
+        .Interpolate | .Join | .StartsWith | .EndsWith | .Split | .ChangeCase | .Trim | .ToString => run_text(mut e, c, x)?
+        .Substitute | .Match | .Capture | .Test => run_match(mut e, c, x)?
+        .Env | .EnvSubst | .Load | .LoadString | .System => run_io(mut e, c, x)?
+        .Encode | .Decode => run_codec(mut e, c, x)?
     }
 }
 

@@ -1,0 +1,70 @@
+/// Operators on strings, all but those with regular expressions.
+namespace byq
+
+priv fn run_text(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    match x.op {
+        .Interpolate => op_interpolate(mut e, c, x)?
+        _ => todo()?
+    }
+}
+
+/// `"a \(.b) c"`
+priv fn op_interpolate(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let raw: [u8] = e.text(x.text)
+    let plain: bool = std.bytes.find_byte(raw, 0, raw.len, '\\') == raw.len
+    let out: Vec<u32> = []
+    for i in 0..std.num.max(c.len, 1) {
+        let text: yaml.Text = x.text
+        if !plain {
+            let one: Ctx = if c.len == 0 { c } else { e.one(c, e.at(c, i)) }
+            let b: std.bytes.Bytes = interpolate(mut e, one, x.text)?
+            text = e.t.keep(b.view_of())
+        }
+        out.push(e.t.add(yaml.Node { tag: yaml.TAG_STR, text: text }))
+    }
+    e.list(c, out)
+}
+
+priv fn interpolate(mut e: Eval, c: Ctx, text: yaml.Text) -> std.bytes.Bytes needs { World } fails { Bad, Unsupported } {
+    let b: Vec<u8> = e.text(text).to_vec()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let exp: std.bytes.Bytes = std.bytes.Bytes.new()
+    let inside: bool = false
+    let depth: u32 = 0
+    let i: u64 = 0
+    while i < b.len() {
+        let ch: u8 = b[i]
+        let next: u8 = if i + 1 < b.len() { b[i + 1] } else { 0 }
+        i += 1
+        if !inside {
+            if ch == '\\' && next == '(' { inside = true; i += 1; continue }
+            if ch == '\\' && next == '\\' { i += 1 }
+            out.push_byte(ch)
+            continue
+        }
+        if ch == ')' {
+            if depth == 0 {
+                put_result(mut e, c, exp.view_of(), mut out)?
+                exp.clear()
+                inside = false
+                continue
+            }
+            depth -= 1
+        } else if ch == '(' { depth += 1 }
+        else if ch == '\\' && (next == ')' || next == '\\') { exp.push_byte(next); i += 1; continue }
+        exp.push_byte(ch)
+    }
+    // without its end it is just text
+    if inside { out.clear(); out.push_bytes(b.view_of()) }
+    out
+}
+
+/// Adds the first result of `src` to `out`.
+priv fn put_result(mut e: Eval, c: Ctx, src: [u8], mut out: std.bytes.Bytes) needs { World } fails { Bad, Unsupported } {
+    let id: u32 = parse_expression(src, mut e.t, mut e.exps)?
+    let r: Ctx = run(mut e, c, id)?
+    if r.len == 0 { return }
+    let node: u32 = e.at(r, 0)
+    if !(e.kind(node) is .Scalar) { fail Unsupported { what: "a map or list inside of a string" } }
+    out.push_bytes(e.value(node))
+}
