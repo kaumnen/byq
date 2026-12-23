@@ -96,7 +96,7 @@ docker run --rm -v "$PWD:/workdir" ghcr.io/kaumnen/uq '.services.web.image' comp
 ## Not supported yet
 
 - reading hcl and `.tf` files
-- all of jq's language
+- some parts of jq's language
 - lua files with code in them
 - utf-16
 - shell completion
