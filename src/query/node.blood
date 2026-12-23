@@ -40,7 +40,7 @@ pub fn Eval.tag_name(e: Eval, id: u32) -> str { std.text.from_utf8_lossy(e.text(
 pub fn Eval.guess(e: Eval, id: u32) -> u16 fails { Unsupported } {
     let tag: u16 = e.tag(id)
     if e.is_core(tag) || e.t.nodes[id].text.len == 0 { return tag }
-    snippet_tag(e.value(id))? ?? tag
+    snippet_tag(e.value(id), e.opts.header)? ?? tag
 }
 
 pub fn Eval.truthy(e: Eval, id: u32) -> bool {

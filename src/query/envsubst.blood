@@ -1,0 +1,206 @@
+/// `$NAME` and `${NAME:-text}` in strings, with odd corners. Ported from a8m/envsubst v1.4.3, see LICENSE-envsubst.
+namespace byq
+
+@derive(Copy, Eq)
+priv enum SubKind { None, End, Text, Plus, Dash, Equals, ColonEquals, ColonDash, ColonPlus, Variable, Open, Close }
+
+@derive(Copy)
+priv struct SubToken { priv kind: SubKind, priv from: u64, priv to: u64 }
+
+@derive(Copy, Eq)
+priv enum SubState { Text, Variable, Operator, Inside, End }
+
+priv struct SubLexer {
+    priv tokens: Vec<SubToken> = []
+    priv pos: u64 = 0
+    priv start: u64 = 0
+    /// where the newest token starts
+    priv last: u64 = 0
+    /// how many `${` are open
+    priv depth: u32 = 0
+    /// letters and digits beyond ascii, filled when one comes
+    priv letters: Vec<ReRange> = []
+}
+
+priv fn sub_lex(s: [u8], mut letters: Vec<ReRange>) -> Vec<SubToken> fails { Bad } {
+    let l: SubLexer = SubLexer { letters: std.mem.take(mut letters) }
+    let state: SubState = .Text
+    while state != SubState.End {
+        state = match state {
+            .Text => l.text(s)
+            .Variable => l.variable(s)
+            .Operator => l.operator(s)?
+            _ => l.inside(s)?
+        }
+    }
+    letters = l.letters
+    l.tokens
+}
+
+priv fn SubLexer.emit(mut l: SubLexer, kind: SubKind) {
+    l.tokens.push(SubToken { kind: kind, from: l.start, to: l.pos })
+    l.last = l.start
+    l.start = l.pos
+}
+
+/// Outside of braces.
+priv fn SubLexer.text(mut l: SubLexer, s: [u8]) -> SubState {
+    while l.pos < s.len {
+        if s[l.pos] != '$' { l.pos += 1; continue }
+        if l.pos > l.start { l.emit(.Text) }
+        l.pos += 1
+        let next: u8 = if l.pos < s.len { s[l.pos] } else { 0 }
+        if next == '$' {
+            // two of them are one
+            l.start = l.pos
+            l.pos += 1
+            l.emit(.Text)
+        } else if next == '{' {
+            l.pos += 1
+            l.depth += 1
+            l.emit(.Open)
+            return .Operator
+        } else if l.word(s) { return .Variable }
+    }
+    if l.pos > l.start { l.emit(.Text) }
+    l.emit(.End)
+    .End
+}
+
+priv fn SubLexer.variable(mut l: SubLexer, s: [u8]) -> SubState {
+    while l.word(s) { l.pos += go_char(s, l.pos).len }
+    let name: [u8] = s[l.start..l.pos]
+    // this one is text, even in braces
+    if name.eq("_") || name.eq("$$_") { return .Text }
+    l.emit(.Variable)
+    if l.depth > 0 { .Operator } else { .Text }
+}
+
+/// After `${` or a variable in braces.
+priv fn SubLexer.operator(mut l: SubLexer, s: [u8]) -> SubState fails { Bad } {
+    if l.ends(s)? is .Some(next) { return next }
+    match l.take(s) {
+        '+' => l.emit(.Plus)
+        '-' => l.emit(.Dash)
+        '=' => l.emit(.Equals)
+        ':' => if l.pos < s.len {
+            match l.take(s) {
+                '-' => l.emit(.ColonDash)
+                '=' => l.emit(.ColonEquals)
+                '+' => l.emit(.ColonPlus)
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    .Inside
+}
+
+/// The rest of what is in braces.
+priv fn SubLexer.inside(mut l: SubLexer, s: [u8]) -> SubState fails { Bad } {
+    if l.ends(s)? is .Some(next) { return next }
+    if l.take(s) == '$' { return .Variable }
+    l.emit(.Text)
+    .Inside
+}
+
+/// The next state when a `}` or a name comes here.
+priv fn SubLexer.ends(mut l: SubLexer, s: [u8]) -> Option<SubState> fails { Bad } {
+    if l.pos >= s.len || s[l.pos] == '\n' || s[l.pos] == '\r' { fail Bad { msg: "closing brace expected" } }
+    if s[l.pos] == '}' {
+        l.pos += 1
+        l.depth -= 1
+        l.emit(.Close)
+        return .Some(.Text)
+    }
+    if s[l.last..].starts_with("$${") && l.word(s) { .Some(.Variable) } else { .None }
+}
+
+/// Goes over one character, gives its first byte.
+priv fn SubLexer.take(mut l: SubLexer, s: [u8]) -> u8 {
+    let at: u64 = l.pos
+    l.pos += go_char(s, at).len
+    s[at]
+}
+
+/// A letter, digit or `_`.
+priv fn SubLexer.word(mut l: SubLexer, s: [u8]) -> bool {
+    if l.pos >= s.len { return false }
+    if s[l.pos] < 0x80 { return std.text.is_ascii_alnum(s[l.pos]) || s[l.pos] == '_' }
+    if l.letters.len() == 0 {
+        l.letters = re_named_set("L") ?? []
+        for r in re_named_set("Nd") ?? [] { l.letters.push(r) }
+        re_clean(mut l.letters)
+    }
+    re_has(l.letters, go_char(s, l.pos).c)
+}
+
+// Values.
+
+/// Adds `s` to `out` with the variables filled in. `flags` has `NO_UNSET` and `NO_EMPTY`, `letters` starts empty.
+pub fn envsubst(s: [u8], flags: u32, mut letters: Vec<ReRange>, mut out: std.bytes.Bytes) needs { std.sys.Env } fails { Bad } {
+    let tokens: Vec<SubToken> = sub_lex(s, mut letters)?
+    let i: u64 = 0
+    loop {
+        let t: SubToken = tokens[i]
+        i += 1
+        if t.kind == SubKind.End { return }
+        if t.kind == SubKind.Variable { sub_value(sub_name(s, t), flags, mut out)? }
+        else if t.kind == SubKind.Open && tokens[i].kind == SubKind.Variable { sub_braces(s, tokens, mut i, flags, mut out)? }
+        else { out.push_bytes(s[t.from..t.to]) }
+    }
+}
+
+priv fn sub_name(s: [u8], t: SubToken) -> [u8] from { s } {
+    if t.to > t.from && s[t.from] == '$' { s[t.from + 1..t.to] } else { s[t.from..t.to] }
+}
+
+/// `${name}` with an operator or not. `i` is at the name.
+priv fn sub_braces(s: [u8], tokens: Vec<SubToken>, mut i: u64, flags: u32, mut out: std.bytes.Bytes)
+    needs { std.sys.Env } fails { Bad } {
+    let name: [u8] = s[tokens[i].from..tokens[i].to]
+    i += 1
+    let op: SubKind = .None
+    // the last one counts, its kind says whether it is text or a variable
+    let other: SubToken = SubToken { kind: .None, from: 0, to: 0 }
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        // yq never comes back from this
+        if i >= tokens.len() { fail Bad { msg: "closing brace expected" } }
+        let t: SubToken = tokens[i]
+        i += 1
+        if t.kind == SubKind.Close { break }
+        if t.kind == SubKind.Variable { other = t; continue }
+        if t.kind != SubKind.Text { op = t.kind; continue }
+        other = t
+        text.clear()
+        text.push_bytes(s[t.from..t.to])
+        while tokens[i].kind != SubKind.Close && tokens[i].kind != SubKind.End {
+            text.push_bytes(s[tokens[i].from..tokens[i].to])
+            i += 1
+        }
+    }
+    let var: Option<std.bytes.Bytes> = sub_lookup(name)
+    if op == SubKind.None || other.kind == SubKind.None { return sub_value(name, flags, mut out)? }
+    let use: bool = match op {
+        .ColonDash | .ColonEquals => if var is .Some(v) { v.len() == 0 } else { true }
+        .Plus | .ColonPlus => { if var is .None { return }; true }
+        _ => var is .None
+    }
+    if !use { return sub_value(name, flags, mut out)? }
+    if other.kind == SubKind.Variable { return sub_value(sub_name(s, other), flags, mut out)? }
+    out.push_bytes(text.view_of())
+}
+
+priv fn sub_lookup(name: [u8]) -> Option<std.bytes.Bytes> needs { std.sys.Env } {
+    std.sys.Env.var_bytes(std.text.from_utf8_lossy(name))
+}
+
+priv fn sub_value(name: [u8], flags: u32, mut out: std.bytes.Bytes) needs { std.sys.Env } fails { Bad } {
+    let var: Option<std.bytes.Bytes> = sub_lookup(name)
+    let shown: str = std.text.from_utf8_lossy(name)
+    if var is .Some(v) {
+        if v.len() == 0 && flags & NO_EMPTY != 0 { fail Bad { msg: "variable $${$shown} set but empty" } }
+        out.push_bytes(v.view_of())
+    } else if flags & NO_UNSET != 0 { fail Bad { msg: "variable $${$shown} not set" } }
+}

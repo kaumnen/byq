@@ -17,6 +17,19 @@ pub fn Printer.new() -> Printer { Printer { out: std.bytes.Bytes.with_capacity(1
 
 /// Prints one result.
 pub fn Printer.node(mut p: Printer, mut e: Eval, id: u32, o: Opts) fails { Bad, Unsupported } {
+    let from: u64 = p.out.len()
+    try { p.put_node(mut e, id, o)? } catch {
+        // yq writes blocks of 4096 bytes, after an error the last one is lost
+        Bad { msg } => {
+            if p.out.len() - from >= 4096 { fail Unsupported { what: "an error in the middle of a long result" } }
+            p.out.truncate(from)
+            fail Bad { msg: msg }
+        }
+        _ => ?
+    }
+}
+
+priv fn Printer.put_node(mut p: Printer, mut e: Eval, id: u32, o: Opts) fails { Bad, Unsupported } {
     let home: yaml.Origin = e.home(id)
     let lead: yaml.Text = e.origin(id).lead
     if !p.started { p.started = true; p.first_file = home.file; p.last_doc = home.doc }
@@ -60,7 +73,6 @@ priv fn end(mut p: Printer, from: u64, o: Opts) fails { Bad } {
     }
     let b: [u8] = p.out.view_range(from, n)
     if std.bytes.find_byte(b, 0, b.len, 0) < b.len {
-        p.out.truncate(from)
         fail Bad { msg: "can't serialise value because it contains NUL char and you are using NUL separated output" }
     }
     p.out.push_byte(0)

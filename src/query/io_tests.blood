@@ -1,0 +1,48 @@
+namespace byq
+
+/// The results of `expr` with a variable `V` and the file `f.yml`.
+priv fn outside(expr: str, v: str, text: str) -> str needs { std.sys.Stdio, Posix } fails { std.Malformed, std.sys.IoError } {
+    let vars: std.sys.EnvMap = std.sys.EnvMap.from([("V", v.clone()), ("E", "")])?
+    provide { std.sys.Env.Fixed(move vars), std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        std.sys.Fs.write("f.yml", std.slice.to_vec(text))?
+        answer(expr, "a: 1\n")
+    }
+}
+
+test "variables in strings" {
+    provide { std.sys.Stdio.Null, Posix } {
+        assert outside("\"$$V $${V} $$$$V $${N:-d $$V} $${E-x}$${E:-y}$${V+z}$${N+z}\" | envsubst", "q", "")? == "q q $$V d $$V yz\n"
+        assert outside("\"$$_ $${V:-$${N}}\" | envsubst", "q", "")? == "$$_ q}\n"
+        assert outside("\"$$N\" | envsubst(nu)", "q", "")? == "bad"
+        assert outside("\"$$E\" | envsubst(ne)", "q", "")? == "bad"
+        // the real yq hangs here
+        assert outside("\"$${V-$$_}\" | envsubst", "q", "")? == "bad"
+    }
+}
+
+test "variables with yaml" {
+    provide { std.sys.Stdio.Null, Posix } {
+        assert outside(".a = env(V)", "# c\n{b: [!t x]} # d\n---\nmore", "")? == "a: {b: [!t x]} # d\n"
+        assert outside("strenv(V)", "{b: ", "")? == "{b: \n"
+        assert outside("env(V)", "{b: ", "")? == "bad"
+        assert outside("env(E)", "", "")? == "bad"
+    }
+}
+
+test "loaded nodes keep their aliases and tags" {
+    provide { std.sys.Stdio.Null, Posix } {
+        let doc: str = "# top\nx: &x !t {k: 1}\ny: *x\n"
+        assert outside("load(\"f.yml\")", "", doc)? == doc
+        assert outside("load(\"f.yml\") | explode(.) | (.y, .y.k)", "", doc)? == "!t {k: 1}\n1\n"
+        assert outside("load(\"f.yml\") | (filename, .x.k)", "", doc)? == "f.yml\n1\n"
+    }
+}
+
+test "files with many documents or none" {
+    provide { std.sys.Stdio.Null, Posix } {
+        assert outside("load(\"f.yml\") | (.[1], tag)", "", "a\n---\nb\n")? == "b\n\n"
+        assert outside("load(\"f.yml\")", "", "# only\n")? == "# only\n"
+        assert outside("load(\"f.yml\")", "", "")? == "\n"
+        assert outside("load(\"g.yml\")", "", "")? == "bad"
+    }
+}

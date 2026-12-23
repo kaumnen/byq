@@ -3,11 +3,6 @@ namespace byq
 
 priv fn todo() -> Ctx fails { Unsupported } { fail Unsupported { what: "this operator" } }
 
-// io.blood
-
-/// `Env`, `EnvSubst`, `Load`, `LoadString`, `System`
-priv fn run_io(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } { todo()? }
-
 // codec.blood
 
 /// `Encode`, `Decode`

@@ -4,12 +4,31 @@ namespace byq
 priv fn run_text(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
     match x.op {
         .Interpolate => op_interpolate(mut e, c, x)?
-        _ => todo()?
+        .Join => op_join(mut e, c, x)?
+        .Split => op_split(mut e, c, x)?
+        .StartsWith | .EndsWith => op_affix(mut e, c, x)?
+        .ToString => op_to_string(mut e, c)?
+        _ => op_change_text(mut e, c, x)?
     }
+}
+
+/// yq's `encodeToYamlString`: what would be printed, without line breaks at the end
+pub fn Eval.as_yaml(mut e: Eval, id: u32) -> std.bytes.Bytes fails { Bad, Unsupported } {
+    let p: Printer = Printer { out: std.bytes.Bytes.new() }
+    let o: Opts = Opts { look: e.opts.look, no_doc: e.opts.no_doc, unwrap: e.opts.unwrap }
+    p.node(mut e, id, o)?
+    let n: u64 = p.out.len()
+    while n > 0 && p.out.byte(n - 1) == '\n' { n -= 1 }
+    p.out.truncate(n)
+    p.out
 }
 
 /// `"a \(.b) c"`
 priv fn op_interpolate(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    if !e.opts.interpolate {
+        let id: u32 = e.t.add(yaml.Node { tag: yaml.TAG_STR, text: x.text })
+        return e.one(c, id)
+    }
     let raw: [u8] = e.text(x.text)
     let plain: bool = std.bytes.find_byte(raw, 0, raw.len, '\\') == raw.len
     let out: Vec<u32> = []
@@ -65,6 +84,149 @@ priv fn put_result(mut e: Eval, c: Ctx, src: [u8], mut out: std.bytes.Bytes) nee
     let r: Ctx = run(mut e, c, id)?
     if r.len == 0 { return }
     let node: u32 = e.at(r, 0)
-    if !(e.kind(node) is .Scalar) { fail Unsupported { what: "a map or list inside of a string" } }
-    out.push_bytes(e.value(node))
+    if e.kind(node) is .Scalar { out.push_bytes(e.value(node)); return }
+    let text: std.bytes.Bytes = e.as_yaml(node)?
+    out.push_bytes(text.view_of())
+}
+
+/// The value of the first result of `x.rhs`, empty when there is none.
+priv fn text_argument(mut e: Eval, c: Ctx, x: Exp) -> yaml.Text needs { World } fails { Bad, Unsupported } {
+    let r: Ctx = run(mut e, c.reading(), x.rhs)?
+    e.t.nodes[e.at(r, 0)].text
+}
+
+priv fn op_join(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let sep: yaml.Text = text_argument(mut e, c, x)?
+    let from: u64 = e.pool.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        if !(e.kind(id) is .Seq) { fail Bad { msg: "cannot join with ${e.tag_name(id)}, can only join arrays of scalars" } }
+        out.clear()
+        let k: u32 = e.first(id)
+        while k != 0 {
+            if !e.is_null(k) { out.push_bytes(e.value(k)) }
+            k = e.next(k)
+            if k != 0 { out.push_bytes(e.text(sep)) }
+        }
+        let new: u32 = e.str_at(id, out.view_of())
+        e.pool.push(new)
+    }
+    e.since(c, from)
+}
+
+priv fn op_split(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let sep: yaml.Text = text_argument(mut e, c, x)?
+    let from: u64 = e.pool.len()
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        if e.is_null(id) { continue }
+        if e.guess(id)? != yaml.TAG_STR { fail Bad { msg: "cannot split ${e.tag_name(id)}, can only split strings" } }
+        let list: u32 = e.replacement(id, .Seq, yaml.TAG_SEQ, yaml.Text {})
+        e.split_to(list, e.t.nodes[id].text, sep)
+        e.pool.push(list)
+    }
+    e.since(c, from)
+}
+
+/// Go's `strings.Split`, no separator gives characters.
+priv fn Eval.split_to(mut e: Eval, list: u32, text: yaml.Text, sep: yaml.Text) {
+    if text.len == 0 { return }
+    let w: Tail = Tail { parent: list }
+    let at: u32 = 0
+    loop {
+        let b: [u8] = e.text(text)
+        let end: u32 = if sep.len == 0 { at + go_char(b, at.to_u64()).len.to_u32() }
+            else { std.bytes.find(b, at.to_u64(), b.len, e.text(sep)).to_u32() }
+        let id: u32 = e.t.add(yaml.Node { tag: yaml.TAG_STR, text: yaml.Text { at: text.at + at, len: end - at } })
+        e.link_item(mut w, id)
+        at = end + sep.len
+        if end == text.len { return }
+    }
+}
+
+/// `startswith` and `endswith`
+priv fn op_affix(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    let r: Ctx = run(mut e, c.reading(), x.rhs)?
+    let affix: u32 = e.at(r, 0)
+    if affix == 0 || e.guess(affix)? != yaml.TAG_STR { fail Bad { msg: "startswith and endswith require a string argument" } }
+    let from: u64 = e.pool.len()
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        if e.guess(id)? != yaml.TAG_STR {
+            fail Bad { msg: "cannot use startswith or endswith on ${e.tag_name(id)}, can only operate on strings" }
+        }
+        let has: bool = if x.op == Op.StartsWith { std.bytes.starts_with(e.value(id), e.value(affix)) }
+            else { std.bytes.ends_with(e.value(id), e.value(affix)) }
+        let new: u32 = e.bool_at(id, has)
+        e.pool.push(new)
+    }
+    e.since(c, from)
+}
+
+priv fn op_to_string(mut e: Eval, c: Ctx) -> Ctx fails { Bad, Unsupported } {
+    let from: u64 = e.pool.len()
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let text: yaml.Text = e.t.nodes[id].text
+        let is_str: bool = e.tag(id) == yaml.TAG_STR
+        if !is_str && !(e.kind(id) is .Scalar) {
+            let b: std.bytes.Bytes = e.as_yaml(id)?
+            text = e.t.keep(b.view_of())
+        }
+        let new: u32 = e.replacement(id, .Scalar, yaml.TAG_STR, text)
+        if !is_str { e.t.nodes[new].style = yaml.DOUBLE }
+        e.pool.push(new)
+    }
+    e.since(c, from)
+}
+
+/// `trim`, `upcase` and `downcase`: the result keeps tag and style.
+priv fn op_change_text(mut e: Eval, c: Ctx, x: Exp) -> Ctx fails { Bad, Unsupported } {
+    let from: u64 = e.pool.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        if e.guess(id)? != yaml.TAG_STR { fail Bad { msg: "cannot change ${e.tag_name(id)}, can only operate on strings" } }
+        let tag: u16 = e.tag(id)
+        if tag == 0 { fail Unsupported { what: "changing the name of an alias" } }
+        out.clear()
+        if x.op == Op.Trim { out.push_bytes(trim(e.value(id))) } else { change_case(e.value(id), x.flags & UPPER != 0, mut out) }
+        let text: yaml.Text = e.t.keep(out.view_of())
+        let new: u32 = e.replacement(id, .Scalar, tag, text)
+        e.t.nodes[new].style = e.t.nodes[id].style
+        e.pool.push(new)
+    }
+    e.since(c, from)
+}
+
+/// Go's `strings.ToUpper` and `strings.ToLower`
+priv fn change_case(b: [u8], upper: bool, mut out: std.bytes.Bytes) {
+    let i: u64 = 0
+    while i < b.len {
+        if b[i] < 0x80 {
+            out.push_byte(if upper { std.text.ascii_upper(b[i]) } else { std.text.ascii_lower(b[i]) })
+            i += 1
+            continue
+        }
+        let d: std.text.Decoded = go_char(b, i)
+        i += d.len
+        let c: std.text.Char = if is_new_letter(d.c) { d.c } else if upper { std.text.upper_char(d.c) } else { std.text.lower_char(d.c) }
+        out.push_scalar(c)
+    }
+}
+
+/// Letters that have a case since Unicode 18, Go 1.27 is at 17.
+priv fn is_new_letter(c: u32) -> bool {
+    match c {
+        0x277 | 0x27c | 0xa7dd | 0xa7e2 | 0xab4b | 0xab4c | 0xab6c | 0xab6d => true
+        _ => c >= 0x1df40 && c < 0x1df80
+    }
+}
+
+/// Go's `utf8.DecodeRune`: a byte that is not UTF-8 counts as U+FFFD
+priv fn go_char(b: [u8], i: u64) -> std.text.Decoded {
+    try { std.bytes.decode_utf8_at(b, i)? } catch {
+        std.Malformed { .. } => std.text.Decoded { c: std.text.Char(0xfffd), len: 1 }
+    }
 }

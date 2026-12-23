@@ -35,6 +35,7 @@ pub struct Eval {
     pub files: Vec<str> = []
     /// `--yaml-fix-merge-anchor-to-spec`
     pub merge_to_spec: bool = false
+    pub opts: Opts = Opts {}
     pub yes: yaml.Text
     pub no: yaml.Text
     pub null: yaml.Text
@@ -58,6 +59,8 @@ pub struct Eval {
     priv zones: Zones
     /// nodes that yq has in two lists, see `share`
     priv shared: Vec<bool> = []
+    /// for `envsubst.blood`
+    priv letters: Vec<ReRange> = []
     /// where lines start, filled when someone asks
     priv lines: Vec<u32> = []
 }

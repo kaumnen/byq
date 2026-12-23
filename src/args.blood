@@ -27,6 +27,13 @@ pub struct Opts {
     pub front: str = ""
     /// keep comments and `---` before the first document as they are
     pub header: bool = true
+    /// `\(exp)` in strings
+    pub interpolate: bool = true
+    pub no_env: bool = false
+    /// `load` is not allowed
+    pub no_files: bool = false
+    /// `system` is allowed
+    pub system: bool = false
     pub expr: str = ""
     pub files: Vec<str> = []
 }
@@ -139,9 +146,10 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "verbose" | "no-colors" => { let _: bool = parse_bool(name, v)? }
         "front-matter" => { r.o.front = v.clone() }
         "header-preprocess" => { r.o.header = parse_bool(name, v)? }
-        "string-interpolation" => {
-            if !parse_bool(name, v)? { fail Unsupported { what: "--$name=$v" } }
-        }
+        "string-interpolation" => { r.o.interpolate = parse_bool(name, v)? }
+        "security-disable-env-ops" => { r.o.no_env = parse_bool(name, v)? }
+        "security-disable-file-ops" => { r.o.no_files = parse_bool(name, v)? }
+        "security-enable-system-operator" => { r.o.system = parse_bool(name, v)? }
         _ => {
             if takes(name) is .Some(.Flag) && !parse_bool(name, v)? { return }
             fail Unsupported { what: "--$name" }

@@ -1,0 +1,227 @@
+/// Operators that look at the world outside: variables, files and programs.
+namespace byq
+
+priv fn run_io(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    match x.op {
+        .Env => op_env(mut e, c, x)?
+        .EnvSubst => op_envsubst(mut e, c, x)?
+        .System => op_system(mut e, c, x)?
+        _ => op_load(mut e, c, x)?
+    }
+}
+
+/// `env(NAME)` and `strenv(NAME)`
+priv fn op_env(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    if e.opts.no_env { fail Bad { msg: "env operations have been disabled" } }
+    let name: str = std.text.from_utf8_lossy(e.text(x.text))
+    let value: std.bytes.Bytes = std.sys.Env.var_bytes(name) ?? std.bytes.Bytes.new()
+    if x.flags & AS_STRING != 0 {
+        let id: u32 = e.text_node(value.view_of())
+        return e.one(c, id)
+    }
+    if value.len() == 0 { fail Bad { msg: "value for env variable '$name' not provided in env()" } }
+    let id: u32 = e.read_yaml(value.view_of())?
+    e.one(c, id)
+}
+
+priv fn op_envsubst(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad } {
+    if e.opts.no_env { fail Bad { msg: "env operations have been disabled" } }
+    let from: u64 = e.pool.len()
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let letters: Vec<ReRange> = std.mem.take(mut e.letters)
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        if e.tag(id) != yaml.TAG_STR {
+            fail Bad { msg: "cannot substitute with ${e.tag_name(id)}, can only substitute strings. Hint: Most often you'll want to use '|=' over '=' for this operation" }
+        }
+        out.clear()
+        envsubst(e.value(id), x.flags, mut letters, mut out)?
+        let new: u32 = e.str_at(id, out.view_of())
+        e.pool.push(new)
+    }
+    e.letters = letters
+    e.since(c, from)
+}
+
+// Files.
+
+/// `load(path)`, `load_str(path)` and the like
+priv fn op_load(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    if e.opts.no_files { fail Bad { msg: "file operations have been disabled" } }
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let mark: u64 = e.pool.len()
+        let one: Ctx = e.one(c.reading(), e.at(c, i))
+        let r: Ctx = run(mut e, one, x.rhs)?
+        if r.len == 0 { fail Bad { msg: "filename expression returned nil" } }
+        let path: yaml.Text = e.t.nodes[e.at(r, 0)].text
+        e.pool.truncate(mark)
+        let data: Vec<u8> = read_path(e.text(path))?
+        out.push(if x.op == Op.LoadString { e.text_node(data) } else { e.load(data, x.format, path)? })
+    }
+    e.list(c, out)
+}
+
+priv fn read_path(path: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { Bad } {
+    try { std.sys.Fs.read_os(std.path.OsPath.from_bytes(path))? } catch {
+        std.sys.IoError { kind, .. } => {
+            let shown: str = std.text.from_utf8_lossy(path)
+            let why: str = kind.message()
+            fail Bad { msg: "failed to load $shown: $why" }
+        }
+    }
+}
+
+/// The document in `data`, or a list when there are more. yq's `loadWithDecoder`
+priv fn Eval.load(mut e: Eval, data: [u8], format: Format, path: yaml.Text) -> u32 fails { Bad, Unsupported } {
+    let t: yaml.Tree = yaml.Tree.new()
+    let docs: Vec<u32> = read_documents(data, format, mut t)?
+    // nothing in there but comments
+    let bare: bool = docs.len() == 0 && data.len > 0
+    if docs.len() == 0 { docs.push(t.add(yaml.Node { tag: yaml.TAG_NULL })) }
+    let by: u32 = e.import(t, data)?
+    if data.len == 0 { return docs[0] + by }
+    let lead: yaml.Text = if bare { e.t.keep(data) } else { yaml.Text {} }
+    for i in 0..docs.len() {
+        e.set_origin(docs[i] + by, yaml.Origin { doc: i.to_u32(), name: path, lead: lead, together: true })
+    }
+    if docs.len() == 1 { return docs[0] + by }
+    // yq gives it no tag
+    let list: u32 = e.t.add(yaml.Node { kind: .Seq })
+    let w: Tail = Tail { parent: list }
+    for i in 0..docs.len() { e.add_item(mut w, docs[i] + by) }
+    list
+}
+
+/// The roots of all documents. Other formats go here.
+priv fn read_documents(data: [u8], format: Format, mut t: yaml.Tree) -> Vec<u32> fails { Bad, Unsupported } {
+    if format != Format.Yaml { fail Unsupported { what: "loading this format" } }
+    check_utf16(data)?
+    let p: yaml.Parser = yaml.Parser.whole(0)
+    let out: Vec<u32> = []
+    while p.next(data, mut t)? is .Some(id) { out.push(id) }
+    out
+}
+
+// Programs.
+
+/// `system(command)` and `system(command; args)`, the input is on stdin as yaml.
+priv fn op_system(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
+    if !e.opts.system {
+        fail Bad { msg: "system operations are disabled, use --security-enable-system-operator to enable" }
+    }
+    let block: Exp = e.exps[x.rhs]
+    let has_args: bool = block.op == Op.Block
+    let out: Vec<u32> = []
+    for i in 0..c.len {
+        let id: u32 = e.pool[c.at + i]
+        let mark: u64 = e.pool.len()
+        let one: Ctx = e.one(c.reading(), id)
+        let r: Ctx = run(mut e, one, if has_args { block.lhs } else { x.rhs })?
+        let program: str = system_program(e, e.at(r, 0))?
+        let args: Vec<str> = []
+        if has_args {
+            let a: Ctx = run(mut e, one, block.rhs)?
+            args = system_args(e, e.at(a, 0))?
+        }
+        e.pool.truncate(mark)
+        let input: std.bytes.Bytes = e.as_yaml(id)?
+        let answer: std.bytes.Bytes = run_program(program, move args, input.view_of())?
+        let b: [u8] = answer.view_of()
+        let end: u64 = if b.ends_with("\r\n") { b.len - 2 } else if b.ends_with("\n") { b.len - 1 } else { b.len }
+        out.push(e.str_at(id, b[0..end]))
+    }
+    e.list(c, out)
+}
+
+priv fn system_program(e: Eval, id: u32) -> str fails { Bad, Unsupported } {
+    if id == 0 { fail Bad { msg: "system operator: command expression returned no results" } }
+    if !(e.kind(id) is .Scalar) || e.guess(id)? != yaml.TAG_STR {
+        fail Bad { msg: "system operator: command must be a string scalar" }
+    }
+    if e.value(id).len == 0 { fail Bad { msg: "system operator: command must be a non-empty string" } }
+    system_word(e.value(id))?
+}
+
+/// A list, one argument, or nothing for null.
+priv fn system_args(e: Eval, id: u32) -> Vec<str> fails { Bad, Unsupported } {
+    if id == 0 { return [] }
+    let list: bool = e.kind(id) is .Seq
+    if !list && e.is_null(id) { return [] }
+    let out: Vec<str> = []
+    let k: u32 = if list { e.first(id) } else { id }
+    while k != 0 {
+        if !(e.kind(k) is .Scalar) || e.is_null(k) { fail Bad { msg: "system operator: argument must be a non-null scalar" } }
+        out.push(system_word(e.value(k))?)
+        k = if list { e.next(k) } else { 0 }
+    }
+    out
+}
+
+priv fn system_word(b: [u8]) -> str fails { Bad, Unsupported } {
+    if std.bytes.find_byte(b, 0, b.len, 0) < b.len { fail Bad { msg: "system operator: a NUL can't be in a command" } }
+    std.bytes.to_str(b) catch { _ => fail Unsupported { what: "commands that are not UTF-8" } }
+}
+
+/// What `program` writes to stdout.
+priv fn run_program(program: str, move args: Vec<str>, input: [u8]) -> std.bytes.Bytes
+    needs { World } fails { Bad, Unsupported } {
+    check_program(program)?
+    let cmd: std.sys.Command = std.sys.command(program)
+    cmd.args = move args
+    let how: std.sys.SpawnOptions = std.sys.SpawnOptions.piped()
+    how.own_group = false
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let err: std.bytes.Bytes = std.bytes.Bytes.new()
+    let exit: std.sys.Exit = try {
+        let child: std.sys.IoChild = std.sys.spawn_io(cmd, how)?
+        talk(mut child, input, mut out, mut err) catch { e => { child.abort(); fail e } }
+        child.close_exit()?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            let why: str = kind.message()
+            fail Bad { msg: "system command '$program' failed: $why" }
+        }
+    }
+    if exit != (std.sys.Exit.Code { code: 0 }) {
+        let said: str = std.text.from_utf8_lossy(trim(err.view_of()))
+        fail Bad { msg: "system command '$program' failed\nstderr: $said" }
+    }
+    out
+}
+
+priv fn talk(mut child: std.sys.IoChild, input: [u8], mut out: std.bytes.Bytes, mut err: std.bytes.Bytes)
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    // it does not have to read
+    child.write_all(input) catch { e => if e.kind != std.sys.IoKind.BrokenPipe { fail e } }
+    child.close_stdin()
+    while child.read_stdout_some(mut out)? > 0 {}
+    while child.read_stderr_some(mut err)? > 0 {}
+}
+
+/// Go's `exec.LookPath`. The system looks for it once more, but runs things that Go does not.
+priv fn check_program(program: str) needs { World } fails { Bad, Unsupported } {
+    let found: Option<str> = .None
+    if program.contains("/") { found = std.sys.which(program, .BinaryOnly) } else {
+        for dir in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
+            found = std.sys.which("${if dir == "" { "." } else { dir }}/$program", .BinaryOnly)
+            if found is .Some(_) {
+                if !dir.starts_with("/") { fail Bad { msg: "cannot run $program relative to the current directory" } }
+                break
+            }
+        }
+    }
+    let .Some(path) = found else { fail Bad { msg: "$program: executable file not found" } }
+    // the system gives a script without `#!` to a shell
+    let start: Vec<u8> = try {
+        let file: std.os.Fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.read_exact_at(file, 0, 2)?
+    } catch {
+        std.sys.IoError { kind: .UnexpectedEof, .. } => []
+        _ => fail Unsupported { what: "running a program that can't be read" }
+    }
+    if start.len() < 2 || (start[0] < 0x7f && !(start[0] == '#' && start[1] == '!')) {
+        fail Bad { msg: "$program: exec format error" }
+    }
+}

@@ -79,7 +79,7 @@ priv fn is_global(flags: Vec<u8>) -> bool fails { Bad } {
     global
 }
 
-priv fn Eval.text_node(mut e: Eval, b: [u8]) -> u32 {
+pub fn Eval.text_node(mut e: Eval, b: [u8]) -> u32 {
     let text: yaml.Text = e.t.keep(b)
     e.t.add(yaml.Node { tag: yaml.TAG_STR, text })
 }

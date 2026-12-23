@@ -276,7 +276,8 @@ priv fn Printer.binary(mut p: Printer, t: Tree, src: [u8], n: Node, v: [u8], mut
     let b: [u8] = text.view_of()
     p.tag = TAG_BINARY
     p.scan = scan_scalar(b)
-    if p.style == 0 && p.scan & SCAN_MULTI != 0 { p.style = LITERAL }
+    // the lines of `v` don't count
+    if n.style & QUOTED == 0 { p.style = if p.scan & SCAN_MULTI != 0 { LITERAL } else { 0 } }
     p.place_node(t, src, n, b, mut out)
 }
 

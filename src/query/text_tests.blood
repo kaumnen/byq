@@ -1,0 +1,38 @@
+namespace byq
+
+priv fn cased(b: [u8], upper: bool) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    change_case(b, upper, mut out)
+    out.into_str_lossy()
+}
+
+test "case of letters beyond ascii" {
+    assert cased("Straße ǆ é", true) == "STRAßE Ǆ É"
+    assert cased("İ Σ Ǆ", false) == "i σ ǆ"
+    assert cased(b"a\xffb\xe2\x82", true) == "A\u{fffd}B\u{fffd}\u{fffd}"
+    assert cased("\u{277}\u{1df40}", true) == "\u{277}\u{1df40}"
+}
+
+test "split like go" {
+    provide { Sealed } {
+        assert answer(". | split(\",\") | length", "\",a,,\"\n") == "4\n"
+        assert answer("split(\"\") | join(\"-\")", "aé€\n") == "a-é-€\n"
+        assert answer("split(\"x\")", "''\n") == "[]\n"
+        assert answer(".[] | split(\"x\")", "[~, axb]\n") == "- a\n- b\n"
+    }
+}
+
+test "changed text keeps its tag and style" {
+    provide { Sealed } {
+        assert answer(".[] |= upcase", "['a', !x \"b\"]\n") == "['A', !x \"B\"]\n"
+        assert answer("trim", "5\n") == "bad"
+        assert answer(".[] | trim", "[&a x, *a]\n") == "unsupported"
+    }
+}
+
+test "maps and lists in strings" {
+    provide { Sealed } {
+        assert answer("\"<\\(.a)>\"", "a: {b: [1]} # x\n") == "<{b: [1]} # x>\n"
+        assert answer(".[] |= to_string", "[5, x, [y]]\n") == "[\"5\", x, \"[y]\"]\n"
+    }
+}

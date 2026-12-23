@@ -1,81 +1,121 @@
-/// Yaml inside of strings.
+/// Yaml that is not the input: in strings, variables and other files.
 namespace byq
 
-/// Reads the first document of `b`, none when there is nothing. yq's `parseSnippet`
-pub fn read_snippet(b: [u8], mut t: yaml.Tree) -> Option<u32> fails { Bad, Unsupported } {
-    let lead: Lead = read_lead(b)
-    let p: yaml.Parser = yaml.Parser.new(lead.from, lead.line)
-    if p.next(b, mut t)? is .Some(id) { return .Some(id) }
-    if lead.text.len() == 0 { return .None }
-    .Some(t.add(yaml.Node { tag: yaml.TAG_NULL }))
+/// Adds everything in `t`, which was read from `src`. Node `i` of it is now node `i` plus the result.
+pub fn Eval.import(mut e: Eval, t: yaml.Tree, src: [u8]) -> u32 fails { Unsupported } {
+    let side: u64 = e.t.side.len()
+    if side + src.len + t.side.len() >= 1 << 31 { fail Unsupported { what: "more than 2 GB of text" } }
+    e.t.side.push_bytes(src)
+    e.t.side.push_bytes(t.side.view_of())
+    let m: Move = Move { src: side.to_u32() | yaml.SIDE, side: (side + src.len).to_u32() }
+    let nodes: u32 = e.t.nodes.len().to_u32() - 1
+    let extras: u32 = e.t.extras.len().to_u32() - 1
+    let tags: Vec<u16> = []
+    for i in 0..t.tags.len() {
+        let name: yaml.Text = t.tags[i]
+        tags.push(e.t.tag_id(e.src.view_of(), t.bytes(src, name), m.text(name))?)
+    }
+    for i in 1..t.nodes.len() {
+        let n: yaml.Node = t.nodes[i]
+        n.text = m.text(n.text)
+        if n.next != 0 { n.next += nodes }
+        if n.child != 0 { n.child += nodes }
+        if n.parent != 0 { n.parent += nodes }
+        if n.key != 0 && n.key < yaml.IS_KEY { n.key += nodes }
+        if n.extra != 0 { n.extra += extras }
+        if n.pos != yaml.NO_POS { n.pos = yaml.FAR_POS }
+        if n.tag >= yaml.TAG_OTHER { n.tag = tags[(n.tag - yaml.TAG_OTHER).to_u64()] }
+        e.t.nodes.push(n)
+    }
+    for i in 1..t.extras.len() {
+        let x: yaml.Extra = t.extras[i]
+        e.t.extras.push(yaml.Extra { anchor: m.text(x.anchor), head: m.text(x.head), line: m.text(x.line), foot: m.text(x.foot) })
+    }
+    nodes
 }
 
-/// `b` as a node of `e`, or `Bad` when it is not yaml. yq's `parseSnippet`
-pub fn Eval.snippet(mut e: Eval, b: [u8]) -> u32 fails { Bad, Unsupported } {
-    if b.len == 0 { return e.t.add(yaml.Node { tag: yaml.TAG_NULL }) }
-    if is_word(b) { return e.t.add(yaml.Node { tag: yaml.resolve(b), text: e.t.keep(b) }) }
-    if read_lead(b).text.len() > 0 { fail Unsupported { what: "comments at the start of a string with yaml" } }
-    let t: yaml.Tree = yaml.Tree.new()
-    let .Some(root) = read_snippet(b, mut t)? else { fail Bad { msg: "EOF" } }
-    let n: yaml.Node = t.nodes[root]
-    // yq takes the text as it is, with quotes and comments
-    let auto: bool = n.tag == yaml.TAG_AUTO && n.kind is .Scalar
-    if (if auto { yaml.resolve(t.bytes(b, n.text)) } else { n.tag }) == yaml.TAG_STR && n.kind is .Scalar {
-        return e.t.add(yaml.Node { tag: yaml.TAG_STR, text: e.t.keep(b) })
+/// Where the text of an imported tree went.
+@derive(Copy)
+priv struct Move { priv src: u32, priv side: u32 }
+
+@inline
+priv fn Move.text(m: Move, x: yaml.Text) -> yaml.Text {
+    if x.len == 0 { return yaml.Text {} }
+    yaml.Text { at: x.at + (if x.at & yaml.SIDE == 0 { m.src } else { m.side }), len: x.len }
+}
+
+/// The parser reads UTF-16 as yq does not.
+priv fn check_utf16(b: [u8]) fails { Unsupported } {
+    if b.starts_with(b"\xff\xfe") || b.starts_with(b"\xfe\xff") { fail Unsupported { what: "UTF-16 input" } }
+}
+
+/// yq's `parseSnippet`: the first document of `b`. Comments before it go to the node, a string is all of `b`.
+/// `header` is `Opts.header`.
+pub fn read_snippet(b: [u8], header: bool, mut t: yaml.Tree) -> u32 fails { Bad, Unsupported } {
+    if b.len == 0 { return t.add(yaml.Node { tag: yaml.TAG_NULL }) }
+    let lead: std.bytes.Bytes = std.bytes.Bytes.new()
+    let id: u32 = read_first(b, header, mut t, mut lead)?
+    let note: yaml.Text = t.keep(lead.view_of())
+    let n: yaml.Node = t.nodes[id]
+    let scalar: bool = n.kind is .Scalar
+    if scalar && n.tag == yaml.TAG_AUTO { n.tag = yaml.resolve(t.bytes(b, n.text)) }
+    let x: yaml.Extra = t.extra(id)
+    if n.tag == yaml.TAG_STR {
+        n = yaml.Node { tag: yaml.TAG_STR, text: yaml.Text { len: b.len.to_u32() }, extra: n.extra }
+        x = yaml.Extra {}
+        scalar = true
     }
-    let id: u32 = e.adopt(t, b, root)?
-    e.t.nodes[id].pos = yaml.NO_POS
-    // yq puts what came before the yaml in there, which is nothing
-    let x: yaml.Extra = e.t.extra(id)
-    if n.kind is .Scalar { x.line = yaml.Text {} } else { x.head = yaml.Text {} }
-    e.t.set_extra(id, x)
+    n.pos = yaml.NO_POS
+    t.nodes[id] = n
+    if scalar { x.line = note } else { x.head = note }
+    t.set_extra(id, x)
     id
 }
 
-/// Copies a node of another tree, `src` is what that one was read from.
-priv fn Eval.adopt(mut e: Eval, t: yaml.Tree, src: [u8], id: u32) -> u32 fails { Unsupported } {
-    let n: yaml.Node = t.nodes[id]
-    if n.kind is .Alias || n.tag >= yaml.TAG_OTHER { fail Unsupported { what: "aliases and tags in a string with yaml" } }
-    let text: yaml.Text = e.t.keep(t.bytes(src, n.text))
-    let new: u32 = e.t.add(yaml.Node { kind: n.kind, tag: n.tag, style: n.style, text: text, pos: yaml.FAR_POS })
-    if n.extra != 0 {
-        let x: yaml.Extra = t.extra(id)
-        let mine: yaml.Extra = yaml.Extra {}
-        if x.anchor.len > 0 { mine.anchor = e.t.keep(t.bytes(src, x.anchor)) }
-        if x.head.len > 0 { mine.head = e.t.keep(t.bytes(src, x.head)) }
-        if x.line.len > 0 { mine.line = e.t.keep(t.bytes(src, x.line)) }
-        if x.foot.len > 0 { mine.foot = e.t.keep(t.bytes(src, x.foot)) }
-        e.t.set_extra(new, mine)
+/// The first document of `b` as yq reads its input: comments before it are kept apart.
+pub fn Eval.read_yaml(mut e: Eval, b: [u8]) -> u32 fails { Bad, Unsupported } {
+    let t: yaml.Tree = yaml.Tree.new()
+    let lead: std.bytes.Bytes = std.bytes.Bytes.new()
+    let id: u32 = read_first(b, e.opts.header, mut t, mut lead)?
+    id += e.import(t, b)?
+    if lead.len() > 0 { let text: yaml.Text = e.t.keep(lead.view_of()); e.set_lead(id, text) }
+    id
+}
+
+/// With `header` the comments before the document go to `lead`. When there are only comments yq has an empty node.
+priv fn read_first(b: [u8], header: bool, mut t: yaml.Tree, mut lead: std.bytes.Bytes) -> u32 fails { Bad, Unsupported } {
+    check_utf16(b)?
+    let p: yaml.Parser = yaml.Parser.whole(0)
+    if header {
+        let l: Lead = read_lead(b)
+        p = yaml.Parser.new(l.from, l.line)
+        lead.push_bytes(l.text.view_of())
     }
-    let w: Tail = Tail { parent: new }
-    let k: u32 = n.child
-    let before: u32 = 0
-    while k != 0 {
-        let child: u32 = e.adopt(t, src, k)?
-        let key: u32 = t.nodes[k].key
-        e.t.nodes[child].parent = new
-        e.t.nodes[child].key = if key >= yaml.IS_KEY { key } else { before }
-        e.link(mut w, child)
-        before = child
-        k = t.nodes[k].next
-    }
-    new
+    if p.next(b, mut t)? is .Some(id) { return id }
+    if !header { lead.push_bytes(b) }
+    if lead.len() == 0 { fail Bad { msg: "there is no yaml in it" } }
+    t.add(yaml.Node { tag: yaml.TAG_NULL })
+}
+
+/// What `read_snippet` finds, as a node of `e`.
+pub fn Eval.snippet(mut e: Eval, b: [u8]) -> u32 fails { Bad, Unsupported } {
+    if is_word(b) { return e.t.add(yaml.Node { tag: yaml.resolve(b), text: e.t.keep(b) }) }
+    let t: yaml.Tree = yaml.Tree.new()
+    let id: u32 = read_snippet(b, e.opts.header, mut t)?
+    id + e.import(t, b)?
 }
 
 /// The tag `b` has as yaml, none when it is not yaml.
-pub fn snippet_tag(b: [u8]) -> Option<u16> fails { Unsupported } {
+pub fn snippet_tag(b: [u8], header: bool) -> Option<u16> fails { Unsupported } {
     if is_word(b) { return .Some(yaml.resolve(b)) }
     let t: yaml.Tree = yaml.Tree.new()
-    let root: Option<u32> = try { read_snippet(b, mut t)? } catch {
-        Bad { .. } => .None
+    let id: u32 = try { read_snippet(b, header, mut t)? } catch {
+        Bad { .. } => return .None
         _ => ?
     }
-    if root is .Some(id) {
-        let n: yaml.Node = t.nodes[id]
-        if n.tag >= yaml.TAG_OTHER { fail Unsupported { what: "a tag inside of a tagged value" } }
-        return .Some(if n.tag == yaml.TAG_AUTO && n.kind is .Scalar { yaml.resolve(t.bytes(b, n.text)) } else { n.tag })
-    }
-    .None
+    let tag: u16 = t.nodes[id].tag
+    if tag >= yaml.TAG_OTHER { fail Unsupported { what: "a tag inside of a tagged value" } }
+    .Some(tag)
 }
 
 /// Plain text without anything that yaml looks at.

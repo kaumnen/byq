@@ -84,6 +84,8 @@ pub struct Extra {
 pub struct Origin {
     pub doc: u32 = 0
     pub file: u32 = 0
+    /// the path of a file that `load` read, `file` is 0 then
+    pub name: Text = Text {}
     /// where the parser started, and the number of that line, 0 for a node that was made here
     pub from: u32 = 0
     pub line: u32 = 0

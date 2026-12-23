@@ -38,6 +38,7 @@ priv fn Eval.attr(mut e: Eval, id: u32, x: Exp) -> yaml.Text {
         .Alias => e.t.nodes[id].text
         .FileName => {
             let o: yaml.Origin = e.home(id)
+            if o.name.len > 0 { return o.name }
             if o.line == 0 { yaml.Text {} } else { let name: str = e.files[o.file].clone(); e.t.keep(name) }
         }
         .Kind => {
