@@ -309,12 +309,14 @@ priv fn Eval.merge(mut e: Eval, to: Ctx, r: u32, flags: u32) fails { Bad, Unsupp
     let deep: bool = flags & DEEP_ARRAYS != 0
     for i in 0..to.len {
         let id: u32 = e.pool[to.at + i]
-        if flags & ONLY_NULL != 0 && !e.is_null(id) { continue }
+        let keep: bool = flags & ONLY_NULL != 0 && !e.is_null(id)
         if kind is .Seq && flags & APPEND != 0 {
             let old: u32 = e.twin(id)
+            // this can fail, even when the result is not used
             let sum: u32 = calc_add(mut e, to, old, r)?
-            e.update(id, sum, flags)?
-        } else if kind is .Map || (kind is .Seq && deep) { e.update_attributes(id, r, flags) }
+            if !keep { e.update(id, sum, flags)? }
+        } else if keep { }
+        else if kind is .Map || (kind is .Seq && deep) { e.update_attributes(id, r, flags) }
         else { e.update(id, r, flags)? }
     }
     if e.first(r) == 0 || (kind is .Seq && !deep) { return }
