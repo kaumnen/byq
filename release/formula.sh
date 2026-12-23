@@ -11,7 +11,7 @@ cat <<END
 
 # Made by release/formula.sh in kaumnen/uq.
 class Uq < Formula
-  desc "Fast drop-in for yq: reads, changes and converts yaml, json, xml and more"
+  desc "Extremely fast processor for yaml, json, xml, toml and more"
   homepage "https://github.com/kaumnen/uq"
   version "$version"
   license all_of: ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "MPL-2.0"]

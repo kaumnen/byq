@@ -1,5 +1,5 @@
 name: uq
-description: Fast drop-in for yq. Reads, changes and converts yaml, json, xml, toml and more.
+description: Extremely fast processor for yaml, json, xml, toml and more, with the expressions of yq.
 branding:
   icon: zap
   color: yellow
