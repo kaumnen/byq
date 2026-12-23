@@ -1,0 +1,9 @@
+namespace byq
+
+/// exit code for anything yq can do and byq can't yet
+pub const UNSUPPORTED: u8 = 3
+
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Error: byq does not support this yet")
+    UNSUPPORTED
+}
