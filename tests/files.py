@@ -5,6 +5,7 @@ import fetch
 from run import UNSUPPORTED
 
 DOC = "# about\na: 1 # one\nb: [x, y]\n"
+FRONT = "---\na: 1 # one\n---\n# Title\n\n- text\n"
 
 
 def put(name, text=DOC, mode=0o644):
@@ -95,6 +96,10 @@ CASES = [
     (one(text=""), "-i .a=2 a.yml"),
     (one(text="a: 1\n---\na: 2\n"), "-i .[]=3 a.yml"),
     (one(text="a: 1\n---\na: [\n"), "-i .a=2 a.yml"),
+    (one(text=FRONT), "-i -f process .a=2 a.yml"),
+    (one(text=FRONT), "-i -f extract .a=2 a.yml"),
+    (one(text=FRONT), "ea -i -f process .a=2 a.yml"),
+    (one(text=FRONT), "-i -f process empty a.yml"),
     (one(0o600), "-i .a=2 a.yml"),
     (one(0o777), "-i .a=2 a.yml"),
     (one(0o666), "-i .a=2 a.yml"),

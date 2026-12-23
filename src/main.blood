@@ -35,6 +35,8 @@ priv struct Work {
     /// the expression and the counter of `--split-exp`
     priv split: u32 = 0
     priv written: u64 = 0
+    /// what is below the front matter, goes after the first results
+    priv rest: Vec<u8> = []
     /// `eval-all`: the documents so far
     priv roots: Vec<u32> = []
 }
@@ -55,11 +57,33 @@ priv fn results(mut w: Work, roots: Vec<u32>, o: Opts) needs { World, Posix } fa
         w.p.out.clear()
         w.written += 1
     }
+    if r.len > 0 && w.rest.len() > 0 {
+        if o.split != "" { fail Unsupported { what: "--front-matter with --split-exp" } }
+        w.p.out.push_bytes(w.rest.view_of())
+        w.rest.clear()
+    }
+}
+
+/// Where the front matter ends: at a line that starts with `---`, but not the first one.
+priv fn front_end(b: [u8]) -> u64 {
+    let at: u64 = 0
+    // yq leaves out a last line of less than 3 bytes
+    while at + 3 <= b.len {
+        if at > 0 && std.bytes.starts_with(b[at..b.len], "---") { break }
+        at = std.num.min(std.bytes.find_byte(b, at, b.len, '\n') + 1, b.len)
+    }
+    at
 }
 
 /// Runs the expression for every document of one file, `eval-all` only reads them.
 priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
     needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported, std.sys.IoError } {
+    if o.front != "" && index == 0 {
+        if std.bytes.starts_with(data.view_of(), b"\xef\xbb\xbf") { data = data.view_range(3, data.len()).to_vec() }
+        let end: u64 = front_end(data.view_of())
+        if o.front == "process" { w.rest = data.view_range(end, data.len()).to_vec() }
+        data.truncate(end)
+    }
     let from: u64 = 0
     if o.together && index > 0 { from = w.e.src.len(); w.e.src.append_move(move data) } else { w.e.src = move data }
     let end: u64 = w.e.src.len()
@@ -71,12 +95,12 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
     }
     // eval-all only does this for the first file
     let later: bool = o.together && index > 0
-    let lead: Lead = if later || is_json { Lead { text: std.bytes.Bytes.new() } } else { read_lead(b) }
-    let parser: yaml.Parser = if later { yaml.Parser.whole(from) } else { yaml.Parser.new(lead.from, lead.line) }
+    let lead: Lead = if later || is_json || !o.header { Lead { text: std.bytes.Bytes.new() } } else { read_lead(b) }
+    let parser: yaml.Parser = if later || !o.header { yaml.Parser.whole(from) } else { yaml.Parser.new(lead.from, lead.line) }
     let reader: json.Reader = json.Reader.new(from)
     let at: yaml.Origin = yaml.Origin {
         file: index.to_u32()
-        from: if later { from.to_u32() } else { lead.from.to_u32() }
+        from: (from + lead.from).to_u32()
         // nodes from json have no line in yq
         line: if is_json { 0 } else { lead.line.to_u32() }
         together: o.together
@@ -87,6 +111,7 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
             else { parser.next(w.e.src.view_of(), mut w.e.t)? }
         // only comments: yq prints them with an empty node
         let empty: bool = root is .None
+        if empty && at.doc == 0 && !o.header && !is_json { lead.text.push_bytes(w.e.src.view_range(from, end)) }
         if empty && (at.doc > 0 || lead.text.len() == 0) { break }
         let id: u32 = root ?? w.e.t.add(yaml.Node { tag: yaml.TAG_NULL })
         at.lead = if lead.text.len() > 0 { w.e.t.keep(lead.text.view_of()) } else { yaml.Text {} }

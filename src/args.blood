@@ -23,6 +23,10 @@ pub struct Opts {
     pub split: str = ""
     pub write_anywhere: bool = false
     pub merge_to_spec: bool = false
+    /// yaml on top of the first file: "" for none, "process" keeps the text below it
+    pub front: str = ""
+    /// keep comments and `---` before the first document as they are
+    pub header: bool = true
     pub expr: str = ""
     pub files: Vec<str> = []
 }
@@ -133,7 +137,9 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "unwrapScalar" => { r.unwrap = .Some(parse_bool(name, v)?) }
         "yaml-compact-seq-indent" => { r.o.look.compact = parse_bool(name, v)? }
         "verbose" | "no-colors" => { let _: bool = parse_bool(name, v)? }
-        "header-preprocess" | "string-interpolation" => {
+        "front-matter" => { r.o.front = v.clone() }
+        "header-preprocess" => { r.o.header = parse_bool(name, v)? }
+        "string-interpolation" => {
             if !parse_bool(name, v)? { fail Unsupported { what: "--$name=$v" } }
         }
         _ => {
@@ -227,6 +233,9 @@ priv fn split_words(mut r: Raw) needs { std.sys.Fs } fails { Bad } {
     if r.split_file != "" { r.o.split = read_expression(r.split_file)? }
     if r.o.in_place && (r.o.files.len() == 0 || r.o.files[0] == "-") {
         fail Bad { msg: "write in place flag only applicable when giving an expression and at least one file" }
+    }
+    if r.o.front != "" && r.o.files.len() == 0 {
+        fail Bad { msg: "front matter flag only applicable when giving an expression and at least one file" }
     }
     if r.o.in_place && r.o.split != "" { fail Bad { msg: "write in place cannot be used with split file" } }
     if r.o.null_input && r.o.files.len() > 0 { fail Bad { msg: "cannot pass files in when using null-input flag" } }

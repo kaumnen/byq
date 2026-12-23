@@ -29,6 +29,8 @@ Flags:
   -N, --no-doc                        don't print --- between documents
   -0, --nul-output                    end every result with a NUL character
   -c, --yaml-compact-seq-indent       don't indent lists below their key
+  -f, --front-matter extract|process  use the yaml on top of the first file, process keeps the text below it
+      --header-preprocess=false       treat what is before the first document like any other yaml
   -e, --exit-status                   exit with 1 when all results are null or false, or there are none
   -s, --split-exp EXPRESSION          write every result to a file with this name, $$index counts them
       --split-exp-file FILE           read that expression from a file
