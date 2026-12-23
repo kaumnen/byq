@@ -17,7 +17,7 @@ def argv(case):
     return [*flags, "-n", *dashes, expr]
 
 
-def execute(binary, case, examples):
+def execute(binary, case, examples, timeout=20):
     # some expressions load ../../examples/...
     with tempfile.TemporaryDirectory() as tmp:
         cwd = os.path.join(tmp, "a", "b")
@@ -29,7 +29,8 @@ def execute(binary, case, examples):
                     f.write(case[key])
         env = {"PATH": "/usr/bin:/bin", "HOME": tmp, "TZ": "UTC", **(case.get("env") or {})}
         try:
-            r = subprocess.run([binary, *argv(case)], cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
+            r = subprocess.run([binary, *argv(case)], cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
+                               timeout=timeout)
         except subprocess.TimeoutExpired:
             return "timeout", "", ""
         return r.returncode, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace")
