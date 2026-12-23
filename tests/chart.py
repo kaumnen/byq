@@ -41,7 +41,7 @@ def draw(theme, tasks, rows):
     head = (f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" '
             f'font-family="{FONT}" font-size="14">')
     with open(os.path.join(ROOT, "docs", f"speed-{theme}.svg"), "w", encoding="utf-8") as f:
-        f.write("\n".join([head, f"<title>Time for 11 MB of yaml. {said}</title>", *out, "</svg>", ""]))
+        f.write("\n".join([head, f"<title>Time for 11 MB of YAML. {said}</title>", *out, "</svg>", ""]))
     return said
 
 

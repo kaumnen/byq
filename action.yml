@@ -1,5 +1,5 @@
 name: uq
-description: Extremely fast processor for yaml, json, xml, toml and more
+description: Extremely fast processor for YAML, JSON, XML, TOML and more
 branding:
   icon: zap
   color: yellow

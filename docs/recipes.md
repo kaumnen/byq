@@ -71,7 +71,7 @@ Deployment-web.yml
 Service-web.yml
 ```
 
-## Put settings for production on top
+## Merge settings for production
 
 ```yaml base.yaml
 port: 8080
@@ -154,7 +154,7 @@ hello ana
 hello ben
 ```
 
-## Yaml to csv
+## YAML to CSV
 
 ```sh
 uq -o csv users.yaml
@@ -229,7 +229,7 @@ draft: false
 # Hello
 ```
 
-## Read a secret of Kubernetes
+## Read a Kubernetes secret
 
 ```yaml secret.yaml
 kind: Secret

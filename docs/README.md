@@ -2,7 +2,7 @@
 
 - [Expressions](expressions.md): how to read, filter and change things
 - [Operators](operators.md): everything an expression can use
-- [Formats](formats.md): yaml, json, xml, toml, ini, csv and the others
+- [Formats](formats.md): YAML, JSON, XML, TOML, INI, CSV and the others
 - [Recipes](recipes.md): ready to copy
 
 ```
@@ -21,7 +21,7 @@ The ones you need most:
 | `-n` | start with nothing, to make a new file |
 | `-e` | exit with 1 when the result is null or false |
 | `-r=false` | keep the quotes around single values |
-| `-I 0` | the number of spaces to indent, 0 puts json on one line |
+| `-I 0` | the number of spaces to indent, 0 puts JSON on one line |
 
 ## Exit codes
 

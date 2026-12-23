@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="720" height="174" viewBox="0 0 720 174" role="img" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="14">
-<title>Time for 11 MB of yaml. read a value: uq 47 ms, jaq 146 ms, yq 348 ms, gojq 380 ms, dasel 415 ms; change a value: uq 81 ms, jaq 212 ms, yq 784 ms, dasel 993 ms, gojq 1.0 s; to json: uq 63 ms, jaq 208 ms, gojq 417 ms, dasel 598 ms, yq 795 ms</title>
+<title>Time for 11 MB of YAML. read a value: uq 47 ms, jaq 146 ms, yq 348 ms, gojq 380 ms, dasel 415 ms; change a value: uq 81 ms, jaq 212 ms, yq 784 ms, dasel 993 ms, gojq 1.0 s; to JSON: uq 63 ms, jaq 208 ms, gojq 417 ms, dasel 598 ms, yq 795 ms</title>
 <text x="52" y="16" fill="#9198a1">read a value</text>
 <text x="42" y="49" text-anchor="end" fill="#f0f6fc" font-weight="600">uq</text>
 <path d="M52 34h1.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-1.0z" fill="#338ced"/>
@@ -32,7 +32,7 @@
 <text x="282" y="169" text-anchor="end" fill="#f0f6fc">gojq</text>
 <path d="M292 154h102.0a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-102.0z" fill="#4b535d"/>
 <text x="406.0" y="169" fill="#9198a1">1.0 s</text>
-<text x="532" y="16" fill="#9198a1">to json</text>
+<text x="532" y="16" fill="#9198a1">to JSON</text>
 <text x="522" y="49" text-anchor="end" fill="#f0f6fc" font-weight="600">uq</text>
 <path d="M532 34h2.7a4 4 0 0 1 4 4v12a4 4 0 0 1 -4 4h-2.7z" fill="#338ced"/>
 <text x="546.7" y="49" fill="#f0f6fc" font-weight="600">63 ms</text>

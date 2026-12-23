@@ -203,7 +203,7 @@ age:
 | `omit(["a", "b"])` | all but these keys |
 | `del(.a, .b)` | removes them |
 | `sort_keys(.)`, `sort_keys(..)` | of this map, or of all maps below it too |
-| `to_entries`, `from_entries` | to a list of `key` and `value`, and back |
+| `to_entries`, `from_entries` | to a list of `key` and `value` or back |
 | `with_entries(a)` | runs `a` on each `key` and `value` |
 | `with(.a; b)` | runs `b` on `.a`, gives back the whole document |
 
@@ -352,7 +352,7 @@ settings: '{"debug":true,"level":4}'
 | `filename`, `file_index`, `fi` | which file it comes from |
 | `document_index`, `di` | which document of a file |
 | `split_doc` | makes each result a document |
-| `strenv(NAME)`, `env(NAME)` | an environment variable, `env` reads it as yaml |
+| `strenv(NAME)`, `env(NAME)` | an environment variable, `env` reads it as YAML |
 | `envsubst` | replaces `${NAME}` in a string |
 | `system("command")` | runs a program, needs `--security-enable-system-operator` |
 | `eval(a)` | runs the string `a` as an expression |
@@ -368,7 +368,7 @@ printf 'image: app:${TAG}\n' | TAG=1.4 uq '.image |= envsubst'
 image: app:1.4
 ```
 
-## Yaml
+## YAML
 
 | | |
 |---|---|

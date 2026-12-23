@@ -4,20 +4,20 @@ uq picks the format by the name of the first file and prints the same one. `-p` 
 
 | | name | files | read | write |
 |---|---|---|:-:|:-:|
-| [yaml](#yaml) | `yaml`, `y` | `.yaml`, `.yml` | ✓ | ✓ |
-| [kyaml](#kyaml) | `kyaml`, `ky` | | ✓ | ✓ |
-| [json](#json) | `json`, `j` | `.json` | ✓ | ✓ |
-| [xml](#xml) | `xml`, `x` | `.xml` | ✓ | ✓ |
-| [toml](#toml) | `toml` | `.toml` | ✓ | ✓ |
-| [ini](#ini) | `ini` | `.ini` | ✓ | ✓ |
+| [YAML](#yaml) | `yaml`, `y` | `.yaml`, `.yml` | ✓ | ✓ |
+| [KYAML](#kyaml) | `kyaml`, `ky` | | ✓ | ✓ |
+| [JSON](#json) | `json`, `j` | `.json` | ✓ | ✓ |
+| [XML](#xml) | `xml`, `x` | `.xml` | ✓ | ✓ |
+| [TOML](#toml) | `toml` | `.toml` | ✓ | ✓ |
+| [INI](#ini) | `ini` | `.ini` | ✓ | ✓ |
 | [properties](#properties) | `props`, `p` | `.properties` | ✓ | ✓ |
-| [csv and tsv](#csv-and-tsv) | `csv`, `c`, `tsv`, `t` | `.csv`, `.tsv` | ✓ | ✓ |
-| [lua](#lua) | `lua`, `l` | `.lua` | ✓ | ✓ |
-| [base64 and uri](#base64-and-uri) | `base64`, `base64url`, `uri` | | ✓ | ✓ |
+| [CSV and TSV](#csv-and-tsv) | `csv`, `c`, `tsv`, `t` | `.csv`, `.tsv` | ✓ | ✓ |
+| [Lua](#lua) | `lua`, `l` | `.lua` | ✓ | ✓ |
+| [base64 and URI](#base64-and-uri) | `base64`, `base64url`, `uri` | | ✓ | ✓ |
 | [shell](#shell) | `shell`, `s` | | | ✓ |
-| [hcl](#hcl) | `hcl` | `.hcl`, `.tf` | not yet | ✓ |
+| [HCL](#hcl) | `hcl` | `.hcl`, `.tf` | not yet | ✓ |
 
-Null is an empty value in csv, xml, ini, properties and shell. Toml leaves the key out.
+Null is an empty value in CSV, XML, INI, properties and shell. TOML leaves the key out.
 
 Most examples use this file:
 
@@ -28,7 +28,7 @@ db:
   ports: [5432, 5433]
 ```
 
-## Yaml
+## YAML
 
 Comments, anchors, quotes and the order of keys stay as they are. The indentation is made the same everywhere, `-I` sets how wide it is and `-c` doesn't indent lists below their key. `-P` prints everything in the usual block style.
 
@@ -47,9 +47,9 @@ db:
     - 5433
 ```
 
-## Kyaml
+## KYAML
 
-The strict yaml that Kubernetes tools can print. All strings have quotes, so nothing is taken for a number or a boolean by accident.
+The strict YAML that Kubernetes tools can print. All strings have quotes, so nothing is taken for a number or a boolean by accident.
 
 ```sh
 uq -o kyaml app.yaml
@@ -68,7 +68,7 @@ uq -o kyaml app.yaml
 }
 ```
 
-## Json
+## JSON
 
 ```sh
 uq -o json app.yaml
@@ -97,7 +97,7 @@ uq -o json -I 0 '.db' app.yaml
 {"host":"localhost","ports":[5432,5433]}
 ```
 
-## Xml
+## XML
 
 Attributes get a `+@` in front of their name. The text of an element that has attributes too is `+content`. Elements that come more than once become a list.
 
@@ -135,7 +135,7 @@ uq '.shop.item[0].+content = "plum"' shop.xml
 
 The `--xml-...` flags change these names and what is kept.
 
-## Toml
+## TOML
 
 Comments stay here too.
 
@@ -159,7 +159,7 @@ host = "localhost"  # only for tests
 port = 5433
 ```
 
-## Ini
+## INI
 
 Sections become maps. All values are strings.
 
@@ -202,7 +202,7 @@ db.ports.1 = 5433
 
 `--properties-array-brackets` writes `ports[0]`, `--properties-separator` changes the ` = `.
 
-## Csv and tsv
+## CSV and TSV
 
 The first row has the names. Each other row becomes a map.
 
@@ -232,7 +232,7 @@ name,age
 ana,31
 ```
 
-Csv can be made from a list of maps or a list of lists. `--csv-separator` sets another character.
+CSV can be made from a list of maps or a list of lists. `--csv-separator` sets another character.
 
 ## Lua
 
@@ -255,7 +255,7 @@ return {
 
 Files that only have data can be read, files with code in them can't.
 
-## Base64 and uri
+## Base64 and URI
 
 They read and write one string.
 
@@ -282,9 +282,9 @@ db_ports_0=5432
 db_ports_1=5433
 ```
 
-## Hcl
+## HCL
 
-uq can write hcl, but not read it yet. Maps become blocks. What is in `${ }` stays code, except in single quotes.
+uq can write HCL, but not read it yet. Maps become blocks. What is in `${ }` stays code, except in single quotes.
 
 ```yaml server.yaml
 resource:

@@ -50,7 +50,7 @@ TASKS = {
         "dasel": ["-i", "yaml", "-o", "yaml", "--root", CHANGE[1:]],
         "yq": [CHANGE],
     },
-    "to json": {
+    "to JSON": {
         "uq": ["-o", "json", "."],
         "jaq": ["--from", "yaml", "."],
         "gojq": ["--yaml-input", "."],
