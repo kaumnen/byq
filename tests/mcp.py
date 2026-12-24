@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Talk to `uq mcp` with raw messages, also bad ones, and try to get out of its folder: mcp.py BINARY"""
-import json, os, re, subprocess, sys, tempfile, threading, time
+import json, os, random, re, subprocess, sys, tempfile, threading, time
+
+import keep
 
 NEW, OLD = "2026-07-28", ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
 META = {"io.modelcontextprotocol/protocolVersion": NEW, "io.modelcontextprotocol/clientCapabilities": {}}
@@ -263,6 +265,28 @@ def edits(s, root):
     check("no temporary files", not [f for _, _, files in os.walk(root) for f in files if "inplace" in f])
 
 
+def same_as_inplace(s, root, binary):
+    """edit has to write what `uq -i` writes, or refuse"""
+    path, rnd = os.path.join(root, "keep.yaml"), random.Random(1)
+    jobs = [(expr, keep.VALUES.encode()) for expr, _, _ in keep.EXAMPLES] + [(expr, text.encode()) for text, expr, _ in keep.FILES]
+    known, results = len(jobs), {"same": 0, "refused": 0, "nothing changed": 0, "both fail": 0}
+    jobs += [keep.make(rnd, [keep.VALUES, *(f[0] for f in keep.FILES), *keep.DOCS])[:2] for _ in range(1000)]
+    for i, (expr, text) in enumerate(jobs):
+        with open(path, "wb") as f:
+            f.write(text)
+        failed, answer = s.call("edit", file="keep.yaml", expression=expr)
+        with open(path, "rb") as f:
+            got = f.read()
+        code, want, _ = keep.edit(binary, [], expr, text)
+        kind = ("both fail" if code else "refused") if failed else "nothing changed" if answer == "nothing changed" else "same"
+        results[kind] += 1
+        check(f"{expr} on {text!r}: like -i", got == (text if failed else want) and (failed or not code), (answer, got, want))
+        # these take out whole documents
+        check(f"{expr}: not refused", i >= known or kind != "refused" or expr.startswith("select("), answer)
+    os.remove(path)
+    return results
+
+
 def limits(s, root):
     put(os.path.join(root, "big.yaml"), "".join(f"key{i}: {{a: value {i}, b: [1, 2, 3]}}\n" for i in range(50000)))
     put(os.path.join(root, "line.yaml"), "a: " + "é" * 100000 + "\n")
@@ -410,10 +434,12 @@ def main():
         bad_messages(s)
         tools(s, root)
         edits(s, root)
+        like_inplace = same_as_inplace(s, root, binary)
         limits(s, root)
         escapes(s, root, outside)
         raced = [swapped(s, root, outside, folder) for folder in (False, True)]
         s.close()
+    print(f"edit and -i: {like_inplace}")
     print(f"swapped links: {raced}")
     print(f"{count[0]} checks right, {count[1]} wrong")
     sys.exit(count[1] > 0)

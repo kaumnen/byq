@@ -12,9 +12,10 @@ pub fn tool_options(file: str, input: str, output: str) -> Opts fails { Bad, Uns
     r.o
 }
 
-/// `print` is false for `outline`, it only needs the documents.
-priv fn tool_run(data: [u8], expr: str, o: Opts, print: bool) -> Work needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported } {
-    let w: Work = Work { e: Eval.new(), p: Printer.new() }
+/// `print` is false for `outline`, it only needs the documents. `edits` is what `edit` needs.
+priv fn tool_run(data: [u8], expr: str, o: Opts, print: bool = true, edits: bool = false) -> Work
+    needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported } {
+    let w: Work = Work { e: Eval.new(), p: Printer.new(), keep: keep.Keep.new(edits) }
     w.e.opts = o.clone()
     w.exp = w.e.parse(expr)?
     let name: str = if o.files.len() > 0 { o.files[0].clone() } else { "text" }
@@ -39,13 +40,14 @@ priv fn tool_run(data: [u8], expr: str, o: Opts, print: bool) -> Work needs { Wo
 
 /// What `expr` makes of `data`.
 pub fn tool_text(data: [u8], expr: str, o: Opts) -> std.bytes.Bytes needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported } {
-    let w: Work = tool_run(data, expr, o, true)?
+    let w: Work = tool_run(data, expr, o)?
     std.mem.replace(mut w.p.out, std.bytes.Bytes.new())
 }
 
-/// The new text of a file for `edit`.
+/// The new text of a file for `edit`, the same as `-i` writes.
 pub fn tool_edit(data: [u8], expr: str, o: Opts) -> std.bytes.Bytes needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported } {
-    tool_text(data, expr, o)?
+    let w: Work = tool_run(data, expr, o, true, wants_edits(o))?
+    new_text(mut w, o)
 }
 
 /// Fails when `expr` gives back something else than each document once.
@@ -59,7 +61,7 @@ pub fn check_edit(data: [u8], expr: str, o: Opts) needs { World, Posix, std.sys.
     how.output = .Json
     how.indent = 0
     let same: str = "kind as $$k | ($expr\n) | ((path | length) == 0 and ($$k == \"scalar\" or kind == $$k))"
-    let w: Work = tool_run(data, same, how, true)?
+    let w: Work = tool_run(data, same, how)?
     let docs: u64 = std.num.max(w.docs, 1)
     let all: Vec<str> = std.text.from_utf8_lossy(w.p.out.view_of()).lines()
     if all.len() == docs && !all.contains("false") { return }
