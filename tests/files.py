@@ -95,8 +95,6 @@ CASES = [
     (one(), "-i del(.) a.yml"),
     (one(), "-i empty a.yml"),
     (one(text=""), "-i .a=2 a.yml"),
-    (one(text=DOC.replace("\n", "\r\n")), "-i .a=2 a.yml"),
-    (one(text="a: 1\r\n---\r\na: |\r\n  x\r\n  y\r\n"), "-i .b=2 a.yml"),
     (one(text="a: 1\n---\na: 2\n"), "-i .[]=3 a.yml"),
     (one(text="a: 1\n---\na: [\n"), "-i .a=2 a.yml"),
     (one(text=FRONT), "-i -f process .a=2 a.yml"),

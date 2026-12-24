@@ -192,6 +192,10 @@ def edit(uq, flags, expr, text):
             return code, f.read(), err
 
 
+def with_cr(text):
+    return text.replace(b"\n", b"\r\n")
+
+
 def difference(a, b):
     with tempfile.TemporaryDirectory() as cwd:
         for name, text in (("a", a), ("b", b)):
@@ -215,7 +219,13 @@ def examples(uq):
         if code or out != want.encode():
             failed += 1
             print(f"{expr} on {text!r}\n  want {want.encode()!r}\n  got  {out!r} {err.decode()}")
-    n = len(EXAMPLES) + len(FILES)
+    both = [(VALUES, expr) for expr, _, _ in EXAMPLES] + [(text, expr) for text, expr, _ in FILES if "\r" not in text]
+    for text, expr in both:
+        want, got = with_cr(edit(uq, [], expr, text.encode())[1]), edit(uq, [], expr, with_cr(text.encode()))[1]
+        if got != want:
+            failed += 1
+            print(f"{expr} with \\r\\n\n  want {want!r}\n  got  {got!r}")
+    n = len(EXAMPLES) + len(FILES) + len(both)
     print(f"{n - failed} of {n} examples are right")
     return failed
 
@@ -251,6 +261,12 @@ def read(yq, text):
 
 def check(uq, yq, job):
     expr, text, twice = job
+    plain = text.replace(b"\r\n", b"\n")
+    if text not in (plain, b"") and text == with_cr(plain):
+        out, text = edit(uq, [], expr, text)[1], plain
+        want = with_cr(edit(uq, [], expr, text)[1])
+        if out != want:
+            return "wrong", f"with \\r\\n {out!r}\n  and not {want!r}"
     code, out, err = edit(uq, [], expr, text)
     whole = edit(uq, ["--reformat"], expr, text)
     if code != whole[0]:
