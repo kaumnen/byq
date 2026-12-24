@@ -604,7 +604,7 @@ LOST_ROW = re.compile(r"(@[ct]sv\b|to_[ct]sv).*(@[ct]svd|from_[ct]sv)", re.S)
 
 def on_purpose(expr):
     """whether uq reads it differently from yq on purpose"""
-    if DIFFERENT.search(expr):
+    if DIFFERENT.search(expr) or "eval" in expr and DIFFERENT.search(expr.replace('\\"', '"')):
         return True
     # `keysdel` is not `keys` and `del`
     words = re.findall(r"(?<![\w.$@*+?-])[A-Za-z_]\w*", re.sub(STRING, '""', expr))
