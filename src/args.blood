@@ -148,7 +148,7 @@ priv fn known_format(v: str) -> Option<Format> {
         "shell" | "s" | "sh" => .Some(.Shell)
         "kyaml" | "ky" => .Some(.Kyaml)
         "lua" | "l" => .Some(.Lua)
-        "hcl" | "h" | "tf" => .Some(.Hcl)
+        "hcl" | "h" | "tf" | "tfvars" => .Some(.Hcl)
         _ => .None
     }
 }
@@ -343,7 +343,7 @@ priv fn format_of(v: str) -> Format fails { Bad } {
     fail Bad { msg: "unknown format '$v'" }
 }
 
-priv fn check_formats(mut r: Raw) fails { Bad, Unsupported } {
+priv fn check_formats(mut r: Raw) fails { Bad } {
     if is_auto(r.input) {
         let ext: str = if r.o.files.len() > 0 { extension(r.o.files[0]) } else { "" }
         r.input = if known_format(ext) is .Some(_) { ext } else { "yaml" }
@@ -352,7 +352,6 @@ priv fn check_formats(mut r: Raw) fails { Bad, Unsupported } {
     r.o.output = format_of(r.output)?
     r.o.input = format_of(r.input)?
     if r.o.input == Format.Kyaml { r.o.input = .Yaml }
-    if r.o.input == Format.Hcl { fail Unsupported { what: "HCL files" } }
     if r.o.input == Format.Shell { fail Bad { msg: "uq can't read shell variables, only write them" } }
     r.o.unwrap = r.unwrap ?? (r.o.output == Format.Yaml || r.o.output == Format.Props)
 }

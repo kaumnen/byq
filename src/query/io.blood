@@ -36,7 +36,7 @@ priv fn op_envsubst(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { 
         }
         out.clear()
         envsubst(e.value(id), x.flags, mut letters, mut out)?
-        let new: u32 = e.str_at(id, out.view_of())
+        let new: u32 = e.changed_text(id, out.view_of())
         e.pool.push(new)
     }
     e.letters = letters

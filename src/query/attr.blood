@@ -102,7 +102,10 @@ priv fn op_assign_attr(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails
 priv fn Eval.set_attr(mut e: Eval, id: u32, x: Exp, text: yaml.Text) fails { Bad, Unsupported } {
     e.touch(id)?
     match x.op {
-        .AssignStyle => { e.set_look(id, style_of(e.text(text))?) }
+        .AssignStyle => {
+            let style: u8 = style_of(e.text(text))?
+            if e.opts.input == Format.Hcl && e.kind(id) is .Map | .Seq { e.set_hcl_look(id, style) } else { e.set_look(id, style) }
+        }
         .AssignTag => { e.t.nodes[id].tag = e.tag_from(id, text)? }
         .AssignAnchor => {
             let more: yaml.Extra = e.t.extra(id)

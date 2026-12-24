@@ -26,8 +26,13 @@ pub const QUOTED: u8 = 30
 pub const INLINE: u8 = 64
 /// The same bit for a scalar: someone wrote it in yaml without quotes, though older parsers read it as something else.
 pub const PLAIN: u8 = 64
-/// all but `INLINE` and `PLAIN`
+/// all but `INLINE`, `PLAIN` and `CODE`
 pub const LOOK: u8 = 63
+/// What only HCL has: an expression, blocks by their labels or a list of blocks.
+/// With `LITERAL` it is text that has `${` in it but no expressions.
+pub const CODE: u8 = 128
+/// a map that is the content of an HCL block
+pub const BLOCK: u8 = 192
 
 /// a plain scalar without a tag, `resolve` works out its type when someone asks
 pub const TAG_AUTO: u16 = 0
@@ -101,6 +106,15 @@ pub struct Origin {
     pub together: bool = false
 }
 
+/// Text in the side buffer that was written in another way in the input.
+@derive(Copy)
+pub struct Raw {
+    /// where it is in the side buffer
+    pub at: u32
+    /// with quotes or `#`
+    pub source: Text
+}
+
 pub struct Tree {
     pub nodes: Vec<Node>
     pub extras: Vec<Extra>
@@ -109,6 +123,8 @@ pub struct Tree {
     /// tags that are not built in, short form: `!thing`, `!!thing`, `tag:example.com:thing`
     pub tags: Vec<Text>
     pub side: std.bytes.Bytes
+    /// in the order of `at`, only HCL has them
+    pub raws: Vec<Raw> = []
 }
 
 pub fn Tree.new() -> Tree {
@@ -123,10 +139,14 @@ pub struct Size {
     priv origins: u64 = 1
     priv tags: u64 = 0
     priv side: u64 = 0
+    priv raws: u64 = 0
 }
 
 pub fn Tree.size(t: Tree) -> Size {
-    Size { nodes: t.nodes.len(), extras: t.extras.len(), origins: t.origins.len(), tags: t.tags.len(), side: t.side.len() }
+    Size {
+        nodes: t.nodes.len(), extras: t.extras.len(), origins: t.origins.len(), tags: t.tags.len(), side: t.side.len()
+        raws: t.raws.len()
+    }
 }
 
 /// Forgets everything that came after `to`, keeps the memory.
@@ -136,6 +156,7 @@ pub fn Tree.cut(mut t: Tree, to: Size) {
     t.origins.truncate(to.origins)
     t.tags.truncate(to.tags)
     t.side.truncate(to.side)
+    t.raws.truncate(to.raws)
 }
 
 @inline
@@ -154,6 +175,24 @@ pub fn Tree.keep(mut t: Tree, b: [u8]) -> Text {
     let at: u32 = t.side.len().to_u32()
     t.side.push_bytes(b)
     Text { at: at | SIDE, len: b.len().to_u32() }
+}
+
+/// Copies `b` and remembers that it was `source` in the input.
+pub fn Tree.keep_raw(mut t: Tree, b: [u8], source: Text) -> Text {
+    let x: Text = t.keep(b)
+    t.raws.push(Raw { at: x.at, source: source })
+    x
+}
+
+/// How `x` was written in the input, empty when nobody knows.
+pub fn Tree.raw(t: Tree, x: Text) -> Text {
+    let from: u64 = 0
+    let to: u64 = if x.at & SIDE == 0 { 0 } else { t.raws.len() }
+    while from < to {
+        let mid: u64 = (from + to) / 2
+        if t.raws[mid].at < x.at { from = mid + 1 } else { to = mid }
+    }
+    if x.at & SIDE != 0 && from < t.raws.len() && t.raws[from].at == x.at { t.raws[from].source } else { Text {} }
 }
 
 @inline

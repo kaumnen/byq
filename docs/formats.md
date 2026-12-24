@@ -9,13 +9,13 @@ uq picks the format by the name of the first file and prints the same one. `-p` 
 | [JSON](#json) | `json`, `j` | `.json` | ✓ | ✓ |
 | [XML](#xml) | `xml`, `x` | `.xml` | ✓ | ✓ |
 | [TOML](#toml) | `toml` | `.toml` | ✓ | ✓ |
+| [HCL](#hcl) | `hcl`, `tf` | `.hcl`, `.tf`, `.tfvars` | ✓ | ✓ |
 | [INI](#ini) | `ini` | `.ini` | ✓ | ✓ |
 | [properties](#properties) | `props`, `p` | `.properties` | ✓ | ✓ |
 | [CSV and TSV](#csv-and-tsv) | `csv`, `c`, `tsv`, `t` | `.csv`, `.tsv` | ✓ | ✓ |
 | [Lua](#lua) | `lua`, `l` | `.lua` | ✓ | ✓ |
 | [base64 and URI](#base64-and-uri) | `base64`, `base64url`, `uri` | | ✓ | ✓ |
 | [shell](#shell) | `shell`, `s` | | | ✓ |
-| [HCL](#hcl) | `hcl` | `.hcl`, `.tf` | not yet | ✓ |
 
 Null is an empty value in CSV, XML, INI, properties and shell. TOML leaves the key out.
 
@@ -207,6 +207,113 @@ host = "localhost"  # only for tests
 port = 5433
 ```
 
+## HCL
+
+Terraform files and all others in HCL. A block is a map below its type and labels. When there are more with the same type and labels they are a list.
+
+```hcl main.tf
+# all servers
+resource "aws_instance" "web" {
+  ami           = var.ami
+  instance_type = "t3.micro" # small
+
+  ebs_block_device {
+    volume_size = 10
+  }
+  ebs_block_device {
+    volume_size = 20
+  }
+
+  tags = { Name = "web-${var.env}" }
+}
+```
+
+```sh
+uq -o yaml . main.tf
+```
+
+```yaml
+resource:
+  aws_instance:
+    # all servers
+    web:
+      ami: var.ami
+      instance_type: "t3.micro" # small
+      ebs_block_device:
+        - volume_size: 10
+        - volume_size: 20
+      tags: {Name: "web-${var.env}"}
+```
+
+Expressions are text, uq doesn't calculate them. In HCL they stay expressions. New text gets quotes, put it in `${ }` to write an expression.
+
+```sh
+uq '.resource.aws_instance.web |= (.ami = "${data.aws_ami.main.id}" | .instance_type = "t3.small")' main.tf
+```
+
+```hcl
+# all servers
+resource "aws_instance" "web" {
+  ami           = data.aws_ami.main.id
+  instance_type = "t3.small" # small
+
+  ebs_block_device {
+    volume_size = 10
+  }
+  ebs_block_device {
+    volume_size = 20
+  }
+
+  tags = { Name = "web-${var.env}" }
+}
+```
+
+The layout is the one of `terraform fmt`. Comments, empty lines, the order of blocks and heredocs stay as they are.
+
+New maps in a block get a `=`, like `tags = { }`. They become blocks when the file has blocks of that name, or when it is one that Terraform knows, like `lifecycle`. For all others an empty style makes a block:
+
+```sh
+uq '.module.db.source = "./db" | .module.db.tags.team = "data" | .module.db.disk.size = 10 | .module.db.disk style = "" | .module.db' main.tf
+```
+
+```hcl
+source = "./db"
+tags = {
+  team = "data"
+}
+
+disk {
+  size = 10
+}
+```
+
+From other formats all maps become blocks, except those with the style `flow`. In YAML these are maps in braces, and `${ }` in single quotes is no expression.
+
+```yaml server.yaml
+resource:
+  aws_instance:
+    web:
+      ami: ${var.ami}
+      count: 2
+      tags: {name: web}
+```
+
+```sh
+uq -o hcl server.yaml
+```
+
+```hcl
+resource "aws_instance" "web" {
+  ami   = var.ami
+  count = 2
+  tags = {
+    name = "web"
+  }
+}
+```
+
+uq stops with an error when an object has the same key twice, or when some blocks of a type have labels and others don't.
+
 ## INI
 
 Sections become maps. All values are strings.
@@ -328,31 +435,4 @@ name=shop
 db_host=localhost
 db_ports_0=5432
 db_ports_1=5433
-```
-
-## HCL
-
-uq can write HCL, but not read it yet. Maps become blocks. What is in `${ }` stays code, except in single quotes.
-
-```yaml server.yaml
-resource:
-  aws_instance:
-    web:
-      ami: ${var.ami}
-      count: 2
-      tags: {name: web}
-```
-
-```sh
-uq -o hcl server.yaml
-```
-
-```hcl
-resource "aws_instance" "web" {
-  ami = "${var.ami}"
-  count = 2
-  tags = {
-    name = "web"
-  }
-}
 ```

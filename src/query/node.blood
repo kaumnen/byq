@@ -233,6 +233,13 @@ pub fn Eval.str_at(mut e: Eval, owner: u32, b: [u8]) -> u32 {
     e.replacement(owner, .Scalar, yaml.TAG_STR, text)
 }
 
+/// Like `str_at` for text that was made from the text of `owner`. Code in HCL stays code.
+pub fn Eval.changed_text(mut e: Eval, owner: u32, b: [u8]) -> u32 {
+    let new: u32 = e.str_at(owner, b)
+    if e.opts.input == Format.Hcl { e.t.nodes[new].style = e.t.nodes[owner].style }
+    new
+}
+
 pub fn Eval.int_at(mut e: Eval, owner: u32, n: i64) -> u32 {
     let text: yaml.Text = e.int_text(n)
     e.replacement(owner, .Scalar, yaml.TAG_INT, text)
@@ -347,9 +354,32 @@ pub fn Eval.freeze(mut e: Eval, id: u32) {
     e.shared.push(true)
 }
 
-/// Sets the style, `INLINE` and `PLAIN` stay what they were.
+/// Sets the style, `INLINE`, `PLAIN` and `CODE` stay what they were.
 pub fn Eval.set_look(mut e: Eval, id: u32, style: u8) {
-    e.t.nodes[id].style = e.t.nodes[id].style & yaml.INLINE | style & yaml.LOOK
+    let n: yaml.Node = e.t.nodes[id]
+    let look: u8 = style & yaml.LOOK
+    let rest: u8 = n.style & yaml.BLOCK
+    if n.kind is .Scalar && (n.style | style) & yaml.QUOTED != 0 {
+        // text from HCL with `${` in it would be code without quotes
+        if look == 0 && e.opts.input == Format.Hcl && n.style & (yaml.SINGLE | yaml.CODE) != 0 { look = yaml.SINGLE }
+        rest &= yaml.INLINE
+    }
+    // `tags = {}` does not become a block when it gets its first key
+    if look == 0 && e.opts.input == Format.Hcl && !(n.kind is .Scalar) { look = n.style & yaml.FLOW }
+    e.t.nodes[id].style = rest | look
+}
+
+/// Makes a map from HCL, or a list of them, an argument with "flow" and a block without a style.
+pub fn Eval.set_hcl_look(mut e: Eval, id: u32, style: u8) {
+    if e.kind(id) is .Seq {
+        let k: u32 = e.first(id)
+        while k != 0 { if !(e.kind(k) is .Map) { return e.set_look(id, style) }; k = e.next(k) }
+        e.t.nodes[id].style = if style == 0 && e.first(id) != 0 { yaml.CODE } else { style }
+        k = e.first(id)
+        while k != 0 { e.t.nodes[k].style = if style == 0 { yaml.BLOCK } else { style }; k = e.next(k) }
+        return
+    }
+    e.t.nodes[id].style = if style == 0 { yaml.BLOCK } else { style }
 }
 
 /// To call before a node changes.
@@ -363,7 +393,8 @@ pub fn Eval.update(mut e: Eval, id: u32, from: u32, flags: u32) fails { Unsuppor
     if id == from { return }
     e.touch(id)?
     let other: yaml.Node = e.t.nodes[from]
-    if (!(e.kind(id) is .Scalar) && e.first(id) == 0) || e.guess(id)? != e.guess(from)? { e.t.nodes[id].style = other.style }
+    let same_hcl: bool = e.opts.input == Format.Hcl && !(e.kind(id) is .Scalar) && e.kind(id) == other.kind
+    if !same_hcl && ((!(e.kind(id) is .Scalar) && e.first(id) == 0) || e.guess(id)? != e.guess(from)?) { e.t.nodes[id].style = other.style }
     // `from` may have `id` inside of it, then this half done node gets copied too
     e.t.nodes[id].tag = e.tag(id)
     e.t.nodes[id].child = 0
@@ -380,6 +411,8 @@ pub fn Eval.update_attributes(mut e: Eval, id: u32, from: u32, flags: u32) fails
     let other: yaml.Node = e.t.nodes[from]
     let n: yaml.Node = e.t.nodes[id]
     n.tag = e.tag(id)
+    // blocks stay blocks
+    let keep: bool = n.kind == other.kind && !(n.kind is .Scalar) && other.style & yaml.CODE == 0 && n.style & yaml.CODE != 0
     if n.kind != other.kind {
         n.child = 0
         n.text = yaml.Text {}
@@ -387,7 +420,9 @@ pub fn Eval.update_attributes(mut e: Eval, id: u32, from: u32, flags: u32) fails
     }
     if flags & CLOBBER_TAGS != 0 || e.is_core(n.tag) || e.tag_text(id).len == 0 { n.tag = e.tag(from) }
     if other.kind is .Alias { n.child = other.child }
-    n.style = (if n.style & yaml.LOOK == 0 { other.style } else { n.style }) & yaml.LOOK | other.style & yaml.INLINE
+    let rest: u8 = if keep { n.style } else { other.style }
+    n.style = if e.opts.input == Format.Hcl && n.kind is .Scalar { hcl_look(n.style, other.style) }
+        else { (if n.style & yaml.LOOK == 0 { other.style } else { n.style }) & yaml.LOOK | rest & yaml.BLOCK }
     e.t.nodes[id] = n
     if other.extra == 0 && (n.extra == 0 || flags & KEEP_ANCHOR != 0) { return }
     let theirs: yaml.Extra = e.t.extra(from)
@@ -397,6 +432,15 @@ pub fn Eval.update_attributes(mut e: Eval, id: u32, from: u32, flags: u32) fails
     if theirs.head.len > 0 { x.head = theirs.head }
     if theirs.line.len > 0 { x.line = theirs.line }
     e.t.set_extra(id, x)
+}
+
+/// The style of a scalar from HCL that gets a new value. Is it code, or a `${` that starts none? Only the value knows.
+priv fn hcl_look(old: u8, new: u8) -> u8 {
+    if new & yaml.QUOTED == 0 && new & yaml.CODE != 0 { return new }
+    let escaped: bool = new & yaml.SINGLE != 0 || new & (yaml.LITERAL | yaml.CODE) == yaml.LITERAL | yaml.CODE
+    if old & yaml.LITERAL != 0 { return yaml.LITERAL | (if escaped { yaml.CODE } else { 0 }) }
+    if old & yaml.QUOTED == 0 { return new }
+    if escaped { yaml.SINGLE } else { yaml.DOUBLE }
 }
 
 /// Are both equal, with all below them?

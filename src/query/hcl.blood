@@ -1,8 +1,41 @@
-/// HCL, only for output. Started as a port of yq's.
+/// `Tree` to HCL.
+///
+/// What came from HCL goes back the way it was: order, empty lines, comments and how each value was written.
 namespace uq
 
-/// between the keys of a path
-priv const HCL_PATH: u8 = 0x1e
+@derive(Copy)
+priv struct HclItem {
+    priv key: u32
+    /// the value, or the content of a block
+    priv value: u32
+    /// where it was in the input
+    priv pos: u32
+    priv block: bool = false
+    /// its type and first labels, `key` is the last one, in `HclWriter.path`
+    priv from: u64 = 0
+    priv to: u64 = 0
+    /// how many of these keys, from the last one on, have their first block here: it gets their comments
+    priv heads: u64 = 0
+    /// the same for the last block of a key
+    priv feet: u64 = 0
+}
+
+priv struct HclWriter {
+    priv l: HclLines
+    /// the part of the input that has what gets printed, empty when it is not HCL
+    priv s: HclScan
+    /// where that part starts
+    priv base: u64 = 0
+    /// all its lines end in `\r\n`
+    priv crlf: bool = false
+    priv path: Vec<u32> = []
+    priv keys: Vec<u32> = []
+    priv depth: u32 = 0
+    /// the body has another order than the input
+    priv moved: bool = false
+    /// the types of all blocks in the input, only there after a new map
+    priv types: Option<Map<Vec<u8>, bool>> = .None
+}
 
 pub fn Eval.write_hcl(e: Eval, id: u32, colors: bool, mut out: std.bytes.Bytes) fails { Bad, Unsupported } {
     if e.kind(id) is .Scalar {
@@ -11,57 +44,350 @@ pub fn Eval.write_hcl(e: Eval, id: u32, colors: bool, mut out: std.bytes.Bytes) 
         return
     }
     if !(e.kind(id) is .Map) { fail Bad { msg: "HCL needs a map at the top" } }
-    // yq remembers which tables had a header of their own
+    // the tree doesn't say which tables had a header of their own
     if e.opts.input == Format.Toml { fail Unsupported { what: "TOML to HCL" } }
-    let f: HclFile = HclFile {}
-    let top: u32 = f.add_body()
-    e.hcl_body(mut f, top, id)?
-    let text: std.bytes.Bytes = std.bytes.Bytes.new()
-    f.print(top, mut text)
-    let top_note: [u8] = trim(e.text(e.t.extra(id).head))
-    if !std.bytes.starts_with(text.view_of(), top_note) {
-        if !is_plain_note(top_note) { fail Unsupported { what: "this comment in HCL" } }
-        let old: Vec<u8> = text.view_of().to_vec()
-        text.clear()
-        text.push_bytes(top_note)
-        text.push_byte('\n')
-        text.push_bytes(old)
+    let from_hcl: bool = e.opts.input == Format.Hcl
+    let (from, to) = if from_hcl { e.hcl_part(id) } else { (0u64, 0u64) }
+    let w: HclWriter = HclWriter { l: HclLines.new(), s: HclScan.new(e.src.view_of()[from..to].to_vec()), base: from }
+    w.crlf = has_only_crlf(w.s.src)
+    let x: yaml.Extra = e.t.extra(id)
+    w.notes(e, x.head)?
+    if from_hcl && x.head.len > 0 { w.l.empty_lines(1) }
+    let end: u64 = w.body(e, id, true)?
+    w.gap(w.note_pos(e, x.foot))
+    w.notes(e, x.foot)?
+    w.l.fresh()
+    // empty lines at the end of the file
+    if end > 0 && to == e.src.len() && w.byte(to - 1) == '\n' {
+        w.close(end, 0)
+        if w.s.at_end() { w.gap(to) }
     }
-    let notes: Map<Vec<u8>, u32> = Map.new()
-    let path: std.bytes.Bytes = std.bytes.Bytes.new()
-    e.hcl_notes(id, mut path, mut notes)
-    for i in 0..notes.len() { e.put_hcl_note(notes.values_view(), i, mut text)? }
-    if colors { paint_hcl(text.view_of(), mut out) } else { out.push_bytes(text.view_of()) }
+    w.l.flush()
+    if w.crlf { w.l.out = with_crlf(w.l.out.view_of()) }
+    if colors { paint_hcl(w.l.out.view_of(), mut out) } else { out.push_bytes(w.l.out.view_of()) }
 }
 
-// Attributes and blocks.
+/// Do all lines end in `\r\n`?
+priv fn has_only_crlf(b: [u8]) -> bool {
+    let found: bool = false
+    for i in 0..b.len {
+        if b[i] != '\n' { continue }
+        if i == 0 || b[i - 1] != '\r' { return false }
+        found = true
+    }
+    found
+}
 
-priv fn Eval.hcl_body(e: Eval, mut f: HclFile, body: u32, map: u32) fails { Bad, Unsupported } {
+priv fn with_crlf(b: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..b.len {
+        if b[i] == '\n' && (i == 0 || b[i - 1] != '\r') { out.push_byte('\r') }
+        out.push_byte(b[i])
+    }
+    out
+}
+
+// The input.
+
+/// Where in the input `id` and all in it are. Small results of big files would take long with all of the input.
+priv fn Eval.hcl_part(e: Eval, id: u32) -> (u64, u64) {
+    let root: yaml.Node = e.t.nodes[id]
+    // all of a file
+    if root.parent == 0 && root.style & yaml.BLOCK == yaml.BLOCK && root.pos.to_u64() <= e.src.len() { return (root.pos.to_u64(), e.src.len()) }
+    let from: u64 = e.src.len()
+    let to: u64 = 0
+    let left: Vec<u32> = [id]
+    while left.len() > 0 {
+        let at: u32 = left[left.len() - 1]
+        left.truncate(left.len() - 1)
+        let n: yaml.Node = e.t.nodes[at]
+        let x: yaml.Extra = e.t.extra(at)
+        for text in [yaml.Text { at: n.pos, len: 1 }, n.text, e.t.raw(n.text), x.head, x.line, x.foot, e.t.raw(x.head), e.t.raw(x.line), e.t.raw(x.foot)] {
+            if text.len == 0 || text.at & yaml.SIDE != 0 { continue }
+            from = std.num.min(from, text.at.to_u64())
+            to = std.num.max(to, text.at.to_u64() + text.len.to_u64())
+        }
+        let k: u32 = e.first(at)
+        while k != 0 { left.push(k); k = e.next(k) }
+    }
+    if from >= to { return (0u64, 0u64) }
+    // all of the first line, the empty ones above it and the brackets at the end
+    let b: [u8] = e.src.view_of()
+    while from > 0 && b[from - 1] != '\n' { from -= 1 }
+    while from > 0 && b[from - 1] <= ' ' { from -= 1 }
+    if from > 0 { from -= 1 }
+    while to < b.len && (b[to] <= ' ' || contains("\"]}),", b[to..to + 1])) { to += 1 }
+    (from, to)
+}
+
+/// Is `at` a place in the input?
+@inline
+priv fn HclWriter.has(w: HclWriter, at: u64) -> bool { at >= w.base && at - w.base < w.s.src.len() }
+
+/// The byte of the input at `at`, 0 when there is none.
+@inline
+priv fn HclWriter.byte(w: HclWriter, at: u64) -> u8 { if w.has(at) { w.s.src[at - w.base] } else { 0 } }
+
+/// Is there nothing but spaces before `at` on its line?
+priv fn HclWriter.starts_line(w: HclWriter, at: u64) -> bool {
+    let i: u64 = at
+    while i > 0 && (w.byte(i - 1) == ' ' || w.byte(i - 1) == '\t') { i -= 1 }
+    i == 0 || w.byte(i - 1) == '\n'
+}
+
+/// Prints the empty lines that the input has above the line of `at`.
+priv fn HclWriter.gap(mut w: HclWriter, at: u64) {
+    if at != w.base + w.s.src.len() && !w.has(at) { return }
+    let i: u64 = at
+    while i > 0 && w.byte(i - 1) != '\n' { i -= 1 }
+    let n: u64 = 0
+    let k: u64 = i
+    while k > 0 && w.byte(k - 1) <= ' ' {
+        k -= 1
+        if w.byte(k) == '\n' { n += 1 }
+    }
+    // the first of them ends a line that has something
+    if n > 1 && k > 0 { w.l.empty_lines(n - 1) }
+}
+
+/// Where a comment was in the input.
+priv fn HclWriter.note_pos(w: HclWriter, e: Eval, x: yaml.Text) -> u64 {
+    let raw: yaml.Text = e.t.raw(x)
+    let at: u32 = if raw.len > 0 { raw.at } else { x.at }
+    if x.len == 0 { yaml.SIDE.to_u64() } else { at.to_u64() }
+}
+
+/// Where a value ended in the input, 0 when nobody knows.
+priv fn HclWriter.end_of(mut w: HclWriter, e: Eval, id: u32, in_list: bool) -> u64 {
+    let n: yaml.Node = e.t.nodes[id]
+    let at: u64 = n.pos.to_u64()
+    if !w.has(at) { return 0 }
+    if n.text.len > 0 && n.text.at == n.pos { return at + n.text.len.to_u64() }
+    if n.text.len > 0 && n.text.at == n.pos + 1 && w.byte(at) == '"' { return at + n.text.len.to_u64() + 2 }
+    let end: u64 = w.s.value_end(at - w.base, in_list)
+    if end > 0 { end + w.base } else { 0 }
+}
+
+/// Is the next line break of the input right behind the bracket at `at`? `unknown` when there is no such bracket.
+priv fn HclWriter.breaks_after(w: HclWriter, at: u32, bracket: u8, unknown: bool) -> bool {
+    let i: u64 = at.to_u64()
+    if w.byte(i) != bracket { return unknown }
+    i += 1
+    while w.byte(i) == ' ' || w.byte(i) == '\t' { i += 1 }
+    let c: u8 = w.byte(i)
+    c == '\n' || c == '\r' || c == '#' || c == '/'
+}
+
+/// Goes from the end of the last value to the closing bracket. Gives where that ends and if a comma was there.
+priv fn HclWriter.close(mut w: HclWriter, at: u64, bracket: u8) -> (u64, bool) {
+    if at == 0 { return (0, false) }
+    let comma: bool = false
+    w.s.at = at - w.base
+    try {
+        w.s.space(true)?
+        if w.s.peek() == ',' { comma = true; w.s.at += 1; w.s.space(true)? }
+    } catch { Bad { .. } => return (0, comma) }
+    (if w.s.peek() == bracket { w.base + w.s.at + 1 } else { 0 }, comma)
+}
+
+/// Prints the empty lines before the closing bracket.
+priv fn HclWriter.close_gap(mut w: HclWriter, end: u64, bracket: u8) {
+    let (to, _) = w.close(end, bracket)
+    if to > 0 { w.gap(to - 1) }
+}
+
+// Comments.
+
+/// Prints comments on lines of their own.
+priv fn HclWriter.notes(mut w: HclWriter, e: Eval, x: yaml.Text) fails { Bad } {
+    let b: [u8] = trim(e.text(x))
+    if b.len == 0 { return }
+    if !w.is_behind_bracket(w.note_pos(e, x)) { w.l.fresh() }
+    let raw: yaml.Text = e.t.raw(x)
+    if raw.len > 0 { return w.raw_notes(e.text(raw))? }
+    let at: u64 = 0
+    while at < b.len {
+        let end: u64 = std.bytes.find_byte(b, at, b.len, '\n')
+        let line: [u8] = trim(b[at..end])
+        at = end + 1
+        if line.len == 0 { w.l.empty_lines(1); continue }
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        if line[0] != '#' { out.push_str("# ") }
+        out.push_bytes(line)
+        w.l.note(out.view_of())
+        w.l.end_line()
+    }
+}
+
+/// Prints comments the way they were.
+priv fn HclWriter.raw_notes(mut w: HclWriter, b: [u8]) fails { Bad } {
+    let s: HclScan = HclScan.new(b.to_vec())
+    while !s.at_end() {
+        let from: u64 = s.at
+        s.skip_note()?
+        w.l.note(trim(b[from..s.at]))
+        w.l.end_line()
+        let breaks: u64 = 0
+        while !s.at_end() && s.peek() <= ' ' {
+            if s.peek() == '\n' { breaks += 1 }
+            s.at += 1
+        }
+        if breaks > 1 { w.l.empty_lines(breaks - 1) }
+    }
+}
+
+/// Is there a bracket before the comment at `at` on its line?
+priv fn HclWriter.is_behind_bracket(w: HclWriter, at: u64) -> bool {
+    if !w.has(at) { return false }
+    let i: u64 = at
+    while i > 0 && (w.byte(i - 1) == ' ' || w.byte(i - 1) == '\t') { i -= 1 }
+    i > 0 && (w.byte(i - 1) == '[' || w.byte(i - 1) == '{')
+}
+
+/// Prints the comment behind a value or a bracket.
+priv fn HclWriter.line_note(mut w: HclWriter, e: Eval, x: yaml.Text) fails { Bad } {
+    let b: [u8] = trim(e.text(x))
+    if b.len == 0 { return }
+    let raw: [u8] = e.text(e.t.raw(x))
+    if raw.len > 0 { return w.l.note(raw) }
+    if std.bytes.find_byte(b, 0, b.len, '\n') < b.len { return w.notes(e, x)? }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if b[0] != '#' { out.push_str("# ") }
+    out.push_bytes(b)
+    w.l.note(out.view_of())
+}
+
+// Blocks and arguments.
+
+/// Gives where the last thing in it ended in the input.
+priv fn HclWriter.body(mut w: HclWriter, e: Eval, map: u32, top: bool) -> u64 fails { Bad, Unsupported } {
+    if w.depth == HCL_DEPTH { fail Unsupported { what: "HCL nested deeper than $HCL_DEPTH levels" } }
+    w.depth += 1
+    let items: Vec<HclItem> = []
+    let mark: u64 = w.path.len()
+    w.moved = false
+    w.collect(e, map, top, mut items)?
+    if !w.moved { items.sort_by(|a: HclItem, b: HclItem| a.pos.cmp(b.pos)) }
+    let end: u64 = 0
+    for i in 0..items.len() {
+        let x: HclItem = items[i]
+        end = if x.block { w.block(e, x, i > 0)? } else { w.argument(e, x)? }
+    }
+    w.path.truncate(mark)
+    w.depth -= 1
+    end
+}
+
+/// Finds what is in a body.
+priv fn HclWriter.collect(mut w: HclWriter, e: Eval, map: u32, top: bool, mut items: Vec<HclItem>) fails { Bad, Unsupported } {
+    let pos: u32 = 0
+    let seen: Map<Vec<u8>, bool> = Map.new()
     let k: u32 = e.first(map)
     while k != 0 {
         let v: u32 = e.next(k)
         let name: [u8] = e.value(k)
-        // yq edits the text after it is written, these would be in the way
-        if skip_go_space(name, 0) == name.len || contains(name, "=") || contains(name, "\n") || contains(name, "\x1e") || name.eq("__root__") {
-            fail Unsupported { what: "this key in HCL" }
-        }
         if !is_hcl_name(name)? { fail Bad { msg: "HCL can't have the key '${std.text.from_utf8_lossy(name)}' here" } }
-        if !e.hcl_block(mut f, body, name, v)? { let all: Vec<HclToken> = []; e.hcl_value(v, mut all)?; f.set(body, name, move all) }
+        if w.s.src.len() == 0 {
+            if seen.contains(name.to_vec()) { fail Unsupported { what: "the same key twice in HCL" } }
+            seen.insert(name.to_vec(), true)
+        }
+        let at: u64 = items.len()
+        if e.is_hcl_list(v) || (e.is_hcl_body(v)? && w.is_block(e, map, name, v, top)) { w.collect_blocks(e, k, e.count_hcl_labels(v, name, top), mut items)? }
+        else { items.push(HclItem { key: k, value: v, pos: place_of(e.t.nodes[k].pos, items) }) }
+        w.check_order(mut items, at, e.t.nodes[k].pos, mut pos)
         k = e.next(v)
     }
 }
 
-/// Like `hcl_body`, but false when it fails. What it did so far stays, as in yq.
-priv fn Eval.try_hcl_body(e: Eval, mut f: HclFile, body: u32, map: u32) -> bool fails { Unsupported } {
-    try { e.hcl_body(mut f, body, map)?; true } catch {
-        Bad { .. } => false
-        _ => ?
+/// Does the map `v` become a block? A new one in HCL is an argument like `tags = {}` when nothing says that it is a block.
+priv fn HclWriter.is_block(mut w: HclWriter, e: Eval, map: u32, name: [u8], v: u32, top: bool) -> bool {
+    if e.opts.input != Format.Hcl || e.t.nodes[v].style & yaml.CODE != 0 { return true }
+    if is_one_of("lifecycle connection provisioner dynamic timeouts content backend cloud required_providers validation precondition postcondition", name) { return true }
+    let root: bool = top && e.t.nodes[map].parent == 0
+    if root && is_one_of("resource data ephemeral module variable output provider check terraform locals moved import removed", name) { return true }
+    if w.types is .None { w.types = .Some(e.hcl_types()) }
+    if w.types is .Some(types) { if types.contains(name.to_vec()) { return true }; if root && types.len() > 0 { return !name.eq("inputs") } }
+    if !root { return false }
+    // a file like terraform.tfvars has no blocks
+    let k: u32 = e.first(map)
+    while k != 0 {
+        let n: yaml.Node = e.t.nodes[e.next(k)]
+        let is_new: bool = n.kind is .Map && n.style == 0
+        if n.kind is .Scalar || (n.style & yaml.CODE == 0 && !is_new) { return false }
+        k = n.next
+    }
+    true
+}
+
+/// The types of all blocks that were read.
+priv fn Eval.hcl_types(e: Eval) -> Map<Vec<u8>, bool> {
+    let types: Map<Vec<u8>, bool> = Map.new()
+    for id in 1..e.t.nodes.len() {
+        let n: yaml.Node = e.t.nodes[id]
+        if !is_hcl_block(n) || n.key == 0 || n.key >= yaml.IS_KEY || n.key & yaml.AT_INDEX != 0 { continue }
+        if e.t.nodes[n.parent].style & yaml.BLOCK == yaml.BLOCK { types.insert(e.value(n.key).to_vec(), true) }
+    }
+    types
+}
+
+/// Adds the blocks of the type or label `key`, `labels` more keys come after it.
+priv fn HclWriter.collect_blocks(mut w: HclWriter, e: Eval, key: u32, labels: u32, mut items: Vec<HclItem>) fails { Bad, Unsupported } {
+    let v: u32 = e.next(key)
+    let pos: u32 = 0
+    // blocks from HCL know it better
+    let kind: u8 = e.t.nodes[v].style & yaml.BLOCK
+    if (labels > 0 && kind != yaml.BLOCK && !e.is_hcl_list(v)) || (kind == yaml.CODE && e.kind(v) is .Map) {
+        if !(e.kind(v) is .Map) { fail Bad { msg: "HCL needs a map below the label '${std.text.from_utf8_lossy(e.value(key))}'" } }
+        w.keys.push(key)
+        let k: u32 = e.first(v)
+        while k != 0 {
+            let at: u64 = items.len()
+            w.collect_blocks(e, k, if labels > 0 { labels - 1 } else { 0 }, mut items)?
+            w.check_order(mut items, at, e.t.nodes[k].pos, mut pos)
+            k = e.next(e.next(k))
+        }
+        w.keys.truncate(w.keys.len() - 1)
+        return
+    }
+    let from: u64 = w.path.len()
+    for i in 0..w.keys.len() { w.path.push(w.keys[i]) }
+    let list: bool = e.kind(v) is .Seq
+    let one: u32 = if list { e.first(v) } else { v }
+    while one != 0 {
+        if !(e.kind(one) is .Map) { fail Bad { msg: "HCL can only have maps as blocks, see '${std.text.from_utf8_lossy(e.value(key))}'" } }
+        let at: u64 = items.len()
+        items.push(HclItem {
+            key: key, value: one, pos: place_of(e.t.nodes[one].pos, items), block: true, from: from, to: w.path.len()
+        })
+        w.check_order(mut items, at, e.t.nodes[one].pos, mut pos)
+        items[at].heads = 0
+        items[at].feet = 0
+        one = if list { e.next(one) } else { 0 }
     }
 }
 
-/// Blocks can only have names as keys.
-priv fn Eval.has_hcl_names(e: Eval, map: u32) -> bool fails { Unsupported } {
-    let k: u32 = e.first(map)
+/// New nodes go behind the one before them.
+priv fn place_of(pos: u32, items: Vec<HclItem>) -> u32 {
+    if pos < yaml.FAR_POS { pos } else if items.len() > 0 { items[items.len() - 1].pos } else { 0 }
+}
+
+/// To call after each child of a map or list, `at` is its first item and `own` where it was in the input.
+/// When these are not in order someone sorted them.
+priv fn HclWriter.check_order(mut w: HclWriter, mut items: Vec<HclItem>, at: u64, own: u32, mut pos: u32) {
+    if at == items.len() { return }
+    items[at].heads += 1
+    items[items.len() - 1].feet += 1
+    if own >= yaml.FAR_POS { return }
+    if own < pos { w.moved = true }
+    pos = own
+}
+
+/// Can `id` be a block, or blocks by their labels?
+priv fn Eval.is_hcl_body(e: Eval, id: u32) -> bool fails { Unsupported } {
+    let style: u8 = e.t.nodes[id].style
+    if !(e.kind(id) is .Map) || style & yaml.FLOW != 0 { return false }
+    if style & yaml.CODE != 0 { return true }
+    let k: u32 = e.first(id)
     while k != 0 {
         if !is_hcl_name(e.value(k))? { return false }
         k = e.next(e.next(k))
@@ -69,154 +395,447 @@ priv fn Eval.has_hcl_names(e: Eval, map: u32) -> bool fails { Unsupported } {
     true
 }
 
-priv fn Eval.is_hcl_block(e: Eval, id: u32) -> bool {
-    e.kind(id) is .Map && e.t.nodes[id].style & yaml.LOOK != yaml.FLOW
-}
+/// A list of blocks from HCL.
+priv fn Eval.is_hcl_list(e: Eval, id: u32) -> bool { e.kind(id) is .Seq && e.t.nodes[id].style & yaml.CODE != 0 }
 
-/// Adds `v` as a block, or gives false when it can't be one.
-priv fn Eval.hcl_block(e: Eval, mut f: HclFile, body: u32, name: [u8], v: u32) -> bool fails { Unsupported } {
-    if !e.is_hcl_block(v) || !e.has_hcl_names(v)? { return false }
-    let labels: Vec<u32> = []
-    let inner: u32 = e.hcl_labels(v, mut labels)
-    if inner != 0 && e.has_hcl_names(inner)? {
-        if labels.len() > 1 && e.has_only_blocks(inner) {
-            // yq forgets the last label here
-            let most: [u32] = labels
-            let block: u32 = e.add_hcl_block(mut f, body, name, most[0..most.len - 1])?
-            if e.try_hcl_body(mut f, block, inner)? { return true }
-        }
-        let block: u32 = e.add_hcl_block(mut f, body, name, labels)?
-        if e.try_hcl_body(mut f, block, inner)? { return true }
-    }
-    let block: u32 = e.add_hcl_block(mut f, body, name, [])?
-    e.try_hcl_body(mut f, block, v)?
-}
-
-priv fn Eval.add_hcl_block(e: Eval, mut f: HclFile, body: u32, name: [u8], labels: [u32]) -> u32
-    fails { Unsupported } {
-    let tokens: Vec<HclToken> = []
-    for i in 0..labels.len { tokens.push(hcl_string(e.value(labels[i]))?) }
-    f.add_block(body, name, move tokens)?
-}
-
-/// Keys of maps with one pair, `{a: {b: {..}}}`. Gives the map below the last one, 0 when there are none.
-priv fn Eval.hcl_labels(e: Eval, map: u32, mut labels: Vec<u32>) -> u32 {
-    let at: u32 = map
-    loop {
-        let k: u32 = e.first(at)
-        if k == 0 { return 0 }
-        let v: u32 = e.next(k)
-        if e.next(v) != 0 || !(e.kind(v) is .Map) { return 0 }
-        labels.push(k)
-        let below: u32 = e.first(v)
-        if below == 0 || e.next(e.next(below)) != 0 || !(e.kind(e.next(below)) is .Map) { return v }
-        at = v
-    }
-}
-
-priv fn Eval.has_only_blocks(e: Eval, map: u32) -> bool {
-    if !e.is_hcl_block(map) || e.first(map) == 0 { return false }
-    let k: u32 = e.first(map)
+/// Is it a map that has only maps?
+priv fn Eval.has_only_maps(e: Eval, id: u32) -> bool {
+    if !(e.kind(id) is .Map) || e.t.nodes[id].style & yaml.FLOW != 0 { return false }
+    let k: u32 = e.first(id)
     while k != 0 {
-        if !e.is_hcl_block(e.next(k)) { return false }
-        k = e.next(e.next(k))
+        let v: yaml.Node = e.t.nodes[e.next(k)]
+        if !(v.kind is .Map) && !e.is_hcl_list(e.next(k)) || v.style & yaml.FLOW != 0 { return false }
+        k = v.next
     }
     true
 }
 
-/// `"a ${b}"`: what is in the braces is code and stays as it is, only `${` without an end gets one.
-priv fn hcl_template(b: [u8]) -> HclToken fails { Unsupported } {
-    let text: Vec<u8> = ['"']
-    let i: u64 = 0
-    while i < b.len {
-        let from: u64 = i
-        while i < b.len && !std.bytes.starts_with(b[i..b.len], "$${") { i += 1 }
-        let plain: Vec<u8> = hcl_string(b[from..i])?.text
-        text.push_bytes(plain[1..plain.len() - 1])
-        if i == b.len { break }
-        let code: u64 = i
-        let depth: i64 = 1
-        i += 2
-        while i < b.len && depth > 0 {
-            if b[i] == '{' { depth += 1 } else if b[i] == '}' { depth -= 1 }
-            i += 1
-        }
-        text.push_bytes(b[code..if depth == 0 { i - 1 } else { i }])
-        text.push('}')
+/// How many levels of keys below `map`, a block of the type `name`, are its labels.
+priv fn Eval.count_hcl_labels(e: Eval, map: u32, name: [u8], top: bool) -> u32 {
+    if e.is_hcl_list(map) || e.t.nodes[map].style & yaml.BLOCK == yaml.BLOCK { return 0 }
+    let own: u32 = e.count_hcl_levels(map)
+    if own > 0 { return own }
+    // what Terraform has
+    let known: u32 = if top && is_one_of("resource data ephemeral", name) { 2 }
+        else if top && is_one_of("module variable output provider check", name) || is_one_of("dynamic provisioner backend", name) { 1 } else { 0 }
+    if known > 0 && e.first(map) != 0 && e.has_only_maps(map) {
+        if known == 1 { return 1 }
+        let k: u32 = e.first(map)
+        while k != 0 && e.has_only_maps(e.next(k)) { k = e.next(e.next(k)) }
+        if k == 0 { return 2 }
     }
-    text.push('"')
-    HclToken { kind: .Text, text: move text }
+    if top && is_one_of("terraform locals moved import removed", name) || name.eq("lifecycle") { return 0 }
+    // `{a: {b: {c: 1}}}` is `a "b" { c = 1 }`
+    let n: u32 = 0
+    let at: u32 = map
+    while n < HCL_DEPTH {
+        let k: u32 = e.first(at)
+        if k == 0 || e.next(e.next(k)) != 0 || !e.has_only_maps(at) || !(e.kind(e.next(k)) is .Map) { break }
+        n += 1
+        at = e.next(k)
+    }
+    n
 }
 
-priv fn Eval.hcl_value(e: Eval, id: u32, mut all: Vec<HclToken>) fails { Bad, Unsupported } {
-    match e.kind(id) {
-        .Alias => fail Bad { msg: "HCL can't have aliases" }
-        .Seq => {
-            all.push(HclToken { kind: .Open, text: std.slice.to_vec("[") })
-            let k: u32 = e.first(id)
-            while k != 0 {
-                if k != e.first(id) { all.push(HclToken { kind: .Comma, text: std.slice.to_vec(",") }) }
-                e.hcl_value(k, mut all)?
-                k = e.next(k)
-            }
-            all.push(HclToken { kind: .Close, text: std.slice.to_vec("]") })
-        }
-        .Map => return e.hcl_object(id, mut all)?
-        .Scalar => {
-            let b: [u8] = e.value(id)
-            let out: std.bytes.Bytes = std.bytes.Bytes.new()
-            let kind: HclKind = .Name
-            match e.tag(id) {
-                yaml.TAG_NULL => out.push_str("null")
-                yaml.TAG_BOOL => out.push_str(if b.eq("true") { "true" } else { "false" })
-                yaml.TAG_INT => {
-                    kind = .Number
-                    let digits: [u8] = if b.len > 0 && b[0] == '-' { b[1..] } else { b }
-                    if digits.len > 0 && digits[0] != '0' && lex_skip_digits(digits, 0) == digits.len { out.push_bytes(b) }
-                    else {
-                        let .Some(r) = go_parse_int(b) else { fail Bad { msg: "expected an integer for HCL" } }
-                        out.push_i64(r.value)
-                    }
-                }
-                yaml.TAG_FLOAT => { kind = .Number; go_push_fixed(mut out, scan_go_float(b)?) }
-                _ => {
-                    // single quotes keep `${`
-                    let code: bool = e.t.nodes[id].style & yaml.SINGLE == 0 && contains(b, "$${")
-                    all.push(if code { hcl_template(b)? } else { hcl_string(b)? })
-                    return
-                }
-            }
-            all.push(HclToken { kind: kind, text: out.view_of().to_vec() })
-        }
+/// How many levels of labels a map from HCL has, 0 when nothing in it says that.
+priv fn Eval.count_hcl_levels(e: Eval, map: u32) -> u32 {
+    let n: u32 = 0
+    let at: u32 = map
+    while e.kind(at) is .Map && e.t.nodes[at].style & yaml.BLOCK == yaml.CODE {
+        n += 1
+        // new maps don't know what they are
+        let k: u32 = e.first(at)
+        while k != 0 && e.t.nodes[e.next(k)].style & yaml.CODE == 0 { k = e.next(e.next(k)) }
+        if k == 0 { return 0 }
+        at = e.next(k)
     }
+    n
 }
 
-/// `{` and a line for each pair, sorted. The last one of the same key counts.
-priv fn Eval.hcl_object(e: Eval, id: u32, mut all: Vec<HclToken>) fails { Bad, Unsupported } {
-    all.push(HclToken { kind: .Brace, text: std.slice.to_vec("{") })
-    let pairs: Vec<HclPair> = []
+/// Prints the comments above something, and empty lines like in the input.
+priv fn HclWriter.heads(mut w: HclWriter, e: Eval, nodes: [u32], pos: u32) fails { Bad } {
+    for i in 0..nodes.len { w.head(e, nodes[i])? }
+    w.l.fresh()
+    w.gap(pos.to_u64())
+}
+
+priv fn HclWriter.head(mut w: HclWriter, e: Eval, id: u32) fails { Bad } {
+    let head: yaml.Text = e.t.extra(id).head
+    if head.len == 0 { return }
+    let at: u64 = w.note_pos(e, head)
+    if !w.is_behind_bracket(at) { w.gap(at) }
+    w.notes(e, head)?
+}
+
+/// Prints the comments below something.
+priv fn HclWriter.foot(mut w: HclWriter, e: Eval, id: u32) fails { Bad } {
+    let foot: yaml.Text = e.t.extra(id).foot
+    if foot.len == 0 { return }
+    let at: u64 = w.note_pos(e, foot)
+    if !w.is_behind_bracket(at) { w.l.fresh(); w.gap(at) }
+    w.notes(e, foot)?
+}
+
+/// `type "label" { .. }`. Gives where it ended in the input.
+priv fn HclWriter.block(mut w: HclWriter, e: Eval, x: HclItem, after: bool) -> u64 fails { Bad, Unsupported } {
+    let keys: Vec<u32> = []
+    for i in x.from..x.to { keys.push(w.path[i]) }
+    keys.push(x.key)
+    let n: yaml.Node = e.t.nodes[x.value]
+    let list: bool = x.value != e.next(x.key)
+    if after && n.pos >= yaml.FAR_POS && e.opts.input == Format.Hcl { w.l.empty_lines(1) }
+    for i in keys.len() - x.heads..keys.len() {
+        let v: u32 = e.next(keys[i])
+        w.head(e, keys[i])?
+        w.head(e, v)?
+        // only the last key has a line
+        if keys[i] != x.key { w.notes(e, e.t.extra(keys[i]).line)? }
+        if v != x.value { w.notes(e, e.t.extra(v).line)? }
+    }
+    if list { w.head(e, x.value)? }
+    w.l.fresh()
+    w.gap(n.pos.to_u64())
+    w.l.put(e.value(keys[0]))
+    for i in 1..keys.len() { w.label(e, keys[i]) }
+    w.l.put(" ")
+    let line: yaml.Text = if x.heads > 0 { e.t.extra(x.key).line } else { yaml.Text {} }
+    let split: bool = w.breaks_after(n.pos, '{', true)
+    let k: u32 = e.first(x.value)
+    let end: u64 = if w.has(n.pos.to_u64()) { n.pos.to_u64() + 1 } else { 0 }
+    if k == 0 && line.len == 0 && e.t.extra(x.value).foot.len == 0 && !w.breaks_after(n.pos, '{', false) { w.l.put("{}") }
+    else if !split && line.len == 0 && e.is_short(k)? {
+        w.l.put("{ ")
+        w.l.put(e.value(k))
+        w.l.put(" = ")
+        end = w.value(e, e.next(k), false, yaml.Text {})?
+        w.l.space()
+        w.l.put("}")
+    } else {
+        w.l.bracket("{", 1)
+        w.line_note(e, line)?
+        if k == 0 { w.foot(e, x.value)? } else { end = w.body(e, x.value, false)? }
+        w.l.fresh()
+        w.close_gap(end, '}')
+        w.l.bracket("}", -1)
+    }
+    w.line_note(e, e.t.extra(x.value).line)?
+    w.l.fresh()
+    if k != 0 { w.foot(e, x.value)? }
+    for i in 0..x.feet {
+        let key: u32 = keys[keys.len() - 1 - i]
+        if e.next(key) != x.value { w.foot(e, e.next(key))? }
+        w.foot(e, key)?
+    }
+    let (to, _) = w.close(end, '}')
+    to
+}
+
+/// Is `key` all there is in its block, and fine on the line of that?
+priv fn Eval.is_short(e: Eval, key: u32) -> bool fails { Unsupported } {
+    if key == 0 || e.next(e.next(key)) != 0 || e.t.nodes[key].extra != 0 { return false }
+    let v: u32 = e.next(key)
+    e.t.nodes[v].extra == 0 && !e.is_hcl_list(v) && !e.is_hcl_body(v)?
+}
+
+priv fn HclWriter.label(mut w: HclWriter, e: Eval, key: u32) {
+    let n: yaml.Node = e.t.nodes[key]
+    let raw: [u8] = e.text(e.t.raw(n.text))
+    w.l.put(" ")
+    if raw.len > 0 { return w.l.put(raw) }
+    if n.pos == n.text.at && w.has(n.pos.to_u64()) { return w.l.put(e.text(n.text)) }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte('"')
+    escape_hcl(e.text(n.text), true, mut out)
+    out.push_byte('"')
+    w.l.put(out.view_of())
+}
+
+/// `name = value`. Gives where it ended in the input.
+priv fn HclWriter.argument(mut w: HclWriter, e: Eval, x: HclItem) -> u64 fails { Bad, Unsupported } {
+    w.heads(e, [x.key, x.value], e.t.nodes[x.key].pos)?
+    w.l.put(e.value(x.key))
+    w.l.sign()
+    let end: u64 = w.pair_value(e, x.key, false)?
+    w.l.fresh()
+    w.foot(e, x.key)?
+    end
+}
+
+/// Prints the value for `key` and the comments behind it, gives where it ended. `commas` keeps one that comes after it.
+priv fn HclWriter.pair_value(mut w: HclWriter, e: Eval, key: u32, commas: bool) -> u64 fails { Bad, Unsupported } {
+    let v: u32 = e.next(key)
+    let line: yaml.Text = e.t.extra(key).line
+    let leaf: bool = e.kind(v) is .Scalar
+    let end: u64 = w.value(e, v, false, if leaf { yaml.Text {} } else { line })?
+    if commas && end > 0 && w.byte(end) == ',' { w.l.put(",") }
+    if leaf { w.line_note(e, line)? }
+    w.line_note(e, e.t.extra(v).line)?
+    if leaf || e.first(v) != 0 { w.foot(e, v)? }
+    end
+}
+
+// Values.
+
+/// Prints a value and gives where it ended in the input, 0 when nobody knows. `open` goes behind the bracket.
+/// With `lines` it may have line breaks outside of brackets.
+priv fn HclWriter.value(mut w: HclWriter, e: Eval, id: u32, lines: bool, open: yaml.Text) -> u64 fails { Bad, Unsupported } {
+    if e.kind(id) is .Alias { fail Bad { msg: "HCL can't have aliases" } }
+    if e.kind(id) is .Scalar {
+        w.scalar(e, id, lines)?
+        return w.end_of(e, id, lines)
+    }
+    if w.depth == HCL_DEPTH { fail Unsupported { what: "HCL nested deeper than $HCL_DEPTH levels" } }
+    w.depth += 1
+    let end: u64 = if e.kind(id) is .Seq { w.list(e, id, open)? } else { w.object(e, id, open)? }
+    w.depth -= 1
+    if end > 0 { end } else { w.end_of(e, id, lines) }
+}
+
+priv fn HclWriter.list(mut w: HclWriter, e: Eval, id: u32, open: yaml.Text) -> u64 fails { Bad, Unsupported } {
     let k: u32 = e.first(id)
+    let many: bool = false
     while k != 0 {
-        let v: u32 = e.next(k)
-        let tokens: Vec<HclToken> = []
-        e.hcl_value(v, mut tokens)?
-        pairs.push(HclPair { name: e.value(k).to_vec(), value: move tokens })
-        k = e.next(v)
+        if e.kind(k) is .Map && e.first(k) != 0 || e.t.nodes[k].extra != 0 { many = true }
+        k = e.next(k)
     }
-    pairs.sort_by(|a: HclPair, b: HclPair| a.name.view_of().cmp(b.name.view_of()))
-    if pairs.len() > 0 { all.push(hcl_break()) }
-    for i in 0..pairs.len() {
-        if i + 1 < pairs.len() && pairs[i].name == pairs[i + 1].name { continue }
-        let name: Vec<u8> = std.mem.take(mut pairs[i].name)
-        all.push(if is_hcl_name(name)? { HclToken { kind: .Name, text: move name } } else { hcl_string(name)? })
-        all.push(HclToken { kind: .Sign, text: std.slice.to_vec("=") })
-        all.append_move(std.mem.take(mut pairs[i].value))
-        all.push(hcl_break())
+    let split: bool = w.breaks_after(e.t.nodes[id].pos, '[', many)
+    let end: u64 = 0
+    w.l.bracket("[", 1)
+    w.line_note(e, open)?
+    k = e.first(id)
+    // the first item is on a line of its own
+    let apart: bool = k == 0 && split
+    if k == 0 { w.foot(e, id)? }
+    while k != 0 {
+        let x: yaml.Extra = e.t.extra(k)
+        let pos: u32 = e.t.nodes[k].pos
+        let own: bool = x.head.len > 0 || (if w.has(pos.to_u64()) { w.starts_line(pos.to_u64()) } else { split })
+        if own { w.heads(e, [k], pos)? } else if k != e.first(id) { w.l.space() }
+        if k == e.first(id) { apart = own }
+        end = w.value(e, k, true, yaml.Text {})?
+        let next: u32 = e.next(k)
+        let comma: bool = next != 0 || apart
+        if next == 0 && end > 0 {
+            let (to, had) = w.close(end, ']')
+            end = to
+            comma = had
+        }
+        if comma { w.l.put(",") }
+        w.line_note(e, x.line)?
+        if e.kind(k) is .Scalar || e.first(k) != 0 { w.foot(e, k)? }
+        k = next
     }
-    all.push(HclToken { kind: .EndBrace, text: std.slice.to_vec("}") })
+    if apart {
+        w.l.fresh()
+        if end > 0 { w.gap(end - 1) }
+    }
+    w.l.bracket("]", -1)
+    end
 }
 
-/// The same with `%f`.
+priv fn HclWriter.object(mut w: HclWriter, e: Eval, id: u32, open: yaml.Text) -> u64 fails { Bad, Unsupported } {
+    let k: u32 = e.first(id)
+    let split: bool = w.breaks_after(e.t.nodes[id].pos, '{', k != 0)
+    let end: u64 = 0
+    w.l.bracket("{", 1)
+    w.line_note(e, open)?
+    if k == 0 { w.foot(e, id)? }
+    while k != 0 {
+        let pos: u32 = e.t.nodes[k].pos
+        let own: bool = split || e.t.extra(k).head.len > 0 || (w.has(pos.to_u64()) && w.starts_line(pos.to_u64()))
+        if own { w.heads(e, [k, e.next(k)], pos)? } else if k == e.first(id) { w.l.space() } else { w.l.comma() }
+        w.key(e, k)?
+        let colon: u64 = w.colon_after(e, k)
+        if colon > 0 {
+            let from: u64 = w.end_of(e, k, false)
+            w.l.put(w.s.src.view_range(from - w.base, colon + 1 - w.base))
+            w.l.put(" ")
+        } else if own { w.l.sign() } else { w.l.put(" = ") }
+        end = w.pair_value(e, k, own)?
+        w.foot(e, k)?
+        k = e.next(e.next(k))
+    }
+    if split {
+        w.l.fresh()
+        w.close_gap(end, '}')
+    } else if e.first(id) != 0 { w.l.space() }
+    w.l.bracket("}", -1)
+    let (to, _) = w.close(end, '}')
+    to
+}
+
+/// Where the `:` after a key was in the input, 0 when it had a `=`.
+priv fn HclWriter.colon_after(mut w: HclWriter, e: Eval, key: u32) -> u64 {
+    let i: u64 = w.end_of(e, key, false)
+    if i == 0 { return 0 }
+    while w.byte(i) == ' ' || w.byte(i) == '\t' { i += 1 }
+    if w.byte(i) == ':' { i } else { 0 }
+}
+
+/// The key of an object.
+priv fn HclWriter.key(mut w: HclWriter, e: Eval, key: u32) fails { Bad, Unsupported } {
+    let n: yaml.Node = e.t.nodes[key]
+    let b: [u8] = e.text(n.text)
+    if !(n.kind is .Scalar) { fail Bad { msg: "HCL can only have strings as keys" } }
+    let same: bool = w.has(n.pos.to_u64()) && n.pos == n.text.at
+    // `for` would start a loop
+    if n.style & yaml.CODE == 0 && (same || is_hcl_name(b)? && !b.eq("for") && w.byte(n.pos.to_u64()) != '"') { return w.l.put(b) }
+    w.string(e, key, false)?
+}
+
+priv fn HclWriter.scalar(mut w: HclWriter, e: Eval, id: u32, lines: bool) fails { Bad, Unsupported } {
+    let b: [u8] = e.value(id)
+    match e.tag(id) {
+        yaml.TAG_NULL => w.l.put("null")
+        yaml.TAG_BOOL => w.l.put(if e.truthy(id) { "true" } else { "false" })
+        yaml.TAG_INT | yaml.TAG_FLOAT => {
+            let raw: [u8] = e.text(e.t.raw(e.t.nodes[id].text))
+            if raw.len > 0 { return w.l.put(raw) }
+            if is_hcl_number(b) { return w.l.put(b) }
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            if e.tag(id) == yaml.TAG_FLOAT { go_push_fixed(mut out, scan_go_float(b)?) } else {
+                let .Some(r) = go_parse_int(b) else { fail Bad { msg: "expected an integer for HCL" } }
+                out.push_i64(r.value)
+            }
+            w.l.put(out.view_of())
+        }
+        _ => w.string(e, id, lines)?
+    }
+}
+
+/// Zeros in front are fine in HCL, but other tools read them in other ways.
+priv fn is_hcl_number(b: [u8]) -> bool {
+    let from: u64 = if b.len > 0 && b[0] == '-' { 1 } else { 0 }
+    if from == b.len || !is_digit_of(b[from], false) || (b[from] == '0' && from + 1 < b.len && is_digit_of(b[from + 1], false)) { return false }
+    let s: HclScan = HclScan.new(b[from..].to_vec())
+    try { s.number()?; s.at_end() } catch { Bad { .. } => false }
+}
+
+/// Text or an expression.
+priv fn HclWriter.string(mut w: HclWriter, e: Eval, id: u32, lines: bool) fails { Bad } {
+    let b: [u8] = e.value(id)
+    let style: u8 = e.t.nodes[id].style & (yaml.QUOTED | yaml.CODE)
+    if style == yaml.CODE {
+        if is_hcl_code(b, lines) { return w.l.whole(b, false) }
+        if !is_hcl_code(b, true) { fail Bad { msg: "'${std.text.from_utf8_lossy(b)}' is no HCL expression" } }
+        w.l.put("(")
+        w.l.whole(b, false)
+        return w.l.put(")")
+    }
+    let raw: [u8] = e.text(e.t.raw(e.t.nodes[id].text))
+    if raw.len > 0 && fits_hcl(raw, b, style) { return w.l.whole(raw, raw[0] == '<') }
+    // `${ .. }` without quotes is one expression
+    if style == 0 && std.bytes.starts_with(b, "$${") && b[b.len - 1] == '}' && b[2] != '~' && b[b.len - 2] != '~' {
+        let code: [u8] = trim(b[2..b.len - 1])
+        if is_hcl_code(code, lines) { return w.l.whole(code, false) }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if style & yaml.LITERAL != 0 && fits_heredoc(b, w.crlf) {
+        if style & yaml.CODE != 0 { escape_hcl(b, false, mut out) } else { push_hcl_template(b, false, mut out) }
+        let old: std.bytes.Bytes = w.same_heredoc(e.t.nodes[id].pos, out.view_of(), b)
+        if old.len() > 0 { return w.l.whole(old.view_of(), true) }
+        let name: str = heredoc_name(b)
+        let new: std.bytes.Bytes = std.bytes.Bytes.new()
+        new.push_str("<<$name\n")
+        new.push_bytes(out.view_of())
+        new.push_str(name)
+        out = new
+        return w.l.whole(out.view_of(), true)
+    }
+    out.push_byte('"')
+    // single quotes keep `${`
+    if style == yaml.SINGLE || style & yaml.CODE != 0 { escape_hcl(b, true, mut out) } else { push_hcl_template(b, true, mut out) }
+    out.push_byte('"')
+    w.l.whole(out.view_of(), false)
+}
+
+/// Puts `code` into the heredoc that was at `pos` in the input: the same name and spaces in front of the lines.
+/// Empty when there was none, or when the text would not be `b` then.
+priv fn HclWriter.same_heredoc(mut w: HclWriter, pos: u32, code: [u8], b: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let from: u64 = pos.to_u64()
+    if w.byte(from) != '<' { return out }
+    w.s.at = from - w.base
+    let (start, end) = try { w.s.heredoc()? } catch { Bad { .. } | Unsupported { .. } => return out }
+    let space: u64 = w.base + start
+    while w.byte(space) == ' ' || w.byte(space) == '\t' { space += 1 }
+    space -= w.base
+    out.push_bytes(w.s.src.view_range(from - w.base, start))
+    let at: u64 = 0
+    while at < code.len {
+        let to: u64 = std.bytes.find_byte(code, at, code.len, '\n') + 1
+        if w.byte(from + 2) == '-' && to > at + 1 && code[at] != '\r' { out.push_bytes(w.s.src.view_range(start, space)) }
+        out.push_bytes(code[at..to])
+        at = to
+    }
+    out.push_bytes(w.s.src.view_range(end, w.s.at))
+    let s: HclScan = HclScan.new(out.view_of().to_vec())
+    s.src.push('\n')
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        let (first, last) = s.heredoc()?
+        s.heredoc_text(first, last, w.byte(from + 2) == '-', mut text)?
+    } catch { Bad { .. } | Unsupported { .. } => text.clear() }
+    if s.at + 1 != s.src.len() || !text.view_of().eq(b) { out.clear() }
+    out
+}
+
+/// Does `raw` still say the text `b` in this style?
+priv fn fits_hcl(raw: [u8], b: [u8], style: u8) -> bool {
+    let s: HclScan = HclScan.new(raw.to_vec())
+    s.src.push('\n')
+    if raw[0] == '<' {
+        try { s.heredoc()? } catch { Bad { .. } | Unsupported { .. } => return false }
+        return style == look_of_heredoc(s.has)
+    }
+    if raw[0] != '"' { return false }
+    try { s.quoted()? } catch { Bad { .. } | Unsupported { .. } => return false }
+    let look: u8 = look_of_string(s.has, b)
+    style == look || (look == yaml.DOUBLE && s.has & HCL_CODE == 0 && style & (yaml.LITERAL | yaml.CODE) == 0)
+}
+
+/// Adds text that can have `${ .. }`. Code stays as it is, a `${` that starts none gets escaped.
+priv fn push_hcl_template(b: [u8], quoted: bool, mut out: std.bytes.Bytes) {
+    let s: HclScan = HclScan.new(b.to_vec())
+    let whole: bool = s.is_template()
+    let from: u64 = 0
+    let i: u64 = 0
+    while i + 1 < b.len {
+        let c: u8 = b[i]
+        let n: u64 = if c != '$' && c != '%' { 0 }
+            else if b[i + 1] == '{' { if c == '$' || whole { s.code_len(i) } else { 0 } }
+            else if b[i + 1] == c && i + 2 < b.len && b[i + 2] == '{' { 3 } else { 0 }
+        if n == 0 { i += 1; continue }
+        escape_hcl(b[from..i], quoted, mut out)
+        out.push_bytes(b[i..i + n])
+        i += n
+        from = i
+    }
+    escape_hcl(b[from..], quoted, mut out)
+}
+
+/// A heredoc ends in a line break and has no escapes. With `crlf` its lines have to end like all others.
+priv fn fits_heredoc(b: [u8], crlf: bool) -> bool {
+    if crlf && !has_only_crlf(b) { return false }
+    for i in 0..b.len {
+        if b[i] == '\r' && crlf && i + 1 < b.len && b[i + 1] == '\n' { continue }
+        if b[i] < ' ' && b[i] != '\n' && b[i] != '\t' { return false }
+    }
+    std.bytes.ends_with(b, "\n")
+}
+
+/// `EOT` or a longer name when a line has just that.
+priv fn heredoc_name(b: [u8]) -> str {
+    let name: str = "EOT"
+    let at: u64 = 0
+    while at < b.len {
+        let end: u64 = std.bytes.find_byte(b, at, b.len, '\n')
+        if trim(b[at..end]).eq(name) { name.push("_"); at = 0 } else { at = end + 1 }
+    }
+    name
+}
+
+/// Reads the number at the start of `b`, what comes after it doesn't count.
 priv fn scan_go_float(b: [u8]) -> f64 fails { Bad, Unsupported } {
     let i: u64 = if is_sign_at(b, 0) { 1 } else { 0 }
     if i < b.len && (b[i] <= ' ' || contains("iInN", b[i..i + 1])) { fail Unsupported { what: "this number in HCL" } }
@@ -233,69 +852,6 @@ priv fn scan_go_float(b: [u8]) -> f64 fails { Bad, Unsupported } {
     go_parse_float(b[0..i]) ?? { fail Bad { msg: "expected a number for HCL" } }
 }
 
-// Comments. yq puts those above a key in front of every `key =`, wherever it is, but in no certain order.
-
-/// Finds keys with comments, `notes` has them by their path. Of the same path the last one counts.
-priv fn Eval.hcl_notes(e: Eval, map: u32, mut path: std.bytes.Bytes, mut notes: Map<Vec<u8>, u32>) {
-    let len: u64 = path.len()
-    let k: u32 = e.first(map)
-    while k != 0 {
-        let v: u32 = e.next(k)
-        path.push_bytes(e.value(k))
-        path.push_byte(HCL_PATH)
-        if e.t.extra(k).head.len > 0 { notes.insert(path.view_of().to_vec(), k) }
-        if e.kind(v) is .Map { e.hcl_notes(v, mut path, mut notes) }
-        path.truncate(len)
-        k = e.next(v)
-    }
-}
-
-/// A comment that yq's regular expressions leave alone.
-priv fn is_plain_note(b: [u8]) -> bool {
-    let at: u64 = 0
-    while at < b.len {
-        let end: u64 = std.bytes.find_byte(b, at, b.len, '\n')
-        let line: [u8] = trim(b[at..end])
-        if line.len > 0 && line[0] != '#' { return false }
-        at = end + 1
-    }
-    !contains(b, "$$")
-}
-
-priv fn Eval.put_hcl_note(e: Eval, keys: [u32], at: u64, mut out: std.bytes.Bytes) fails { Unsupported } {
-    let key: [u8] = e.value(keys[at])
-    let note: [u8] = trim(e.text(e.t.extra(keys[at]).head))
-    if note.len == 0 { return }
-    if key[0] == '#' || skip_go_space(key, 0) > 0 { fail Unsupported { what: "a comment for this key in HCL" } }
-    let old: Vec<u8> = out.view_of().to_vec()
-    let new: std.bytes.Bytes = std.bytes.Bytes.new()
-    let done: u64 = 0
-    let line: u64 = 0
-    while line < old.len() {
-        let start: u64 = skip_go_space(old, line)
-        let end: u64 = skip_go_space(old, start + key.len)
-        if !std.bytes.starts_with(old.view_range(start, old.len()), key) || end >= old.len() || old[end] != '=' {
-            line = std.bytes.find_byte(old, line, old.len(), '\n') + 1
-            continue
-        }
-        new.push_bytes(old.view_range(done, start))
-        new.push_bytes(note)
-        new.push_byte('\n')
-        new.push_bytes(old.view_range(line, end + 1))
-        done = end + 1
-        line = std.bytes.find_byte(old, done, old.len(), '\n') + 1
-    }
-    if done == 0 { return }
-    if !is_plain_note(note) { fail Unsupported { what: "this comment in HCL" } }
-    for i in 0..keys.len {
-        if !e.value(keys[i]).eq(key) || trim(e.text(e.t.extra(keys[i]).head)).eq(note) { continue }
-        fail Unsupported { what: "comments for keys with the same name in HCL" }
-    }
-    new.push_bytes(old.view_range(done, old.len()))
-    out.clear()
-    out.push_bytes(new.view_of())
-}
-
 // Colors.
 
 priv fn paint_hcl(b: [u8], mut out: std.bytes.Bytes) {
@@ -306,9 +862,12 @@ priv fn paint_hcl(b: [u8], mut out: std.bytes.Bytes) {
         let digit: bool = i + 1 < b.len && is_digit_of(b[i + 1], false)
         let color: str = ""
         i += 1
-        if c == '#' {
+        if c == '#' || (c == '/' && i < b.len && b[i] == '/') {
             color = "90"
             i = std.bytes.find_byte(b, i, b.len, '\n')
+        } else if c == '/' && i < b.len && b[i] == '*' {
+            color = "90"
+            i = std.num.min(std.bytes.find(b, i, b.len, "*/") + 2, b.len)
         } else if c == '"' || c == '\'' {
             color = "32"
             while i < b.len && b[i] != c { i += if b[i] == '\\' { 2 } else { 1 } }

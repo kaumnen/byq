@@ -30,7 +30,7 @@ test "arguments" {
     assert checked("query", "{\"expression\":null}") == "`expression` is missing"
     assert checked("query", "{\"expression\":1}") == "`expression` has to be a string"
     assert checked("query", "{\"expression\":\".\",\"output_format\":\"hcl\"}") == "ok"
-    assert checked("query", "{\"expression\":\".\",\"input_format\":\"hcl\"}").starts_with("`input_format` can only be yaml, json")
+    assert checked("query", "{\"expression\":\".\",\"input_format\":\"shell\"}").starts_with("`input_format` can only be yaml, json")
     assert checked("edit", "{\"file\":\"a\",\"expr\":\".\"}") == "there is no argument `expr`, only file, expression, input_format"
     assert checked("outline", "{\"file\":\"a\",\"depth\":3}") == "ok"
     assert checked("outline", "{\"file\":\"a\",\"depth\":-1}") == "`depth` has to be a whole number, 0 or more"

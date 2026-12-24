@@ -75,7 +75,7 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 
 - [Expressions](https://uq.kaumnen.com/docs/expressions/): how to read, filter and change things
 - [Operators](https://uq.kaumnen.com/docs/operators/): everything an expression can use
-- [Formats](https://uq.kaumnen.com/docs/formats/): YAML, JSON, XML, TOML, INI, CSV and the others
+- [Formats](https://uq.kaumnen.com/docs/formats/): YAML, JSON, XML, TOML, HCL, INI, CSV and the others
 - [Recipes](https://uq.kaumnen.com/docs/recipes/): ready to copy
 
 ## AI agents
@@ -92,7 +92,7 @@ claude mcp add uq -- uq mcp
 
 | | memory | size | keeps<br>comments | edits<br>in&nbsp;place | formats besides YAML and JSON |
 |---|---:|---:|:-:|:-:|---|
-| **uq** | **52&nbsp;MB** | **1.9&nbsp;MB** | ✓ | ✓ | TOML, XML, CSV, TSV, INI, Lua, properties, writes&nbsp;HCL |
+| **uq** | **52&nbsp;MB** | **1.9&nbsp;MB** | ✓ | ✓ | TOML, XML, CSV, TSV, INI, Lua, properties, HCL |
 | [jaq](https://github.com/01mf02/jaq)&nbsp;3.2.0 | 148&nbsp;MB | 3.9&nbsp;MB | | ✓ | TOML, XML, CSV, TSV, CBOR |
 | [gojq](https://github.com/itchyny/gojq)&nbsp;0.12.21 | 897&nbsp;MB | 5.8&nbsp;MB | | | none |
 | [dasel](https://github.com/TomWright/dasel)&nbsp;3.12.1 | 1.1&nbsp;GB | 12&nbsp;MB | | | TOML, XML, CSV, INI, HCL |
@@ -120,7 +120,6 @@ docker run --rm -v "$PWD:/workdir" ghcr.io/kaumnen/uq '.services.web.image' comp
 
 ## Not supported yet
 
-- reading HCL and `.tf` files
 - some parts of jq's language
 - Lua files with code in them
 - some TOML: binary numbers, dates without a time zone

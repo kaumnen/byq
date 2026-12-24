@@ -1,0 +1,657 @@
+// Copyright IBM Corp. 2014, 2025
+// SPDX-License-Identifier: MPL-2.0
+
+/// Finds where the parts of HCL end. Ported from github.com/hashicorp/hcl/v2/hclsyntax, this file has the license of that: LICENSE-hcl
+namespace uq
+
+/// brackets inside of each other
+priv const HCL_DEPTH: u32 = 1000
+
+/// `HclScan.has`: the last string has a backslash, `$${` or `%%{`, `${` or `%{`
+pub const HCL_ESCAPE: u8 = 1
+pub const HCL_DOUBLED: u8 = 2
+pub const HCL_CODE: u8 = 4
+
+pub struct HclScan {
+    pub src: Vec<u8>
+    pub at: u64 = 0
+    pub has: u8 = 0
+    priv depth: u32 = 0
+    /// `if`, `else` and `for` that wait for their end, by the first letter
+    priv open: Vec<u8> = []
+}
+
+pub fn HclScan.new(move src: Vec<u8>) -> HclScan { HclScan { src: move src } }
+
+/// The byte `n` places from here, 0 behind the end.
+@inline
+pub fn HclScan.peek(s: HclScan, n: u64 = 0) -> u8 { if s.at + n < s.src.len() { s.src[s.at + n] } else { 0 } }
+
+@inline
+pub fn HclScan.at_end(s: HclScan) -> bool { s.at >= s.src.len() }
+
+@cold
+pub fn HclScan.bad(s: HclScan, msg: str) -> Bad { s.bad_at(s.at, msg) }
+
+@cold
+pub fn HclScan.bad_at(s: HclScan, at: u64, msg: str) -> Bad {
+    let line: u64 = 1
+    for i in 0..std.num.min(at, s.src.len()) { if s.src[i] == '\n' { line += 1 } }
+    Bad { msg: "HCL: $msg in line $line" }
+}
+
+pub fn HclScan.deeper(mut s: HclScan) fails { Unsupported } {
+    if s.depth == HCL_DEPTH { fail Unsupported { what: "HCL nested deeper than $HCL_DEPTH levels" } }
+    s.depth += 1
+}
+
+pub fn HclScan.shallower(mut s: HclScan) { s.depth -= 1 }
+
+/// The length of a line break, 0 when there is none.
+@inline
+pub fn HclScan.break_len(s: HclScan) -> u64 {
+    let c: u8 = s.peek()
+    if c == '\n' { 1 } else if c == '\r' && s.peek(1) == '\n' { 2 } else { 0 }
+}
+
+/// `#` or `//`
+@inline
+pub fn HclScan.is_note(s: HclScan) -> bool { s.peek() == '#' || (s.peek() == '/' && s.peek(1) == '/') }
+
+/// Goes over one comment, but not over the end of the line.
+pub fn HclScan.skip_note(mut s: HclScan) fails { Bad } {
+    let src: [u8] = s.src
+    if s.peek(1) == '*' && s.peek() == '/' {
+        let end: u64 = std.bytes.find(src, s.at + 2, src.len, "*/")
+        if end >= src.len { fail s.bad("a comment has no end") }
+        s.at = end + 2
+        return
+    }
+    let end: u64 = std.bytes.find_byte(src, s.at, src.len, '\n')
+    s.at = if end < src.len && src[end - 1] == '\r' { end - 1 } else { end }
+}
+
+/// Goes over spaces and comments, over the end of a line only with `lines`.
+pub fn HclScan.space(mut s: HclScan, lines: bool) fails { Bad } {
+    loop {
+        let c: u8 = s.peek()
+        if c == ' ' || c == '\t' { s.at += 1; continue }
+        if c == '/' && s.peek(1) == '*' { s.skip_note()?; continue }
+        if !lines { return }
+        let n: u64 = s.break_len()
+        if n > 0 { s.at += n } else if s.is_note() { s.skip_note()? } else { return }
+    }
+}
+
+// Names and numbers.
+
+/// The length of the character of a name at `at`, 0 when there is none.
+priv fn HclScan.name_len(s: HclScan, at: u64, first: bool) -> u64 fails { Unsupported } {
+    if at >= s.src.len() { return 0 }
+    let c: u8 = s.src[at]
+    if c < 0x80 {
+        let ok: bool = if first { (is_letter_or_digit(c) && c > '9') || c == '_' } else { is_letter_or_digit(c) || c == '_' || c == '-' }
+        return if ok { 1 } else { 0 }
+    }
+    let d: std.text.Decoded = go_char(s.src, at)
+    if !is_simple_letter(d.c) { fail Unsupported { what: "this character in HCL" } }
+    d.len
+}
+
+pub fn HclScan.is_name(s: HclScan) -> bool fails { Unsupported } { s.name_len(s.at, true)? > 0 }
+
+/// Goes over a name, false when there is none.
+pub fn HclScan.name(mut s: HclScan) -> bool fails { Unsupported } {
+    let n: u64 = s.name_len(s.at, true)?
+    if n == 0 { return false }
+    while n > 0 { s.at += n; n = s.name_len(s.at, false)? }
+    true
+}
+
+/// Goes over `word` when that is the whole name.
+pub fn HclScan.word(mut s: HclScan, word: str) -> bool fails { Unsupported } {
+    if !std.bytes.starts_with(s.src.view_range(s.at, s.src.len()), word) || s.name_len(s.at + word.len(), false)? > 0 { return false }
+    s.at += word.len()
+    true
+}
+
+@inline
+priv fn HclScan.digit(s: HclScan, n: u64) -> bool { let c: u8 = s.peek(n); c >= '0' && c <= '9' }
+
+/// Goes over what the scanner of HCL takes for one number, and fails when it is none.
+pub fn HclScan.number(mut s: HclScan) fails { Bad } {
+    let from: u64 = s.at
+    while s.digit(0) { s.at += 1 }
+    if s.peek() == '.' && s.digit(1) {
+        s.at += 1
+        while s.digit(0) { s.at += 1 }
+    }
+    if s.peek() | 0x20 == 'e' && (s.digit(1) || ((s.peek(1) == '-' || s.peek(1) == '+') && s.digit(2))) {
+        s.at += 2
+        while s.digit(0) { s.at += 1 }
+    }
+    let i: u64 = 0
+    while s.peek(i) == '.' { i += 1 }
+    let more: bool = s.digit(i) || (s.peek(i) | 0x20 == 'e' && s.digit(i + 1))
+    if more && (i > 0 || s.peek() | 0x20 == 'e') { fail s.bad_at(from, "this is no number") }
+}
+
+// Expressions. All of these start at the first character and stop right behind the last.
+
+/// Goes over a whole expression, over line breaks in it only with `lines`.
+pub fn HclScan.expr(mut s: HclScan, lines: bool) fails { Bad, Unsupported } {
+    s.deeper()?
+    s.term(lines)?
+    s.rest(lines)?
+    s.depth -= 1
+}
+
+/// Goes over what comes after a term: `.name`, `[0]`, `+ 1`. False when nothing does.
+pub fn HclScan.rest(mut s: HclScan, lines: bool) -> bool fails { Bad, Unsupported } {
+    let more: bool = s.traversal(lines)?
+    loop {
+        let end: u64 = s.at
+        s.space(lines)?
+        if s.peek() == '?' {
+            s.at += 1
+            s.expr_after(lines)?
+            s.space(lines)?
+            if s.peek() != ':' || s.peek(1) == ':' { fail s.bad("a `?` needs a `:`") }
+            s.at += 1
+        } else {
+            let n: u64 = s.operator()?
+            if n == 0 { s.at = end; return more }
+            s.at += n
+        }
+        more = true
+        s.space(lines)?
+        s.term(lines)?
+        let _ = s.traversal(lines)?
+    }
+}
+
+priv fn HclScan.expr_after(mut s: HclScan, lines: bool) fails { Bad, Unsupported } {
+    s.space(lines)?
+    s.expr(lines)?
+}
+
+/// The length of the operator between two terms, 0 when there is none.
+priv fn HclScan.operator(s: HclScan) -> u64 fails { Unsupported } {
+    let c: u8 = s.peek()
+    let d: u8 = s.peek(1)
+    match c {
+        '+' | '-' | '*' | '%' => 1
+        '/' => if d == '/' { 0 } else { 1 }
+        '=' | '!' => if d == '=' { 2 } else { 0 }
+        '&' | '|' => if d == c { 2 } else { 0 }
+        '>' => if d == '=' { 2 } else { 1 }
+        '<' => if d == '=' { 2 } else if s.is_heredoc()? { 0 } else { 1 }
+        _ => 0
+    }
+}
+
+priv fn HclScan.term(mut s: HclScan, lines: bool) fails { Bad, Unsupported } {
+    while s.peek() == '-' || (s.peek() == '!' && s.peek(1) != '=') { s.at += 1; s.space(lines)? }
+    match s.peek() {
+        '"' => s.quoted()?
+        '[' => s.list()?
+        '{' => s.object()?
+        '(' => {
+            s.at += 1
+            s.expr_after(true)?
+            s.space(true)?
+            if s.peek() != ')' { fail s.bad("expected a `)`") }
+            s.at += 1
+        }
+        _ => {
+            if s.digit(0) { return s.number()? }
+            if s.is_heredoc()? { s.heredoc()?; return }
+            if !s.name()? { fail s.bad("expected a value") }
+            let _ = s.call(lines)?
+        }
+    }
+}
+
+/// Goes over `(..)` or `::name(..)` when that comes after a name.
+pub fn HclScan.call(mut s: HclScan, lines: bool) -> bool fails { Bad, Unsupported } {
+    let end: u64 = s.at
+    s.space(lines)?
+    let path: bool = false
+    while s.peek() == ':' && s.peek(1) == ':' {
+        path = true
+        s.at += 2
+        s.space(lines)?
+        if !s.name()? { fail s.bad("expected the name of a function") }
+        s.space(lines)?
+    }
+    if s.peek() != '(' {
+        if path { fail s.bad("expected a `(`") }
+        s.at = end
+        return false
+    }
+    s.at += 1
+    s.deeper()?
+    loop {
+        s.space(true)?
+        if s.peek() == ')' { break }
+        s.expr(true)?
+        s.space(true)?
+        if s.peek() == ',' { s.at += 1; continue }
+        if s.dots() { s.at += 3; s.space(true)? }
+        if s.peek() != ')' { fail s.bad("expected a `,` or a `)`") }
+    }
+    s.at += 1
+    s.depth -= 1
+    true
+}
+
+/// `...`
+@inline
+priv fn HclScan.dots(s: HclScan) -> bool { s.peek() == '.' && s.peek(1) == '.' && s.peek(2) == '.' }
+
+priv fn HclScan.traversal(mut s: HclScan, lines: bool) -> bool fails { Bad, Unsupported } {
+    let more: bool = false
+    loop {
+        let end: u64 = s.at
+        s.space(lines)?
+        if s.peek() == '[' {
+            s.at += 1
+            s.space(lines)?
+            if s.peek() == '*' { s.at += 1; s.space(lines)? } else { s.expr_after(true)?; s.space(true)? }
+            if s.peek() != ']' { fail s.bad("expected a `]`") }
+            s.at += 1
+        } else if s.peek() == '.' && !s.dots() {
+            s.step(lines)?
+        } else {
+            s.at = end
+            return more
+        }
+        more = true
+    }
+}
+
+/// `.name`, `.0` or `.*`
+priv fn HclScan.step(mut s: HclScan, lines: bool) fails { Bad, Unsupported } {
+    s.at += 1
+    s.space(lines)?
+    if s.peek() == '*' { s.at += 1; return }
+    if s.name()? { return }
+    let from: u64 = s.at
+    if s.digit(0) { s.number()? }
+    if s.at == from || std.bytes.find_byte(s.src, from, s.at, '.') < s.at { fail s.bad("expected a name after the `.`") }
+}
+
+/// If the brackets here have a `for` in them.
+pub fn HclScan.is_for(mut s: HclScan) -> bool fails { Bad, Unsupported } {
+    let from: u64 = s.at
+    s.at += 1
+    s.space(true)?
+    let r: bool = s.word("for")?
+    s.at = from
+    r
+}
+
+priv fn HclScan.list(mut s: HclScan) fails { Bad, Unsupported } {
+    if s.is_for()? { return s.for_loop()? }
+    s.at += 1
+    loop {
+        s.space(true)?
+        if s.peek() == ']' { break }
+        s.expr(true)?
+        s.space(true)?
+        if s.peek() == ',' { s.at += 1 } else if s.peek() != ']' { fail s.bad("expected a `,` or a `]`") }
+    }
+    s.at += 1
+}
+
+priv fn HclScan.object(mut s: HclScan) fails { Bad, Unsupported } {
+    if s.is_for()? { return s.for_loop()? }
+    s.at += 1
+    loop {
+        s.space(true)?
+        if s.peek() == '}' { break }
+        s.expr(false)?
+        s.space(false)?
+        s.pair_sign()?
+        s.expr_after(false)?
+        s.space(false)?
+        s.pair_end()?
+    }
+    s.at += 1
+}
+
+/// Goes over the `=` or `:` between a key and its value.
+pub fn HclScan.pair_sign(mut s: HclScan) fails { Bad } {
+    let c: u8 = s.peek()
+    if !(c == '=' && s.peek(1) != '=' && s.peek(1) != '>') && !(c == ':' && s.peek(1) != ':') { fail s.bad("expected a `=` after the key") }
+    s.at += 1
+}
+
+/// Goes over a comma after a pair, a line break or a `}` is fine too.
+pub fn HclScan.pair_end(mut s: HclScan) fails { Bad } {
+    if s.peek() == ',' { s.at += 1 } else if s.peek() != '}' && s.break_len() == 0 && !s.is_note() {
+        fail s.bad("expected a line break, a `,` or a `}`")
+    }
+}
+
+/// `[for a, b in c : d if e]`, or in braces with `d => e...`
+priv fn HclScan.for_loop(mut s: HclScan) fails { Bad, Unsupported } {
+    let list: bool = s.peek() == '['
+    let from: u64 = s.at
+    s.at += 1
+    s.space(true)?
+    s.for_intro()?
+    s.space(true)?
+    if s.peek() != ':' || s.peek(1) == ':' { fail s.bad("expected a `:` in the `for`") }
+    s.at += 1
+    s.expr_after(true)?
+    s.space(true)?
+    if (s.peek() == '=' && s.peek(1) == '>') == list {
+        fail s.bad_at(from, if list { "a `for` in `[]` can't have a `=>`" } else { "a `for` in `{}` needs a `=>`" })
+    }
+    if !list {
+        s.at += 2
+        s.expr_after(true)?
+        s.space(true)?
+        if s.dots() { s.at += 3; s.space(true)? }
+    }
+    if s.word("if")? { s.expr_after(true)?; s.space(true)? }
+    if s.peek() != (if list { ']' } else { '}' }) { fail s.bad("expected the end of the `for`") }
+    s.at += 1
+}
+
+/// `for a, b in c`
+priv fn HclScan.for_intro(mut s: HclScan) fails { Bad, Unsupported } {
+    s.word("for")?
+    s.space(true)?
+    let ok: bool = s.name()?
+    s.space(true)?
+    if ok && s.peek() == ',' {
+        s.at += 1
+        s.space(true)?
+        ok = s.name()?
+        s.space(true)?
+    }
+    if !ok || !s.word("in")? { fail s.bad("expected `for x in y`") }
+    s.expr_after(true)?
+}
+
+// Blocks.
+
+/// Goes over `{ .. }` with arguments and blocks in it.
+priv fn HclScan.block(mut s: HclScan) fails { Bad, Unsupported } {
+    s.deeper()?
+    s.at += 1
+    loop {
+        s.space(true)?
+        if s.peek() == '}' { break }
+        if !s.name()? { fail s.bad("expected a name") }
+        s.space(false)?
+        if s.peek() == '=' { s.at += 1; s.expr_after(false)?; continue }
+        while s.peek() != '{' {
+            if s.peek() == '"' { s.quoted()? } else if !s.name()? { fail s.bad("expected a `{`") }
+            s.space(false)?
+        }
+        s.block()?
+    }
+    s.at += 1
+    s.depth -= 1
+}
+
+/// Where the value or block ends that starts at `at`, `Node.pos` has that. 0 when there is none.
+pub fn HclScan.value_end(mut s: HclScan, at: u64, in_list: bool) -> u64 {
+    s.depth = 0
+    s.at = at
+    let end: u64 = try { s.expr(in_list)?; s.at } catch { Bad { .. } | Unsupported { .. } => 0 }
+    if end > 0 || s.src[at] != '{' { return end }
+    s.depth = 0
+    s.at = at
+    try { s.block()?; s.at } catch { Bad { .. } | Unsupported { .. } => 0 }
+}
+
+// Strings.
+
+/// Goes over a string, `has` says what is in it.
+pub fn HclScan.quoted(mut s: HclScan) fails { Bad, Unsupported } {
+    let from: u64 = s.at
+    let mark: u64 = s.open.len()
+    let has: u8 = 0
+    s.at += 1
+    loop {
+        let c: u8 = s.peek()
+        if c == '"' { break }
+        if c == '\\' { has |= HCL_ESCAPE; s.escape()? }
+        else if c == '$' || c == '%' { has |= s.template(mark)? }
+        else if c == '\n' || c == '\r' || s.at_end() { fail s.bad_at(from, "a string has no end") }
+        else { s.at += 1 }
+    }
+    s.at += 1
+    s.close(mark, from)?
+    s.has = has
+}
+
+priv fn HclScan.close(s: HclScan, mark: u64, from: u64) fails { Bad } {
+    if s.open.len() > mark { fail s.bad_at(from, "a `%{ if }` or `%{ for }` has no end") }
+}
+
+priv fn HclScan.escape(mut s: HclScan) fails { Bad } {
+    let c: u8 = s.peek(1)
+    let digits: u64 = match c { 'n' | 'r' | 't' | '"' | '\\' => 0, 'u' => 4, 'U' => 8, _ => 9 }
+    if digits == 9 { fail s.bad("a string can't have this after a backslash") }
+    for i in 0..digits { if hex_value(s.peek(2 + i)) == 16 { fail s.bad("expected $digits hex digits after the `\\${if c == 'u' { "u" } else { "U" }}`") } }
+    s.at += 2 + digits
+}
+
+/// Goes over `${ .. }`, `%{ .. }`, `$${` or a single sign.
+priv fn HclScan.template(mut s: HclScan, mark: u64) -> u8 fails { Bad, Unsupported } {
+    let c: u8 = s.peek()
+    if s.peek(1) == c && s.peek(2) == '{' { s.at += 3; return HCL_DOUBLED }
+    if s.peek(1) != '{' { s.at += 1; return 0 }
+    let from: u64 = s.at
+    s.at += if s.peek(2) == '~' { 3 } else { 2 }
+    s.space(true)?
+    if c == '$' { s.expr(true)? } else { s.directive(mark)? }
+    s.space(true)?
+    if s.peek() == '~' { s.at += 1 }
+    if s.peek() != '}' { fail s.bad_at(from, if c == '$' { "a `$${` has no `}`" } else { "a `%{` has no `}`" }) }
+    s.at += 1
+    HCL_CODE
+}
+
+priv fn HclScan.directive(mut s: HclScan, mark: u64) fails { Bad, Unsupported } {
+    let inside: u8 = if s.open.len() > mark { s.open[s.open.len() - 1] } else { 0 }
+    if s.word("if")? { s.open.push('i'); return s.expr_after(true)? }
+    let from: u64 = s.at
+    if s.word("for")? { s.open.push('f'); s.at = from; return s.for_intro()? }
+    if s.word("else")? {
+        if inside != 'i' { fail s.bad_at(from, "there is no `if` for this `else`") }
+        s.open[s.open.len() - 1] = 'e'
+        return
+    }
+    let ok: bool = if s.word("endif")? { inside == 'i' || inside == 'e' } else if s.word("endfor")? { inside == 'f' }
+        else { fail s.bad("a `%{` needs an `if`, `else`, `endif`, `for` or `endfor`") }
+    if !ok { fail s.bad_at(from, "this ends nothing") }
+    s.open.truncate(s.open.len() - 1)
+}
+
+/// The length of `<<NAME`, `<<-NAME` with the line break after it, 0 when there is none.
+priv fn HclScan.intro_len(s: HclScan) -> u64 fails { Unsupported } {
+    if s.peek() != '<' || s.peek(1) != '<' { return 0 }
+    let i: u64 = s.at + (if s.peek(2) == '-' { 3 } else { 2 })
+    let n: u64 = s.name_len(i, true)?
+    if n == 0 { return 0 }
+    while n > 0 { i += n; n = s.name_len(i, false)? }
+    let c: u8 = s.peek(i - s.at)
+    if c == '\n' { i + 1 - s.at } else if c == '\r' && s.peek(i + 1 - s.at) == '\n' { i + 2 - s.at } else { 0 }
+}
+
+pub fn HclScan.is_heredoc(s: HclScan) -> bool fails { Unsupported } { s.intro_len()? > 0 }
+
+/// Goes over `<<EOT` and all up to the `EOT`. Gives where the text starts and ends.
+pub fn HclScan.heredoc(mut s: HclScan) -> (u64, u64) fails { Bad, Unsupported } {
+    let from: u64 = s.at
+    let mark: u64 = s.open.len()
+    let n: u64 = s.intro_len()?
+    if n == 0 { fail s.bad("expected a heredoc") }
+    let start: u64 = from + n
+    let name: Vec<u8> = trim(s.src.view_range(from + (if s.src[from + 2] == '-' { 3 } else { 2 }), start)).to_vec()
+    s.at = start
+    let has: u8 = 0
+    let line: u64 = s.at
+    // a line that ends the text has nothing else in it
+    let whole: bool = true
+    loop {
+        if s.at_end() { fail s.bad_at(from, "the heredoc `${std.text.from_utf8_lossy(name)}` has no end") }
+        let c: u8 = s.peek()
+        if c == '$' || c == '%' {
+            let more: u8 = s.template(mark)?
+            has |= more
+            whole = whole && more != HCL_CODE
+            continue
+        }
+        let n: u64 = s.break_len()
+        if n == 0 {
+            if c == '\r' { fail s.bad("a line can't end like this") }
+            s.at += 1
+            continue
+        }
+        if whole && trim(s.src.view_range(line, s.at)).eq(name) { break }
+        s.at += n
+        line = s.at
+        whole = true
+    }
+    s.close(mark, from)?
+    s.has = has
+    (start, line)
+}
+
+// The text of strings.
+
+/// Is all of `b` one expression? Line breaks outside of brackets are fine with `lines`.
+pub fn is_hcl_code(b: [u8], lines: bool) -> bool {
+    let s: HclScan = HclScan.new(b.to_vec())
+    // the end of a heredoc needs one
+    s.src.push('\n')
+    try { s.expr(lines)?; s.at == b.len } catch { Bad { .. } | Unsupported { .. } => false }
+}
+
+/// Is each `${` and `%{` in the input fine?
+pub fn HclScan.is_template(mut s: HclScan) -> bool {
+    s.at = 0
+    let ok: bool = try {
+        while !s.at_end() { if s.peek() == '$' || s.peek() == '%' { let _ = s.template(0)? } else { s.at += 1 } }
+        s.open.len() == 0
+    } catch { Bad { .. } | Unsupported { .. } => false }
+    s.open.clear()
+    ok
+}
+
+/// The length of the `${ .. }` or `%{ .. }` at `at`, 0 when it is something else.
+pub fn HclScan.code_len(mut s: HclScan, at: u64) -> u64 {
+    s.at = at
+    s.depth = 0
+    try { if s.template(0)? == HCL_CODE { s.at - at } else { 0 } } catch { Bad { .. } | Unsupported { .. } => 0 }
+}
+
+/// Writes what the string from `from` to `to` says. A template keeps its `$${`.
+pub fn HclScan.unescape(mut s: HclScan, from: u64, to: u64, template: bool, mut out: std.bytes.Bytes) fails { Bad, Unsupported } {
+    let old: u64 = s.at
+    // the last byte of text
+    let last: u8 = 0
+    s.at = from
+    while s.at < to {
+        let i: u64 = s.at
+        let c: u8 = s.src[i]
+        if c == '$' || c == '%' {
+            let code: bool = s.template(0)? == HCL_CODE
+            // after `$` from an escape it would read as `$${`
+            if code && last == c { fail Unsupported { what: "an escaped `$c` before a template in HCL" } }
+            last = if code || s.at > i + 1 { 0 } else { c }
+            if s.at == i + 3 && !code && !template { i += 1 }
+            out.push_bytes(s.src.view_range(i, s.at))
+            continue
+        }
+        s.at += 1
+        if c == '\\' {
+            c = s.src[s.at]
+            s.at += 1
+            match c {
+                'n' => c = '\n'
+                'r' => c = '\r'
+                't' => c = '\t'
+                'u' | 'U' => {
+                    let v: u32 = 0
+                    let digits: u64 = if c == 'u' { 4 } else { 8 }
+                    for _ in 0..digits { v = v << 4 | hex_value(s.src[s.at]).to_u32(); s.at += 1 }
+                    if v > 0x10ffff || (v >= 0xd800 && v < 0xe000) { v = 0xfffd }
+                    if v > 0x7f { out.push_scalar(v); last = 0; continue }
+                    c = v.to_u8()
+                }
+                _ => {}
+            }
+        }
+        if template && c == '{' && (last == '$' || last == '%') { out.push_byte(last) }
+        out.push_byte(c)
+        last = c
+    }
+    s.open.clear()
+    s.at = old
+}
+
+/// Writes the text of a heredoc, to call after `heredoc`. `dedent` is for `<<-`: it takes away the spaces that all lines start with.
+pub fn HclScan.heredoc_text(mut s: HclScan, from: u64, to: u64, dedent: bool, mut out: std.bytes.Bytes) fails { Bad, Unsupported } {
+    let template: bool = s.has & HCL_CODE != 0
+    let starts: Vec<u64> = []
+    let cut: u64 = if dedent { s.common_indent(from, to, mut starts)? } else { 0 }
+    let i: u64 = from
+    for k in 0..starts.len() + 1 {
+        let end: u64 = if k < starts.len() { starts[k] } else { to }
+        while i < end {
+            let c: u8 = s.src[i]
+            if !template && (c == '$' || c == '%') && s.src[i + 1] == c && s.src[i + 2] == '{' { i += 1 }
+            out.push_byte(s.src[i])
+            i += 1
+        }
+        if k < starts.len() { for _ in 0..cut { i += space_len(s.src, i) } }
+    }
+}
+
+/// How many spaces all lines start with, `starts` gets the lines that have them. `~` can take spaces away before that.
+priv fn HclScan.common_indent(mut s: HclScan, from: u64, to: u64, mut starts: Vec<u64>) -> u64 fails { Bad, Unsupported } {
+    let old: u64 = s.at
+    let least: u64 = to
+    let fresh: bool = true
+    let trimmed: bool = false
+    s.at = from
+    while s.at < to {
+        let start: u64 = s.at
+        let c: u8 = s.src[start]
+        let sign: bool = c == '$' || c == '%'
+        if sign && s.template(0)? == HCL_CODE {
+            if fresh { least = 0 }
+            fresh = false
+            trimmed = s.src[s.at - 2] == '~'
+            continue
+        }
+        while !sign && s.at < to && s.src[s.at] != '$' && s.src[s.at] != '%' && s.src[s.at] != '\n' { s.at += 1 }
+        let ended: bool = s.at < to && s.break_len() > 0
+        if ended { s.at += s.break_len() }
+        let text: [u8] = s.src.view_range(start, s.at)
+        if (s.peek() == '$' || s.peek() == '%') && s.peek(1) == '{' && s.peek(2) == '~' {
+            while text.len > 0 && space_len(text, text.len - 1) == 1 { text = text[0..text.len - 1] }
+            ended = false
+        }
+        if trimmed && trim(text).len == 0 { ended = false }
+        trimmed = false
+        if fresh {
+            let i: u64 = 0
+            let n: u64 = 0
+            while i < text.len && space_len(text, i) > 0 { i += space_len(text, i); n += 1 }
+            if i < text.len || !ended { least = std.num.min(least, n); starts.push(start) }
+        }
+        fresh = ended
+    }
+    s.open.clear()
+    s.at = old
+    if least == to { 0 } else { least }
+}

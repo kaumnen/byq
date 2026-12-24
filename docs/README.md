@@ -2,7 +2,7 @@
 
 - [Expressions](expressions.md): how to read, filter and change things
 - [Operators](operators.md): everything an expression can use
-- [Formats](formats.md): YAML, JSON, XML, TOML, INI, CSV and the others
+- [Formats](formats.md): YAML, JSON, XML, TOML, HCL, INI, CSV and the others
 - [Recipes](recipes.md): ready to copy
 - [MCP](mcp.md): uq as a tool for AI agents
 

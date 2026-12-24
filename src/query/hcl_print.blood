@@ -4,202 +4,183 @@
 /// Lays out HCL. Ported from github.com/hashicorp/hcl/v2/hclwrite, this file has the license of that: LICENSE-hcl
 namespace uq
 
-@derive(Copy, Eq)
-pub enum HclKind { Name, Number, Text, Open, Close, Brace, EndBrace, Comma, Dot, Minus, Sign, Break }
-
-pub struct HclToken {
-    pub kind: HclKind
-    pub text: Vec<u8>
+/// One line, places are in `HclLines.wait`.
+@derive(Copy)
+priv struct HclRow {
+    priv from: u64
+    /// where the `=` is and where the comment starts, 0 when there is none
+    priv sign: u64 = 0
+    priv note: u64 = 0
+    priv to: u64 = 0
+    /// the `=` has no column with others
+    priv alone: bool = false
+    /// spaces before the line, the `=` and the comment
+    priv indent: u64 = 0
+    priv before_sign: u64 = 1
+    priv before_note: u64 = 1
 }
 
-pub struct HclPair {
-    pub name: Vec<u8>
-    pub value: Vec<HclToken>
-}
-
-/// `name = value`, or `name "label" { .. }`
-priv struct HclItem {
-    priv name: Vec<u8>
-    /// the value or the labels
-    priv tokens: Vec<HclToken>
-    priv is_block: bool = false
-    priv body: u32 = 0
-}
-
-pub struct HclFile {
-    priv bodies: Vec<Vec<HclItem>> = []
-}
-
-pub fn hcl_break() -> HclToken { HclToken { kind: .Break, text: std.slice.to_vec("\n") } }
-
-pub fn HclFile.add_body(mut f: HclFile) -> u32 {
-    f.bodies.push([])
-    f.bodies.len().to_u32() - 1
-}
-
-/// yq tries blocks again when something in them fails, so there may be a lot of them.
-pub fn HclFile.add_block(mut f: HclFile, body: u32, name: [u8], move labels: Vec<HclToken>) -> u32 fails { Unsupported } {
-    if f.bodies.len() > 1 << 20 { fail Unsupported { what: "this many blocks in HCL" } }
-    let new: u32 = f.add_body()
-    f.bodies[body].push(HclItem { name: name.to_vec(), tokens: move labels, is_block: true, body: new })
-    new
-}
-
-/// Adds an attribute or gives the one that is there another value.
-pub fn HclFile.set(mut f: HclFile, body: u32, name: [u8], move value: Vec<HclToken>) {
-    for i in 0..f.bodies[body].len() {
-        if !f.bodies[body][i].is_block && f.bodies[body][i].name.view_of().eq(name) {
-            f.bodies[body][i].tokens = move value
-            return
-        }
-    }
-    f.bodies[body].push(HclItem { name: name.to_vec(), tokens: move value })
-}
-
-priv struct HclLine {
-    priv tokens: Vec<HclToken> = []
+/// Lays out lines: how far they go in, and columns for the `=` and the comments of lines that follow each other.
+pub struct HclLines {
+    pub out: std.bytes.Bytes
+    /// lines that wait for the ones below them, and the one that is not complete
+    priv wait: std.bytes.Bytes
+    priv rows: Vec<HclRow> = []
+    priv row: HclRow = HclRow { from: 0 }
     /// brackets that are open, for each line that opened some
     priv open: Vec<i64> = []
+    priv net: i64 = 0
+    /// nothing else fits on this line
+    priv full: bool = false
 }
 
-pub fn HclFile.print(f: HclFile, body: u32, mut out: std.bytes.Bytes) {
-    let line: HclLine = HclLine {}
-    let text: std.bytes.Bytes = std.bytes.Bytes.new()
-    f.print_body(body, mut line, mut text)
-    drop_hcl_spaces(text.view_of(), mut out)
+pub fn HclLines.new() -> HclLines { HclLines { out: std.bytes.Bytes.new(), wait: std.bytes.Bytes.new() } }
+
+pub fn HclLines.put(mut l: HclLines, b: [u8]) {
+    if l.full { l.end_line() }
+    l.wait.push_bytes(b)
 }
 
-priv fn HclFile.print_body(f: HclFile, body: u32, mut line: HclLine, mut out: std.bytes.Bytes) {
-    for i in 0..f.bodies[body].len() {
-        let x: HclItem = f.bodies[body][i].clone()
-        line.tokens.push(HclToken { kind: .Name, text: x.name.clone() })
-        if !x.is_block { line.tokens.push(HclToken { kind: .Sign, text: std.slice.to_vec("=") }) }
-        for k in 0..x.tokens.len() { line.put(x.tokens[k].clone(), mut out) }
-        if x.is_block {
-            line.put(HclToken { kind: .Brace, text: std.slice.to_vec("{") }, mut out)
-            line.put(hcl_break(), mut out)
-            f.print_body(x.body, mut line, mut out)
-            line.put(HclToken { kind: .EndBrace, text: std.slice.to_vec("}") }, mut out)
-        }
-        line.put(hcl_break(), mut out)
+pub fn HclLines.space(mut l: HclLines) { if !l.full && !l.is_fresh() { l.wait.push_byte(' ') } }
+
+/// Adds a comma between two pairs, a line break does as well.
+pub fn HclLines.comma(mut l: HclLines) { if !l.full && !l.is_fresh() { l.wait.push_bytes(", ") } }
+
+/// Adds an opening bracket, or a closing one with -1.
+pub fn HclLines.bracket(mut l: HclLines, b: [u8], n: i64) {
+    l.put(b)
+    l.net += n
+}
+
+/// Adds a `=` that gets a column.
+pub fn HclLines.sign(mut l: HclLines) {
+    l.row.sign = l.wait.len()
+    l.put("= ")
+}
+
+/// Adds a value that is there word for word, it can have more than one line.
+pub fn HclLines.whole(mut l: HclLines, b: [u8], heredoc: bool) {
+    l.put(b)
+    if std.bytes.find_byte(b, 0, b.len, '\n') == b.len { return }
+    if !heredoc { l.row.alone = true }
+    // nothing can come right after the end of a heredoc
+    l.full = contains(b, "<<")
+}
+
+/// Adds a comment, the line ends after it.
+pub fn HclLines.note(mut l: HclLines, b: [u8]) {
+    if l.full { l.end_line() }
+    if l.wait.len() > l.row.from {
+        if b[0] == '/' && b[1] == '*' { l.wait.push_byte(' ') } else { l.row.note = l.wait.len() }
     }
+    l.wait.push_bytes(b)
+    l.full = true
 }
 
-/// Prints the line when `x` ends it.
-priv fn HclLine.put(mut l: HclLine, move x: HclToken, mut out: std.bytes.Bytes) {
-    let ends: bool = x.kind == HclKind.Break
-    l.tokens.push(move x)
-    if !ends { return }
-    l.indent(mut out)
-    for i in 0..l.tokens.len() {
-        if i > 0 && l.has_space(i) { out.push_byte(' ') }
-        out.push_bytes(l.tokens[i].text)
-    }
-    l.tokens.clear()
+pub fn HclLines.is_fresh(l: HclLines) -> bool { l.wait.len() == l.row.from }
+
+/// Ends the line when there is something on it.
+pub fn HclLines.fresh(mut l: HclLines) { if !l.is_fresh() { l.end_line() } }
+
+/// Adds empty lines until there are `n`, none at the top.
+pub fn HclLines.empty_lines(mut l: HclLines, n: u64) {
+    l.fresh()
+    l.flush()
+    let at: u64 = l.out.len()
+    let has: u64 = 0
+    while has < at && l.out.byte(at - has - 1) == '\n' { has += 1 }
+    if at > 0 { for _ in has..n + 1 { l.out.push_byte('\n') } }
 }
 
-priv fn opens(kind: HclKind) -> i64 {
-    match kind { .Open | .Brace => 1, .Close | .EndBrace => -1, _ => 0 }
+pub fn HclLines.end_line(mut l: HclLines) {
+    let r: HclRow = l.row
+    r.to = l.wait.len()
+    if l.net != 0 { r.alone = true }
+    r.indent = l.indent()
+    l.rows.push(r)
+    if (r.sign == 0 || r.alone) && r.note == 0 { l.flush() }
+    l.row = HclRow { from: l.wait.len() }
+    l.net = 0
+    l.full = false
 }
 
-priv fn HclLine.indent(mut l: HclLine, mut out: std.bytes.Bytes) {
-    let n: i64 = 0
-    for i in 0..l.tokens.len() { n += opens(l.tokens[i].kind) }
+/// How many spaces a line starts with: two for each open bracket, a line that opens more than one still counts as one.
+priv fn HclLines.indent(mut l: HclLines) -> u64 {
+    let n: i64 = l.net
     while n < 0 && l.open.len() > 0 {
         let last: u64 = l.open.len() - 1
         n += l.open[last]
         if n > 0 { l.open[last] = n; n = 0 } else { l.open.truncate(last) }
     }
-    for _ in 0..l.open.len() { out.push_str("  ") }
+    let r: u64 = 2 * l.open.len()
     if n > 0 { l.open.push(n) }
+    r
 }
 
-/// If there is a space before token `i`.
-priv fn HclLine.has_space(l: HclLine, i: u64) -> bool {
-    let after: HclKind = l.tokens[i].kind
-    let x: HclKind = l.tokens[i - 1].kind
-    let round: bool = l.tokens[i].text.view_of().eq("(")
-    let square: bool = l.tokens[i].text.view_of().eq("[")
-    if after == HclKind.Break || (x == HclKind.Name && round) { return false }
-    if x == HclKind.Dot || after == HclKind.Dot || after == HclKind.Comma { return false }
-    if x == HclKind.Comma { return true }
-    // `[for x in [a]: x]`
-    if x == HclKind.Name && l.tokens[i - 1].text.view_of().eq("in") && i > 1 && l.tokens[i - 2].kind == HclKind.Name { return true }
-    if square && (x == HclKind.Name || x == HclKind.Number || opens(x) < 0) { return false }
-    if x == HclKind.Minus {
-        if i == 1 { return false }
-        // it is a sign of a number after these
-        return match l.tokens[i - 2].kind { .Open | .Brace | .Sign | .Comma | .Minus => false, _ => true }
+/// How many columns the last line of a part has.
+priv fn HclLines.width(l: HclLines, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to {
+        let c: u8 = l.wait.byte(i)
+        if c == '\n' { n = 0 } else if c & 0xc0 != 0x80 { n += 1 }
     }
-    if x == HclKind.Brace || after == HclKind.EndBrace { return !(x == HclKind.Brace && after == HclKind.EndBrace) }
-    opens(x) <= 0 && opens(after) >= 0
+    n
 }
 
-/// yq takes out the spaces before `=` that align it, and does not look if they are in a string.
-priv fn drop_hcl_spaces(b: [u8], mut out: std.bytes.Bytes) {
-    // what is before this can't be part of the next match
-    let from: u64 = 0
-    let i: u64 = 0
-    while i < b.len {
-        let end: u64 = skip_go_space(b, i)
-        if end == i { out.push_byte(b[i]); i += 1; continue }
-        if i > from && end - i > 1 && end < b.len && b[end] == '=' {
-            out.push_str(" =")
-            from = end + 1
-            i = from
-            continue
+/// Prints all lines that wait, with the `=` and the comments of lines in a row below each other.
+pub fn HclLines.flush(mut l: HclLines) {
+    let widths: Vec<u64> = []
+    for i in 0..l.rows.len() {
+        let r: HclRow = l.rows[i]
+        widths.push(r.indent + l.width(r.from, if r.sign > 0 { r.sign } else if r.note > 0 { r.note } else { r.to }))
+    }
+    for notes in [false, true] {
+        let from: u64 = 0
+        let most: u64 = 0
+        for i in 0..l.rows.len() + 1 {
+            let inside: bool = i < l.rows.len() && (if notes { l.rows[i].note > 0 } else { l.rows[i].sign > 0 && !l.rows[i].alone })
+            if inside { most = std.num.max(most, widths[i]); continue }
+            for k in from..i { if notes { l.rows[k].before_note = most - widths[k] + 1 } else { l.rows[k].before_sign = most - widths[k] + 1 } }
+            from = i + 1
+            most = 0
         }
-        out.push_bytes(b[i..end])
-        i = end
+        if notes { break }
+        for i in 0..l.rows.len() {
+            let r: HclRow = l.rows[i]
+            if r.sign > 0 && r.note > 0 { widths[i] += r.before_sign + l.width(r.sign, r.note) }
+        }
     }
+    for i in 0..l.rows.len() {
+        let r: HclRow = l.rows[i]
+        let end: u64 = if r.note > 0 { r.note } else { r.to }
+        l.pad(if r.to > r.from { r.indent } else { 0 })
+        l.out.push_bytes(l.wait.view_range(r.from, if r.sign > 0 { r.sign } else { end }))
+        if r.sign > 0 { l.pad(r.before_sign); l.out.push_bytes(l.wait.view_range(r.sign, end)) }
+        if r.note > 0 { l.pad(r.before_note); l.out.push_bytes(l.wait.view_range(r.note, r.to)) }
+        l.out.push_byte('\n')
+    }
+    l.rows.clear()
+    l.wait.clear()
+    l.row = HclRow { from: 0 }
 }
 
-/// Past what `\s` matches in Go.
-pub fn skip_go_space(b: [u8], from: u64) -> u64 {
-    let i: u64 = from
-    while i < b.len && (b[i] == ' ' || b[i] == '\n' || b[i] == '\t' || b[i] == '\r' || b[i] == 12) { i += 1 }
-    i
-}
+priv fn HclLines.pad(mut l: HclLines, n: u64) { for _ in 0..n { l.out.push_byte(' ') } }
 
-pub fn hcl_string(b: [u8]) -> HclToken fails { Unsupported } {
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_byte('"')
-    let i: u64 = 0
-    while i < b.len {
+/// Adds `b` the way it is between quotes, with everything in it as text. A heredoc has no backslashes.
+pub fn escape_hcl(b: [u8], quoted: bool, mut out: std.bytes.Bytes) {
+    for i in 0..b.len {
         let c: u8 = b[i]
-        if c >= 0x80 {
-            let d: std.text.Decoded = go_char(b, i)
-            if !is_simple_char(d.c) { fail Unsupported { what: "this character in HCL" } }
-            if d.c <= 0xa0 || d.c == 0xad { out.push_str("\\u"); out.push_hex(d.c.to_u64(), 4, .Lower) }
-            else { out.push_bytes(b[i..i + d.len]) }
-            i += d.len
-            continue
-        }
-        i += 1
+        if (c == '$' || c == '%') && i + 1 < b.len && b[i + 1] == '{' { out.push_byte(c) }
+        if !quoted { out.push_byte(c); continue }
         match c {
             '\n' => out.push_str("\\n")
             '\r' => out.push_str("\\r")
             '\t' => out.push_str("\\t")
             '"' => out.push_str("\\\"")
             '\\' => out.push_str("\\\\")
-            '$' | '%' => {
-                out.push_byte(c)
-                if i < b.len && b[i] == '{' { out.push_byte(c) }
-            }
             _ => if c < ' ' || c == 127 { out.push_str("\\u"); out.push_hex(c.to_u64(), 4, .Lower) } else { out.push_byte(c) }
         }
     }
-    out.push_byte('"')
-    HclToken { kind: .Text, text: out.view_of().to_vec() }
-}
-
-/// Characters that Go prints and that stay the same in Unicode's NFC, which HCL uses. There are more.
-priv fn is_simple_char(c: u32) -> bool {
-    is_between(c, [
-        0x80, 0x2ff, 0x391, 0x3a1, 0x3a3, 0x3ff, 0x400, 0x482, 0x48a, 0x52f, 0x2010, 0x2027, 0x2030, 0x205e, 0x2122, 0x2122
-        0x20a0, 0x20bf, 0x2190, 0x2328, 0x232b, 0x23ff, 0x2500, 0x27bf, 0x3001, 0x3029, 0x3041, 0x3096
-        0x30a1, 0x30fe, 0x4e00, 0x9fa5, 0xac00, 0xd7a3, 0x1f300, 0x1f64f, 0x1f680, 0x1f6c5, 0x1f900, 0x1f9ff
-    ])
 }
 
 /// Letters that can be in a name, not all of them.

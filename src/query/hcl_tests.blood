@@ -1,0 +1,183 @@
+namespace uq
+
+/// What `-p hcl` prints for `doc`, or the error.
+priv fn from_hcl(output: Format, expr: str, doc: str) -> str needs { World, Posix, std.sys.Stdio } {
+    let w: Work = Work { e: Eval.new(), p: Printer.new() }
+    let o: Opts = Opts { input: .Hcl, output: output, unwrap: false }
+    if output == Format.Json { o.indent = 0 }
+    try {
+        w.e.opts = o.clone()
+        w.exp = w.e.parse(expr)?
+        w.e.files.push("x")
+        file(mut w, std.slice.to_vec(doc), 0, o)?
+        w.p.out.into_str_lossy()
+    } catch {
+        Bad { msg } => msg
+        Unsupported { what } => "unsupported: $what"
+        std.sys.IoError { .. } => "io"
+    }
+}
+
+priv fn as_json(doc: str) -> str needs { World, Posix, std.sys.Stdio } { from_hcl(.Json, ".", doc) }
+
+priv fn edited(expr: str, doc: str) -> str needs { World, Posix, std.sys.Stdio } { from_hcl(.Hcl, expr, doc) }
+
+/// Does it print the same again?
+priv fn stays(doc: str) -> bool needs { World, Posix, std.sys.Stdio } { edited(".", doc) == doc }
+
+test "hcl blocks" {
+    provide { Sealed } {
+        assert as_json("a \"b\" c {\n  d = 1\n}\n") == "{\"a\":{\"b\":{\"c\":{\"d\":1}}}}\n"
+        assert as_json("a { x = 1 }\nb = 2\na { x = 2 }\n") == "{\"a\":[{\"x\":1},{\"x\":2}],\"b\":2}\n"
+        assert as_json("a \"x\" {}\na \"y\" {}\na \"x\" {}\n") == "{\"a\":{\"x\":[{},{}],\"y\":{}}}\n"
+        assert as_json("") == "{}\n"
+        assert as_json("a {}\na \"x\" {}\n").starts_with("unsupported: blocks of one type")
+        assert as_json("a = {b = 1, b = 2}\n").starts_with("unsupported: an HCL object with the same key twice")
+    }
+}
+
+test "hcl values" {
+    provide { Sealed } {
+        assert as_json("a = [1, -2.50, 1e3, true, null, \"x\\ty\\u00e9\"]\n") == "{\"a\":[1,-2.50,1e3,true,null,\"x\\tyé\"]}\n"
+        assert as_json("a = {b = 1, \"c d\" : 2\n (e.f) = 3}\n") == "{\"a\":{\"b\":1,\"c d\":2,\"(e.f)\":3}}\n"
+        // expressions stay text
+        assert as_json("a = b.c[0]\nd = f(1, \"x\")...\n").contains("line 2")
+        assert as_json("a = b ? 1 : 2\nc = [for x in y : x.z if x != null]\nd = a[*].b\n")
+            == "{\"a\":\"b ? 1 : 2\",\"c\":\"[for x in y : x.z if x != null]\",\"d\":\"a[*].b\"}\n"
+        assert as_json("a = \"x $${b[\"c\"]} $$$${d}\"\n") == "{\"a\":\"x $${b[\"c\"]} $$$${d}\"}\n".replace("[\"c\"]", "[\\\"c\\\"]")
+        // nothing in it is code
+        assert as_json("a = \"$$$${d} %%{e}\"\n") == "{\"a\":\"$${d} %{e}\"}\n"
+    }
+}
+
+test "hcl heredocs" {
+    provide { Sealed } {
+        assert as_json("a = <<EOT\n  x\n y\nEOT\n") == "{\"a\":\"  x\\n y\\n\"}\n"
+        assert as_json("a = <<-EOT\n    x\n      y\n\n    EOT\n") == "{\"a\":\"x\\n  y\\n\\n\"}\n"
+        assert as_json("a = <<EOT\nx\n") == "HCL: the heredoc `EOT` has no end in line 1"
+        assert stays("a = <<-EOT\n    x $${b}\n      $$$${c} \\n\n  EOT\nb = [<<A\nA\n, 1]\n")
+        assert edited(".a |= sub(\"x\", \"z\")", "a = <<-END\n    x\n      y\n  END\n") == "a = <<-END\n    z\n      y\n  END\n"
+        assert edited(".a = \" x\\n\"", "a = <<-END\n    x\n  END\n") == "a = <<EOT\n x\nEOT\n"
+        assert edited(".a = \"EOT\\n\"", "a = <<EOT\nx\nEOT\n") == "a = <<EOT_\nEOT\nEOT_\n"
+    }
+}
+
+test "hcl stays as it is" {
+    provide { Sealed } {
+        assert stays("") && stays("# a\n") && edited(".", "\n") == ""
+        assert stays("# top\n\n/* a */\na = 1 // b\n\n# c\nd \"e\" f { # g\n  h = \"\\u00e9$${i}\"\n\n\n  # j\n} # k\n# l\n")
+        assert stays("a = [ # b\n  # c\n  1, # d\n  2  # e\n  # f\n] # g\nh = [1, 2,]\ni = [\n  { a : 1, \"b\" = 2 }, 3\n]\n")
+        assert stays("b {}\na { x = 1 }\nb {\n}\nc = 007\n")
+        assert stays("a = (\n  1 +\n  2 # b\n)\nc = {\n  for k, v in d : k => v...\n}\n")
+        assert edited(".", "a {\n  b = 1\n\n\n}") == "a {\n  b = 1\n\n\n}\n"
+        assert edited(".", "a=1\nbcd  =  \"x\"\nb {\nc=[1,2]\n}\n") == "a   = 1\nbcd = \"x\"\nb {\n  c = [1, 2]\n}\n"
+    }
+}
+
+test "hcl edits" {
+    provide { Sealed } {
+        let doc: str = "a \"x\" {\n  b = c.d # e\n}\nf = 1\na \"x\" {\n  b = \"$$$${g}\"\n}\n"
+        assert edited(".a.x[0].b = \"c.d\"", doc) == doc.replace("c.d", "\"c.d\"")
+        assert edited(".a.x[0].b = \"$${h.i}\"", doc) == doc.replace("c.d", "h.i")
+        assert edited(".a.x[0].b |= sub(\"d\", \"e\")", doc) == doc.replace("c.d", "c.e")
+        assert edited(".a.x[0].b |= sub(\"d\", \"+\")", doc) == "'c.+' is no HCL expression"
+        assert edited(".a.x[1].b |= sub(\"g\", \"h\")", doc) == doc.replace("{g}", "{h}")
+        assert edited(".a.x[1].b = .a.x[0].b", doc) == doc.replace("\"$$$${g}\"", "c.d # e")
+        assert edited(".a.x[0].b = .a.x[1].b", doc) == doc.replace("c.d", "\"$$$${g}\"")
+        assert edited("del(.a.x[0])", doc) == "f = 1\na \"x\" {\n  b = \"$$$${g}\"\n}\n"
+        assert edited("del(.a) | .h.i = 1", doc) == "f = 1\n\nh {\n  i = 1\n}\n"
+        // a part of the file
+        assert edited(".a.x[0], .f", doc) == "b = c.d # e\n1\n"
+        assert edited("sort_keys(.)", "b = 1\na {}\n") == "a {}\nb = 1\n"
+        assert edited(".a[1] head_comment = \"x\" | .a line_comment = \"y\"", "a {}\na {}\n") == "# y\na {}\n# x\na {}\n"
+    }
+}
+
+test "hcl to yaml" {
+    provide { Sealed } {
+        assert from_hcl(.Yaml, ".", "# a\nb \"c\" { # d\n  e = f.g # h\n  # i\n} # j\nk = [ # l\n  \"m\",\n]\n")
+            == "b:\n  # a\n  c: # d # j\n    e: f.g # h\n    # i\nk: # l\n  - \"m\"\n"
+        assert from_hcl(.Yaml, ".", "a = <<EOT\nx\nEOT\nb = \"$$$${c}\"\n") == "a: |\n  x\nb: '$${c}'\n"
+    }
+}
+
+test "bad hcl" {
+    provide { Sealed } {
+        assert as_json("a = 1\nb = \n") == "HCL: expected a value in line 2"
+        assert as_json("a = 1\na = 2\n").ends_with("in line 2")
+        assert as_json("a = \"x\n\"\n").ends_with("in line 1")
+        assert as_json("a {\n  b = [1, 2\n}\n").ends_with("in line 3")
+        for bad in ["a", "a =", "a = 1 b = 2", "{", "}", "a {", "a { b = 1, c = 2 }", "a = (", "a = )", "a = \"$${\"", "a = \"$${b\"", "a = 'b'",
+                    "a = <<", "a = <<EOT", "a = b.", "a = b[", "a = f(", "a = [for", "a = {for x in y : x}", "a = \"\\q\"", "a = 1 +", "a = !", "a = b ? c",
+                    "a = \"%{if x}\"", "a = \"%{endif}\"", "/*", "a \"b\" = 1", "\"a\" = 1", "a = 1.", "= 1", "a.b = 1"] {
+            assert as_json(bad).contains("in line 1")
+        }
+    }
+}
+
+test "deep hcl" {
+    provide { Sealed } {
+        let open: str = ""
+        let close: str = ""
+        for _ in 0..5000 { open.push("["); close.push("]") }
+        assert as_json("a = $open$close\n").contains("deeper than 1000")
+        assert as_json("a = ${open.replace("[", "(")}1${close.replace("]", ")")}\n").contains("deeper than 1000")
+        assert edited(".b = 1", "a = ${open.replace("[", "-")}1\n").ends_with("1\nb = 1\n")
+        assert as_json("a = ${open.replace("[", "\"$${")}").contains("deeper than 1000")
+        assert as_json(open.replace("[", "a {\n")).contains("deeper than 1000")
+    }
+}
+
+test "hcl with windows line ends" {
+    provide { Sealed } {
+        let doc: str = "# a\r\nb \"c\" { # d\r\n  e = <<-EOT\r\n    f\r\n  EOT\r\n\r\n  g = [\r\n    1,\r\n  ]\r\n}\r\n"
+        assert stays(doc)
+        assert edited(".b.c.g[0] = 2", doc) == doc.replace("1", "2")
+        assert edited(".b.c.e |= sub(\"f\", \"h\")", doc) == doc.replace("    f", "    h")
+        assert edited(".b.c.e = \"x\\n\"", doc).contains("e = \"x\\n\"\r\n")
+        assert edited(".", "a = 1\r\nb = 2\n") == "a = 1\nb = 2\n"
+    }
+}
+
+/// `pos` is where a value starts, `value_end` finds the end from there.
+test "where hcl values are" {
+    provide { Sealed } {
+        let doc: str = "a \"b\" {\n  c = [1, x.y + 2, \"z\"] # d\n  e = <<EOT\nf\nEOT\n}\ng = {h = 1}\n"
+        let e: Eval = Eval.new()
+        e.opts = Opts { input: .Hcl, output: .Hcl }
+        e.src = std.slice.to_vec(doc)
+        let root: u32 = e.read_hcl(uq.yaml.Text { at: 0, len: doc.len.to_u32() }, std.slice.to_vec(doc)) ?? 0
+        let s: HclScan = HclScan.new(std.slice.to_vec(doc))
+        let found: Vec<str> = []
+        for id in root + 1..e.t.nodes.len().to_u32() {
+            let n: uq.yaml.Node = e.t.nodes[id]
+            if n.key == uq.yaml.IS_KEY || n.pos >= uq.yaml.FAR_POS { continue }
+            let end: u64 = s.value_end(n.pos.to_u64(), n.key & uq.yaml.AT_INDEX != 0)
+            found.push(std.text.from_utf8_lossy(s.src.view_range(n.pos.to_u64(), end)))
+        }
+        assert std.text.join(found, "|") == "{\n  c = [1, x.y + 2, \"z\"] # d\n  e = <<EOT\nf\nEOT\n}|[1, x.y + 2, \"z\"]|1|x.y + 2|\"z\"|<<EOT\nf\nEOT|{h = 1}|1"
+    }
+}
+
+test "maps with and without =" {
+    provide { Sealed } {
+        // an empty one stays what it was
+        assert edited(".a.t.k = 1", "a {\n  t = {}\n}\n") == "a {\n  t = { k = 1 }\n}\n"
+        assert edited(".a.t = {\"k\": 1}", "a {\n  t = {}\n}\n") == "a {\n  t = { k = 1 }\n}\n"
+        assert edited(".a.t *= {\"k\": 1}", "a {\n  t = {}\n}\n") == "a {\n  t = { k = 1 }\n}\n"
+        assert edited(".a.t += {\"k\": 1}", "a {\n  t = {}\n}\n") == "a {\n  t = { k = 1 }\n}\n"
+        assert edited("del(.a.t.x) | .a.t.k = 1", "a {\n  t = { x = 1 }\n}\n") == "a {\n  t = { k = 1 }\n}\n"
+        assert edited(".a.t.k = 1", "a {\n  t {}\n}\n") == "a {\n  t { k = 1 }\n}\n"
+        assert edited("del(.a.t.x) | .a.t.k = 1", "a {\n  t {\n    x = 1\n  }\n}\n") == "a {\n  t {\n    k = 1\n  }\n}\n"
+        // new ones
+        assert edited(".a.t.k = 1", "a {\n}\n") == "a {\n  t = {\n    k = 1\n  }\n}\n"
+        assert edited(".a.lifecycle.k = 1", "a {\n}\n") == "a {\n  lifecycle {\n    k = 1\n  }\n}\n"
+        assert edited(".a.b.k = 1", "a {\n}\nc {\n  b {}\n}\n") == "a {\n  b {\n    k = 1\n  }\n}\nc {\n  b {}\n}\n"
+        assert edited(".b.k = 1", "a = 1\n") == "a = 1\nb = {\n  k = 1\n}\n"
+        assert edited(".b.k = 1", "a {}\n") == "a {}\n\nb {\n  k = 1\n}\n"
+        // on request
+        assert edited(".a.t.k = 1 | .a.t style = \"\"", "a {\n}\n") == "a {\n  t {\n    k = 1\n  }\n}\n"
+        assert edited(".a.t = [{\"k\": 1}] | .a.t style = \"\"", "a {\n}\n") == "a {\n  t {\n    k = 1\n  }\n}\n"
+        assert edited(".a.t style = \"flow\"", "a {\n  t {\n    k = 1\n  }\n}\n") == "a {\n  t = {\n    k = 1\n  }\n}\n"
+    }
+}

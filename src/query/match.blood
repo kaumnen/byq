@@ -51,7 +51,7 @@ priv fn run_match(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Ba
             .Substitute => {
                 let b: std.bytes.Bytes = std.bytes.Bytes.new()
                 re.re.replace_all(e.value(id), new, mut b)
-                out.push(e.str_at(id, b.view_of()))
+                out.push(e.changed_text(id, b.view_of()))
             }
             _ => {
                 let text: Vec<u8> = e.value(id).to_vec()

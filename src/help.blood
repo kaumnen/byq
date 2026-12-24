@@ -3,7 +3,7 @@ namespace uq
 
 pub const VERSION: str = "uq 0.1.2\n"
 
-pub const HELP: str = "uq reads, changes and converts YAML, JSON, XML, TOML, INI, Lua, properties, CSV and TSV.
+pub const HELP: str = "uq reads, changes and converts YAML, JSON, XML, TOML, HCL, INI, Lua, properties, CSV and TSV.
 The docs are at https://uq.kaumnen.com/docs/
 
 Usage:
@@ -22,9 +22,9 @@ Flags:
   -i, --inplace                       write the result back to the first file, in YAML only what changed
       --reformat                      with -i, print the whole file again, also what -P, -I and -c do
   -n, --null-input                    don't read any input
-  -p, --input-format FORMAT           yaml, kyaml, json, xml, toml, ini, lua, props, csv, tsv, base64, base64url
-                                      or uri, by default what the name of the first file says
-  -o, --output-format FORMAT          the same ones, shell or hcl, by default like the input
+  -p, --input-format FORMAT           yaml, kyaml, json, xml, toml, hcl, ini, lua, props, csv, tsv, base64,
+                                      base64url or uri, by default what the name of the first file says
+  -o, --output-format FORMAT          the same ones or shell, by default like the input
   -C, --colors                        always print with colors, by default only a terminal gets them
   -M, --no-colors                     never print with colors
   -I, --indent N                      spaces for each level (2)

@@ -1,0 +1,587 @@
+/// HCL to `Tree`.
+///
+/// `a "b" { c = 1 }` is `{a: {b: {c: 1}}}`, the same block again makes a list of that. Expressions stay text.
+namespace uq
+
+@derive(Copy, Eq)
+priv enum HclKind { Code, Name, Number, Text, Heredoc }
+
+/// The type of a block or a label.
+@derive(Copy)
+priv struct HclName {
+    priv text: yaml.Text
+    priv pos: u32
+}
+
+/// Where the content of a block goes.
+@derive(Copy)
+priv struct HclPlace {
+    priv body: u32
+    /// the last key on the way there, 0 in a list
+    priv key: u32
+}
+
+priv struct HclReader {
+    priv s: HclScan
+    /// where the input starts
+    priv base: u32
+    /// the input is no file, so nodes have no place in one
+    priv far: bool
+    priv keys: yaml.Index
+    /// comments that wait for what they belong to
+    priv notes: Vec<yaml.Text> = []
+    /// the comment behind the opening bracket of the last list or object
+    priv opener: yaml.Text = yaml.Text {}
+}
+
+/// `b` is the text at `x`.
+pub fn Eval.read_hcl(mut e: Eval, x: yaml.Text, move b: Vec<u8>) -> u32 fails { Bad, Unsupported } {
+    let r: HclReader = HclReader {
+        s: HclScan.new(move b), base: x.at, far: x.at & yaml.SIDE != 0, keys: yaml.Index.new()
+    }
+    if !std.bytes.is_valid_utf8(r.s.src) { fail Bad { msg: "HCL has to be UTF-8" } }
+    if std.bytes.starts_with(r.s.src, "\u{feff}") { r.s.at = 3 }
+    let root: u32 = e.t.add(yaml.Node { kind: .Map, tag: yaml.TAG_MAP, style: yaml.BLOCK, pos: r.pos(r.s.at) })
+    r.body(e.src.view_of(), mut e.t, root, .None)?
+    if e.opts.output != Format.Hcl { e.move_notes(root) }
+    root
+}
+
+/// Only HCL can have comments behind both brackets of a block. The others get them where yaml has a place for them.
+priv fn Eval.move_notes(mut e: Eval, from: u32) {
+    // everything in a flow map is flow too
+    let flow: Vec<bool> = []
+    for id in from..e.t.nodes.len().to_u32() {
+        let n: yaml.Node = e.t.nodes[id]
+        flow.push(n.style & yaml.FLOW != 0 && !(n.kind is .Scalar) || (n.parent > from && n.parent < id && flow[(n.parent - from).to_u64()]))
+        if n.kind is .Scalar || n.key == 0 { continue }
+        let x: yaml.Extra = e.t.extra(id)
+        let inside: bool = n.child == 0 || flow[(id - from).to_u64()]
+        if n.key & yaml.AT_INDEX != 0 {
+            if inside || (x.line.len == 0 && x.foot.len == 0) { continue }
+            e.t.set_extra(id, yaml.Extra { line: yaml.Text {}, foot: yaml.Text {}, ..x })
+            add_head(mut e.t, e.src.view_of(), id, x.line)
+            let last: u32 = n.child
+            while e.t.nodes[last].next != 0 {
+                // the last key has it in a map
+                let next: u32 = e.t.nodes[last].next
+                if n.kind is .Map && e.t.nodes[next].next == 0 { break }
+                last = next
+            }
+            add_foot(mut e.t, last, x.foot)
+            continue
+        }
+        let both: yaml.Text = e.join_notes(e.t.extra(n.key).line, x.line)
+        if both.len == 0 { continue }
+        e.t.set_extra(n.key, yaml.Extra { line: if inside { yaml.Text {} } else { both }, ..e.t.extra(n.key) })
+        e.t.set_extra(id, yaml.Extra { line: if inside { both } else { yaml.Text {} }, ..e.t.extra(id) })
+    }
+}
+
+priv fn Eval.join_notes(mut e: Eval, a: yaml.Text, b: yaml.Text) -> yaml.Text {
+    if a.len == 0 { return b }
+    if b.len == 0 { return a }
+    let both: std.bytes.Bytes = std.bytes.Bytes.new()
+    both.push_bytes(e.text(a))
+    both.push_byte(' ')
+    both.push_bytes(e.text(b))
+    e.t.keep(both.view_of())
+}
+
+@inline
+priv fn HclReader.pos(r: HclReader, at: u64) -> u32 { if r.far { yaml.FAR_POS } else { r.base + at.to_u32() } }
+
+@inline
+priv fn HclReader.text(r: HclReader, from: u64, to: u64) -> yaml.Text {
+    yaml.Text { at: r.base + from.to_u32(), len: (to - from).to_u32() }
+}
+
+// Comments.
+
+/// Goes over spaces and comments and remembers those. Over the end of a line only with `lines`.
+priv fn HclReader.skip(mut r: HclReader, lines: bool) fails { Bad } {
+    loop {
+        let c: u8 = r.s.peek()
+        if c == ' ' || c == '\t' { r.s.at += 1; continue }
+        let n: u64 = if lines { r.s.break_len() } else { 0 }
+        if n > 0 { r.s.at += n; continue }
+        if c != '#' && c != '/' || !lines && r.s.is_note() { return }
+        if c == '/' && r.s.peek(1) != '/' && r.s.peek(1) != '*' { return }
+        r.note()?
+    }
+}
+
+priv fn HclReader.note(mut r: HclReader) fails { Bad } {
+    let from: u64 = r.s.at
+    r.s.skip_note()?
+    let len: u64 = r.s.at - from
+    while r.s.src[from + len - 1] == ' ' || r.s.src[from + len - 1] == '\t' { len -= 1 }
+    r.notes.push(yaml.Text { at: from.to_u32(), len: len.to_u32() })
+}
+
+/// Goes to the end of the line or to what comes before that.
+priv fn HclReader.skip_line(mut r: HclReader) fails { Bad } {
+    r.skip(false)?
+    if r.s.is_note() { r.note()? }
+}
+
+/// Goes to the end of the line, which has nothing but comments.
+priv fn HclReader.end_line(mut r: HclReader) fails { Bad } {
+    r.skip_line()?
+    if !r.s.at_end() && r.s.break_len() == 0 { fail r.s.bad("expected a line break") }
+}
+
+/// Line breaks between two comments, 9 when there is something else.
+priv fn HclReader.gap(r: HclReader, i: u64) -> u64 {
+    let n: u64 = 0
+    for at in (r.notes[i].at + r.notes[i].len).to_u64()..r.notes[i + 1].at.to_u64() {
+        let c: u8 = r.s.src[at]
+        if c == '\n' { n += 1 } else if c != ' ' && c != '\t' && c != '\r' { return 9 }
+    }
+    std.num.min(n, 2)
+}
+
+/// Writes comment `i` with `#`.
+priv fn HclReader.push_note(r: HclReader, i: u64, line: bool, mut out: std.bytes.Bytes) {
+    let from: u64 = r.notes[i].at.to_u64()
+    let b: [u8] = r.s.src.view_range(from, from + r.notes[i].len.to_u64())
+    if b[0] == '#' { out.push_bytes(b); return }
+    out.push_byte('#')
+    if b[1] == '/' { out.push_bytes(b[2..]); return }
+    b = trim(b[2..b.len - 2])
+    let first: bool = true
+    while b.len > 0 {
+        let end: u64 = std.bytes.find_byte(b, 0, b.len, '\n')
+        let part: [u8] = trim(b[0..end])
+        // ` * ` in front of each line
+        if !first && part.len > 0 && part[0] == '*' { part = trim(part[1..]) }
+        if !first && !line { out.push_str("\n#") }
+        if part.len > 0 { out.push_byte(' ') }
+        out.push_bytes(part)
+        first = false
+        b = b[std.num.min(end + 1, b.len)..]
+    }
+}
+
+/// Takes the comments from `from` on, all in one line with `line`.
+priv fn HclReader.take(mut r: HclReader, mut t: yaml.Tree, from: u64, to: u64, line: bool) -> yaml.Text {
+    if from >= to { return yaml.Text {} }
+    let first: yaml.Text = r.notes[from]
+    let last: yaml.Text = r.notes[to - 1]
+    let source: yaml.Text = yaml.Text { at: r.base + first.at, len: last.at + last.len - first.at }
+    let text: yaml.Text = source
+    if to - from > 1 || r.s.src[first.at] != '#' {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let together: bool = true
+        for i in from..to {
+            if i > from {
+                let n: u64 = r.gap(i - 1)
+                if n == 9 { together = false }
+                if line { out.push_byte(' ') } else { out.push_str(if n == 2 { "\n\n" } else { "\n" }) }
+            }
+            r.push_note(i, line, mut out)
+        }
+        text = if together { t.keep_raw(out.view_of(), source) } else { t.keep(out.view_of()) }
+    }
+    // the others wait
+    let rest: Vec<yaml.Text> = []
+    for i in to..r.notes.len() { rest.push(r.notes[i]) }
+    r.notes.truncate(from)
+    for i in 0..rest.len() { r.notes.push(rest[i]) }
+    text
+}
+
+/// Takes comments for the line of a value.
+priv fn HclReader.take_line(mut r: HclReader, mut t: yaml.Tree, from: u64) -> yaml.Text { let n: u64 = r.notes.len(); r.take(mut t, from, n, true) }
+
+/// Takes comments that have lines of their own.
+priv fn HclReader.take_lines(mut r: HclReader, mut t: yaml.Tree, from: u64) -> yaml.Text { let n: u64 = r.notes.len(); r.take(mut t, from, n, false) }
+
+priv fn add_foot(mut t: yaml.Tree, id: u32, text: yaml.Text) {
+    if text.len > 0 { t.set_extra(id, yaml.Extra { foot: text, ..t.extra(id) }) }
+}
+
+/// Puts a comment above those that `id` has.
+priv fn add_head(mut t: yaml.Tree, all: [u8], id: u32, text: yaml.Text) {
+    let x: yaml.Extra = t.extra(id)
+    if text.len == 0 { return }
+    if x.head.len == 0 { x.head = text } else {
+        let both: std.bytes.Bytes = std.bytes.Bytes.new()
+        both.push_bytes(t.bytes(all, text))
+        both.push_byte('\n')
+        both.push_bytes(t.bytes(all, x.head))
+        x.head = t.keep(both.view_of())
+    }
+    t.set_extra(id, x)
+}
+
+// Blocks and arguments. `all` is the input that texts are ranges of.
+
+/// Reads up to the `}` of the block that starts at `block`, or to the end of the input.
+priv fn HclReader.body(mut r: HclReader, all: [u8], mut t: yaml.Tree, map: u32, block: Option<u64>) fails { Bad, Unsupported } {
+    // what gets the comments at the end
+    let last: u32 = 0
+    loop {
+        r.skip(true)?
+        if r.s.at_end() || r.s.peek() == '}' { break }
+        if last == 0 && block is .None { r.take_top(mut t, map) }
+        last = r.item(all, mut t, map)?
+    }
+    let foot: yaml.Text = r.take_lines(mut t, 0)
+    add_foot(mut t, if last == 0 || block is .None { map } else { last }, foot)
+    match block {
+        .Some(at) => if r.s.at_end() { fail r.s.bad_at(at, "a block has no `}`") }
+        .None => if !r.s.at_end() { fail r.s.bad("there is nothing that this `}` ends") }
+    }
+}
+
+/// Comments at the top belong to the file when an empty line comes after them.
+priv fn HclReader.take_top(mut r: HclReader, mut t: yaml.Tree, map: u32) {
+    let n: u64 = r.notes.len()
+    r.notes.push(yaml.Text { at: r.s.at.to_u32() })
+    while n > 0 && r.gap(n - 1) < 2 { n -= 1 }
+    r.notes.truncate(r.notes.len() - 1)
+    let head: yaml.Text = r.take(mut t, 0, n, false)
+    if head.len > 0 { t.set_extra(map, yaml.Extra { head: head }) }
+}
+
+/// `name = value` or `name "label" { .. }`. Gives the node for comments behind it.
+priv fn HclReader.item(mut r: HclReader, all: [u8], mut t: yaml.Tree, map: u32) -> u32 fails { Bad, Unsupported } {
+    let head: yaml.Text = r.take_lines(mut t, 0)
+    let from: u64 = r.s.at
+    if !r.s.name()? { fail r.s.bad("expected a name") }
+    let path: Vec<HclName> = [HclName { text: r.text(from, r.s.at), pos: r.pos(from) }]
+    r.skip(false)?
+    if r.s.peek() == '=' {
+        let key: u32 = r.argument(all, mut t, map, path[0], head)?
+        r.end_line()?
+        r.set_line(mut t, t.nodes[key].next)
+        return key
+    }
+    while r.s.peek() != '{' {
+        let at: u64 = r.s.at
+        if r.s.peek() == '"' {
+            r.s.quoted()?
+            if r.s.has & HCL_CODE != 0 { fail r.s.bad_at(at, "a label can't have a template") }
+            path.push(HclName { text: r.string(mut t, at)?.text, pos: r.pos(at) })
+        } else if r.s.name()? { path.push(HclName { text: r.text(at, r.s.at), pos: r.pos(at) }) }
+        else { fail r.s.bad(if path.len() == 1 { "expected a `=` or a `{`" } else { "expected a `{`" }) }
+        r.skip(false)?
+    }
+    r.block(all, mut t, map, path, head)?
+}
+
+/// Gives `id` the comments that are on its line.
+priv fn HclReader.set_line(mut r: HclReader, mut t: yaml.Tree, id: u32) {
+    let line: yaml.Text = r.take_line(mut t, 0)
+    if line.len > 0 { t.set_extra(id, yaml.Extra { line: line, ..t.extra(id) }) }
+}
+
+/// Reads the `=` and the value, gives the key.
+priv fn HclReader.argument(mut r: HclReader, all: [u8], mut t: yaml.Tree, map: u32, name: HclName, head: yaml.Text) -> u32
+    fails { Bad, Unsupported } {
+    r.s.pair_sign()?
+    r.skip(false)?
+    let old: yaml.Found = r.keys.find(t, all, map, name.text)
+    if old.key != 0 {
+        if is_hcl_block(t.nodes[t.nodes[old.key].next]) { fail Unsupported { what: "a block and an argument with the same name in HCL" } }
+        fail r.s.bad("`${std.text.from_utf8_lossy(t.bytes(all, name.text))}` is there twice, again")
+    }
+    let value: u32 = r.value(all, mut t, false, true)?
+    let key: u32 = r.put(all, mut t, map, old.last, name, value)
+    t.set_extra(key, yaml.Extra { head: head, line: r.opener })
+    key
+}
+
+/// Adds a pair to `map` behind its child `last`.
+priv fn HclReader.put(mut r: HclReader, all: [u8], mut t: yaml.Tree, map: u32, last: u32, name: HclName, value: u32) -> u32 {
+    r.keys.add(mut t, all, map, last, name.text, value)
+    let key: u32 = t.nodes[value].key
+    t.nodes[key].pos = name.pos
+    key
+}
+
+/// A block or more of them, no value of an argument.
+priv fn is_hcl_block(n: yaml.Node) -> bool {
+    n.style & yaml.CODE != 0 && !(n.kind is .Scalar)
+}
+
+priv fn HclReader.block(mut r: HclReader, all: [u8], mut t: yaml.Tree, map: u32, path: Vec<HclName>, head: yaml.Text) -> u32
+    fails { Bad, Unsupported } {
+    r.s.deeper()?
+    let from: u64 = r.s.at
+    // comments before the `{`
+    let odd: yaml.Text = r.take_line(mut t, 0)
+    let to: HclPlace = r.place(all, mut t, map, path)?
+    let holder: u32 = if to.key == 0 { to.body } else { to.key }
+    add_head(mut t, all, holder, odd)
+    add_head(mut t, all, holder, head)
+    r.s.at += 1
+    r.skip_line()?
+    if r.s.break_len() > 0 {
+        if to.key != 0 { r.set_line(mut t, to.key) }
+        r.body(all, mut t, to.body, .Some(from))?
+    } else if r.s.peek() != '}' {
+        let above: yaml.Text = r.take_lines(mut t, 0)
+        let at: u64 = r.s.at
+        if !r.s.name()? { fail r.s.bad("expected a name or a line break") }
+        let name: HclName = HclName { text: r.text(at, r.s.at), pos: r.pos(at) }
+        r.skip(false)?
+        if r.s.peek() != '=' { fail r.s.bad("expected a `=`") }
+        let key: u32 = r.argument(all, mut t, to.body, name, above)?
+        r.skip(false)?
+        r.set_line(mut t, t.nodes[key].next)
+        if r.s.peek() != '}' { fail r.s.bad("a block on one line can only have one argument, expected a `}`") }
+    } else {
+        let foot: yaml.Text = r.take_lines(mut t, 0)
+        add_foot(mut t, to.body, foot)
+    }
+    r.s.at += 1
+    r.end_line()?
+    r.set_line(mut t, to.body)
+    r.s.shallower()
+    holder
+}
+
+/// Makes the map for a new block and all that is missing on the way there.
+priv fn HclReader.place(mut r: HclReader, all: [u8], mut t: yaml.Tree, map: u32, path: Vec<HclName>) -> HclPlace fails { Unsupported } {
+    let at: u32 = map
+    let body: yaml.Node = yaml.Node { kind: .Map, tag: yaml.TAG_MAP, style: yaml.BLOCK, pos: r.pos(r.s.at) }
+    for i in 0..path.len() {
+        let last: bool = i + 1 == path.len()
+        let old: yaml.Found = r.keys.find(t, all, at, path[i].text)
+        if old.key == 0 {
+            let new: u32 = t.add(if last { body } else { yaml.Node { kind: .Map, tag: yaml.TAG_MAP, style: yaml.CODE } })
+            let key: u32 = r.put(all, mut t, at, old.last, path[i], new)
+            if last { return HclPlace { body: new, key: key } }
+            at = new
+            continue
+        }
+        at = t.nodes[old.key].next
+        let n: yaml.Node = t.nodes[at]
+        if !is_hcl_block(n) { fail Unsupported { what: "a block and an argument with the same name in HCL" } }
+        if last == (n.kind is .Map && n.style & yaml.BLOCK == yaml.CODE) {
+            fail Unsupported { what: "blocks of one type with more and with fewer labels in HCL" }
+        }
+        if last && n.kind is .Map { r.make_list(mut t, all, old.key) }
+    }
+    let end: u32 = r.keys.end_of(at)
+    let new: u32 = t.add(yaml.Node { parent: at, key: t.nodes[end].key + 1, ..body })
+    t.nodes[end].next = new
+    r.keys.set_end(at, new)
+    HclPlace { body: new, key: 0 }
+}
+
+/// Turns the block at `key` into a list that has it.
+priv fn HclReader.make_list(mut r: HclReader, mut t: yaml.Tree, all: [u8], key: u32) {
+    let id: u32 = t.nodes[key].next
+    let old: yaml.Node = t.nodes[id]
+    let first: u32 = t.add(yaml.Node { next: 0, parent: id, key: yaml.AT_INDEX, ..old })
+    let k: u32 = old.child
+    while k != 0 { t.nodes[k].parent = first; k = t.nodes[k].next }
+    t.nodes[id] = yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ, style: yaml.CODE, child: first, extra: 0, ..old }
+    r.keys.set_end(id, first)
+    let x: yaml.Extra = t.extra(key)
+    if x.head.len == 0 && x.line.len == 0 && x.foot.len == 0 { return }
+    t.set_extra(key, yaml.Extra {})
+    add_head(mut t, all, first, x.head)
+    if old.child == 0 { add_foot(mut t, first, x.line) } else { add_head(mut t, all, old.child, x.line) }
+}
+
+// Values.
+
+/// Reads an expression. With `lines` it may have line breaks. `keyed` is for one that belongs to a key.
+priv fn HclReader.value(mut r: HclReader, all: [u8], mut t: yaml.Tree, lines: bool, keyed: bool) -> u32 fails { Bad, Unsupported } {
+    let from: u64 = r.s.at
+    let c: u8 = r.s.peek()
+    r.opener = yaml.Text {}
+    if (c == '[' || c == '{') && !r.s.is_for()? {
+        let id: u32 = if c == '[' { r.list(all, mut t, keyed)? } else { r.object(all, mut t, keyed)? }
+        if !r.s.rest(lines)? { return id }
+        r.opener = yaml.Text {}
+        return t.add(r.code(from))
+    }
+    let kind: HclKind = r.scalar(lines)?
+    let n: yaml.Node = match kind {
+        .Text => r.string(mut t, from)?
+        .Heredoc => r.heredoc(mut t, from)?
+        .Number => r.number(mut t, from)
+        .Name => {
+            let text: [u8] = r.s.src.view_range(from, r.s.at)
+            let tag: u16 = if text.eq("null") { yaml.TAG_NULL } else if text.eq("true") || text.eq("false") { yaml.TAG_BOOL } else { 0 }
+            if tag == 0 { r.code(from) } else { yaml.Node { text: r.text(from, r.s.at), tag: tag } }
+        }
+        .Code => r.code(from)
+    }
+    n.pos = r.pos(from)
+    t.add(n)
+}
+
+/// The text from `from` on as an expression.
+priv fn HclReader.code(r: HclReader, from: u64) -> yaml.Node {
+    yaml.Node { text: r.text(from, r.s.at), tag: yaml.TAG_STR, style: yaml.CODE, pos: r.pos(from) }
+}
+
+/// Goes over an expression that is no list and no object, and finds out what it is.
+priv fn HclReader.scalar(mut r: HclReader, lines: bool) -> HclKind fails { Bad, Unsupported } {
+    let c: u8 = r.s.peek()
+    let d: u8 = r.s.peek(1)
+    let kind: HclKind = .Code
+    if c == '"' { r.s.quoted()?; kind = .Text }
+    else if is_digit_of(c, false) || (c == '-' && is_digit_of(d, false)) {
+        if c == '-' { r.s.at += 1 }
+        r.s.number()?
+        kind = .Number
+    } else if r.s.is_heredoc()? { r.s.heredoc()?; kind = .Heredoc }
+    else if r.s.name()? { if !r.s.call(lines)? { kind = .Name } }
+    else { r.s.expr(lines)?; return .Code }
+    if r.s.rest(lines)? { .Code } else { kind }
+}
+
+/// Zeros in front would mean something else in yaml.
+priv fn HclReader.number(r: HclReader, mut t: yaml.Tree, from: u64) -> yaml.Node {
+    let text: yaml.Text = r.text(from, r.s.at)
+    let start: u64 = if r.s.src[from] == '-' { from + 1 } else { from }
+    let first: u64 = start
+    while r.s.src[first] == '0' && first + 1 < r.s.at && is_digit_of(r.s.src[first + 1], false) { first += 1 }
+    if first > start {
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        if start > from { out.push_byte('-') }
+        out.push_bytes(r.s.src.view_range(first, r.s.at))
+        text = t.keep_raw(out.view_of(), text)
+    }
+    let whole: bool = lex_skip_digits(r.s.src.view_range(0, r.s.at), start) == r.s.at
+    yaml.Node { text: text, tag: if whole { yaml.TAG_INT } else { yaml.TAG_FLOAT } }
+}
+
+/// The string that starts at `from` and ends here. Without a template `${` is text, single quotes say that.
+priv fn HclReader.string(mut r: HclReader, mut t: yaml.Tree, from: u64) -> yaml.Node fails { Bad, Unsupported } {
+    let has: u8 = r.s.has
+    let to: u64 = r.s.at
+    if has & (HCL_ESCAPE | HCL_DOUBLED) == 0 {
+        return yaml.Node { text: r.text(from + 1, to - 1), tag: yaml.TAG_STR, style: yaml.DOUBLE }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let template: bool = has & HCL_CODE != 0
+    r.s.unescape(from + 1, to - 1, template, mut out)?
+    let look: u8 = look_of_string(has, out.view_of())
+    yaml.Node { text: t.keep_raw(out.view_of(), r.text(from, to)), tag: yaml.TAG_STR, style: look }
+}
+
+/// The style of a string by what is in it.
+pub fn look_of_string(has: u8, text: [u8]) -> u8 {
+    if has & HCL_CODE == 0 && (contains(text, "$${") || contains(text, "%{")) { yaml.SINGLE } else { yaml.DOUBLE }
+}
+
+pub fn look_of_heredoc(has: u8) -> u8 { if has & (HCL_CODE | HCL_DOUBLED) == HCL_DOUBLED { yaml.LITERAL | yaml.CODE } else { yaml.LITERAL } }
+
+priv fn HclReader.heredoc(mut r: HclReader, mut t: yaml.Tree, from: u64) -> yaml.Node fails { Bad, Unsupported } {
+    let to: u64 = r.s.at
+    r.s.at = from
+    let (start, end) = r.s.heredoc()?
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let look: u8 = look_of_heredoc(r.s.has)
+    r.s.heredoc_text(start, end, r.s.src[from + 2] == '-', mut out)?
+    yaml.Node { text: t.keep_raw(out.view_of(), r.text(from, to)), tag: yaml.TAG_STR, style: look }
+}
+
+/// `[ .. ]`. With `keyed` a comment behind the bracket is for the key.
+priv fn HclReader.list(mut r: HclReader, all: [u8], mut t: yaml.Tree, keyed: bool) -> u32 fails { Bad, Unsupported } {
+    r.s.deeper()?
+    let id: u32 = t.add(yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ, pos: r.pos(r.s.at) })
+    let mark: u64 = r.notes.len()
+    let last: u32 = 0
+    let count: u32 = 0
+    r.s.at += 1
+    r.skip_line()?
+    let opener: yaml.Text = if keyed { r.take_line(mut t, mark) } else { yaml.Text {} }
+    loop {
+        r.skip(true)?
+        if r.s.peek() == ']' { break }
+        let head: yaml.Text = r.take_lines(mut t, mark)
+        let v: u32 = r.value(all, mut t, true, false)?
+        r.skip_line()?
+        let line: yaml.Text = r.take_line(mut t, mark)
+        r.skip(true)?
+        if r.s.peek() == ',' {
+            let more: u64 = r.notes.len()
+            r.s.at += 1
+            r.skip_line()?
+            if line.len == 0 { line = r.take_line(mut t, more) }
+        } else if r.s.peek() != ']' { fail r.s.bad("expected a `,` or a `]`") }
+        t.nodes[v].parent = id
+        t.nodes[v].key = yaml.AT_INDEX | count
+        t.set_extra(v, yaml.Extra { head: head, line: line, ..t.extra(v) })
+        if last == 0 { t.nodes[id].child = v } else { t.nodes[last].next = v }
+        last = v
+        count += 1
+    }
+    r.end_brackets(mut t, if last == 0 { id } else { last }, mark, opener)
+    id
+}
+
+/// Goes over the closing bracket.
+priv fn HclReader.end_brackets(mut r: HclReader, mut t: yaml.Tree, last: u32, mark: u64, opener: yaml.Text) {
+    let foot: yaml.Text = r.take_lines(mut t, mark)
+    add_foot(mut t, last, foot)
+    r.s.at += 1
+    r.s.shallower()
+    r.opener = opener
+}
+
+priv fn HclReader.object(mut r: HclReader, all: [u8], mut t: yaml.Tree, keyed: bool) -> u32 fails { Bad, Unsupported } {
+    r.s.deeper()?
+    let id: u32 = t.add(yaml.Node { kind: .Map, tag: yaml.TAG_MAP, style: yaml.FLOW, pos: r.pos(r.s.at) })
+    let mark: u64 = r.notes.len()
+    let last: u32 = 0
+    r.s.at += 1
+    r.skip_line()?
+    let opener: yaml.Text = if keyed { r.take_line(mut t, mark) } else { yaml.Text {} }
+    loop {
+        r.skip(true)?
+        if r.s.peek() == '}' { break }
+        let head: yaml.Text = r.take_lines(mut t, mark)
+        let name: yaml.Node = r.key(mut t)?
+        let old: yaml.Found = r.keys.find(t, all, id, name.text)
+        if old.key != 0 { fail Unsupported { what: "an HCL object with the same key twice" } }
+        r.skip(false)?
+        r.s.pair_sign()?
+        r.skip(false)?
+        let v: u32 = r.value(all, mut t, false, true)?
+        let inner: yaml.Text = r.opener
+        last = r.put(all, mut t, id, old.last, HclName { text: name.text, pos: name.pos }, v)
+        t.nodes[last].style = name.style
+        t.nodes[last].tag = yaml.TAG_STR
+        r.skip_line()?
+        r.s.pair_end()?
+        r.skip_line()?
+        t.set_extra(last, yaml.Extra { head: head, line: inner })
+        let line: yaml.Text = r.take_line(mut t, mark)
+        if line.len > 0 { t.set_extra(v, yaml.Extra { line: line, ..t.extra(v) }) }
+    }
+    r.end_brackets(mut t, if last == 0 { id } else { last }, mark, opener)
+    id
+}
+
+/// The key of an object: a name, a string or an expression.
+priv fn HclReader.key(mut r: HclReader, mut t: yaml.Tree) -> yaml.Node fails { Bad, Unsupported } {
+    let from: u64 = r.s.at
+    let kind: HclKind = r.scalar(false)?
+    let n: yaml.Node = match kind {
+        .Text => {
+            let n: yaml.Node = r.string(mut t, from)?
+            // quotes only where they say something
+            if n.style == yaml.DOUBLE && r.s.has & HCL_CODE == 0 { n.style = 0 }
+            n
+        }
+        .Name => yaml.Node { text: r.text(from, r.s.at) }
+        .Number => {
+            let n: yaml.Node = r.number(mut t, from)
+            if n.tag != yaml.TAG_INT || n.text.at & yaml.SIDE != r.base & yaml.SIDE { n = r.code(from) }
+            n
+        }
+        _ => r.code(from)
+    }
+    n.pos = r.pos(from)
+    n
+}

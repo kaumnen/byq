@@ -30,7 +30,7 @@ pub fn emit(t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) fails
 priv fn is_map(t: uq.yaml.Tree, id: u32) -> bool { t.nodes[id].kind is .Map }
 
 @inline
-priv fn is_inline(t: uq.yaml.Tree, id: u32) -> bool { t.nodes[id].style & uq.yaml.INLINE != 0 }
+priv fn is_inline(t: uq.yaml.Tree, id: u32) -> bool { t.nodes[id].style & uq.yaml.BLOCK == uq.yaml.INLINE }
 
 priv fn tag_of(t: uq.yaml.Tree, src: [u8], n: uq.yaml.Node) -> u16 {
     if n.tag == uq.yaml.TAG_AUTO { uq.yaml.resolve(t.bytes(src, n.text)) } else { n.tag }

@@ -63,7 +63,6 @@ pub enum Format {
     /// a variable for every value
     Shell
     Lua
-    /// only for output
     Hcl
 }
 
