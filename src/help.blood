@@ -9,6 +9,7 @@ The docs are at https://uq.kaumnen.com/docs/
 Usage:
   uq [flags] [expression] [file]...
   uq eval-all [flags] [expression] [file]...    read all files, then run the expression once
+  uq mcp [--root DIR] [--read-only]             let AI agents use uq, see uq mcp --help
 
 Examples:
   uq '.stuff' file.yml                          print the node \"stuff\"
