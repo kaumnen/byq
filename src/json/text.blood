@@ -47,7 +47,7 @@ priv fn plain_end(b: [u8], from: u64, end: u64) -> u64 {
 }
 
 /// `b[from..end]` as a string, the way goccy/go-json writes it. Each byte that is no UTF-8 becomes U+FFFD.
-priv fn push_string(mut out: std.bytes.Bytes, b: [u8], from: u64, end: u64) {
+pub fn push_string(mut out: std.bytes.Bytes, b: [u8], from: u64, end: u64) {
     out.push_byte('"')
     let done: u64 = from
     let i: u64 = plain_end(b, from, end)

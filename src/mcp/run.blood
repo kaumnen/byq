@@ -1,0 +1,146 @@
+/// Runs expressions for the tools, the way the command line does it.
+namespace uq
+
+/// The options a tool call can set. `file` tells the format when `input` is empty.
+pub fn tool_options(file: str, input: str, output: str) -> Opts fails { Bad, Unsupported } {
+    let r: Raw = Raw { input: input.clone(), output: output.clone() }
+    if file != "" { r.o.files.push(file.clone()) }
+    check_formats(mut r)?
+    r.o.no_env = true
+    // all output stays in the printer
+    r.o.in_place = true
+    r.o
+}
+
+/// `print` is false for `outline`, it only needs the documents.
+priv fn tool_run(data: [u8], expr: str, o: Opts, print: bool) -> Work needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported } {
+    let w: Work = Work { e: Eval.new(), p: Printer.new() }
+    w.e.opts = o.clone()
+    w.exp = w.e.parse(expr)?
+    let name: str = if o.files.len() > 0 { o.files[0].clone() } else { "text" }
+    w.e.files.push(name.clone())
+    let how: Opts = o.clone()
+    how.together = !print
+    try {
+        file(mut w, data.to_vec(), 0, how)?
+        if w.docs == 0 {
+            // nothing in it counts as null
+            w.e.clear(false)
+            let id: u32 = w.e.t.add(yaml.Node { tag: yaml.TAG_NULL })
+            if print { results(mut w, [id], how)? } else { w.roots.push(id) }
+        }
+    } catch {
+        Bad { msg } => fail Bad { msg: "$name: $msg" }
+        std.sys.IoError { kind, .. } => fail Bad { msg: "$name: ${kind.message()}" }
+        _ => ?
+    }
+    w
+}
+
+/// What `expr` makes of `data`.
+pub fn tool_text(data: [u8], expr: str, o: Opts) -> std.bytes.Bytes needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported } {
+    let w: Work = tool_run(data, expr, o, true)?
+    std.mem.replace(mut w.p.out, std.bytes.Bytes.new())
+}
+
+/// The new text of a file for `edit`.
+pub fn tool_edit(data: [u8], expr: str, o: Opts) -> std.bytes.Bytes needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported } {
+    tool_text(data, expr, o)?
+}
+
+/// Fails when `expr` gives back something else than each document once.
+/// `.a` would leave only `a` in the file, `.a == 1` only `true`.
+pub fn check_edit(data: [u8], expr: str, o: Opts) needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported } {
+    // on its own first, so nothing gets out of the parentheses
+    let alone: Eval = Eval.new()
+    alone.opts = o.clone()
+    let _: u32 = alone.parse(expr)?
+    let how: Opts = o.clone()
+    how.output = .Json
+    how.indent = 0
+    let same: str = "kind as $$k | ($expr\n) | ((path | length) == 0 and ($$k == \"scalar\" or kind == $$k))"
+    let w: Work = tool_run(data, same, how, true)?
+    let docs: u64 = std.num.max(w.docs, 1)
+    let all: Vec<str> = std.text.from_utf8_lossy(w.p.out.view_of()).lines()
+    if all.len() == docs && !all.contains("false") { return }
+    fail Bad { msg: "only the result of this would be left in the file, nothing was changed. With select, put the path in parentheses: `(.a[] | select(.b == 1) | .c) = 2`. To remove something use `del(.a)`" }
+}
+
+/// Map keys and results that `outline` shows at most.
+priv const OUTLINE_WIDTH: u32 = 50
+
+/// Keys, types and sizes, with less depth when it would get longer than `limit`.
+pub fn outline(data: [u8], expr: str, depth: u64, limit: u64, o: Opts) -> std.bytes.Bytes
+    needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported } {
+    let w: Work = tool_run(data, expr, o, false)?
+    let tops: Vec<u32> = []
+    for i in 0..w.roots.len() {
+        let c: Ctx = w.e.list(Ctx {}, [w.roots[i]])
+        let r: Ctx = run(mut w.e, c, w.exp)?
+        w.e.gather(r, mut tops)
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let levels: u64 = depth
+    loop {
+        out.clear()
+        if levels < depth { out.push_str("depth $levels, $depth would be too long\n") }
+        if tops.len() != 1 { out.push_str("${tops.len()} ${if o.files.len() > 0 && expr == "." { "documents" } else { "results" }}\n") }
+        for i in 0..std.num.min(tops.len(), OUTLINE_WIDTH.to_u64()) {
+            if tops.len() > 1 { out.push_str("[$i]: ") }
+            w.e.sketch(tops[i], 1, levels, limit, mut out)
+        }
+        if tops.len() > OUTLINE_WIDTH.to_u64() { out.push_str("${tops.len() - OUTLINE_WIDTH.to_u64()} more\n") }
+        if levels == 0 || out.len() <= limit { return out }
+        levels -= 1
+    }
+}
+
+/// One line for a node, then what is in it. Stops when there is more than `limit`.
+priv fn Eval.sketch(e: Eval, id: u32, level: u64, depth: u64, limit: u64, mut out: std.bytes.Bytes) {
+    let n: u32 = e.count(id)
+    match e.kind(id) {
+        .Alias => out.push_str("alias of ${shorten(e.value(id))}\n")
+        .Scalar => {
+            let name: str = e.tag_name(id)
+            out.push_str(if name == "!!str" { "string" } else { shorten(name).replace("!!", "") })
+            if e.value(id).len > 100 { out.push_str(", ${e.value(id).len} bytes") }
+            out.push_byte('\n')
+        }
+        .Seq => {
+            out.push_str("list, $n ${if n == 1 { "item" } else { "items" }}\n")
+            if n == 0 || level > depth { return }
+            indent(mut out, level)
+            out.push_str("[0]: ")
+            e.sketch(e.first(id), level + 1, depth, limit, mut out)
+        }
+        .Map => {
+            let keys: u32 = n / 2
+            out.push_str("map, $keys ${if keys == 1 { "key" } else { "keys" }}\n")
+            if level > depth { return }
+            let k: u32 = e.first(id)
+            for _ in 0..std.num.min(keys, OUTLINE_WIDTH) {
+                if out.len() > limit { return }
+                indent(mut out, level)
+                out.push_str("${if e.kind(k) is .Scalar { shorten(e.value(k)) } else { "(no text)" }}: ")
+                e.sketch(e.next(k), level + 1, depth, limit, mut out)
+                k = e.next(e.next(k))
+            }
+            if keys > OUTLINE_WIDTH { indent(mut out, level); out.push_str("${keys - OUTLINE_WIDTH} more keys\n") }
+        }
+    }
+}
+
+priv fn indent(mut out: std.bytes.Bytes, level: u64) { for _ in 0..level { out.push_str("  ") } }
+
+/// A name, in quotes when an expression needs them, and not more than 100 bytes of it.
+priv fn shorten(b: [u8]) -> str {
+    let plain: bool = b.len > 0
+    for c in b { if !re_is_alnum(c.to_u32()) && c != '_' && c != '-' && c != '!' { plain = false } }
+    if plain && b.len <= 100 { return std.text.from_utf8_lossy(b) }
+    let end: u64 = std.num.min(b.len, 100)
+    while end > 0 && end < b.len && b[end] & 0xc0 == 0x80 { end -= 1 }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    json.push_string(mut out, b, 0, end)
+    if end < b.len { out.push_str("...") }
+    std.text.from_utf8_lossy(out.view_of())
+}

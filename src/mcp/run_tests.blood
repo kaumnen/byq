@@ -1,0 +1,30 @@
+namespace uq
+
+priv fn sketched(text: str, expr: str, depth: u64, limit: u64 = 1000) -> str needs { Posix } fails { Bad, Unsupported } {
+    provide { std.sys.Fs.Empty, std.sys.Env.Empty, std.sys.Process.Test, std.sys.Stdio.Null, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        std.text.from_utf8_lossy(outline(text, expr, depth, limit, tool_options("", "", "")?)?.view_of())
+    }
+}
+
+test "what outline shows" {
+    provide { Posix } {
+        let text: str = "a: 1\nb c: [{x: 1.5, y: null}, 2]\nd: {e: {f: !t g}}\nh: &z hi\ni: *z\nj: []\n"
+        assert sketched(text, ".", 0)? == "map, 6 keys\n"
+        assert sketched(text, ".", 1)?
+            == "map, 6 keys\n  a: int\n  \"b c\": list, 2 items\n  d: map, 1 key\n  h: string\n  i: alias of z\n  j: list, 0 items\n"
+        assert sketched(text, ".[\"b c\"]", 5)? == "list, 2 items\n  [0]: map, 2 keys\n    x: float\n    y: null\n"
+        assert sketched(text, ".d.e", 1)? == "map, 1 key\n  f: !t\n"
+        assert sketched("a: 1\n---\n- 2\n", ".", 1)? == "2 results\n[0]: map, 1 key\n  a: int\n[1]: list, 1 item\n  [0]: int\n"
+        assert sketched("", ".", 1)? == "null\n"
+    }
+}
+
+test "outline gets shorter to fit" {
+    provide { Posix } {
+        let text: str = "a: {b: {c: {d: 1, e: 2, f: 3}}}\n"
+        assert sketched(text, ".", 9, 80)? == "depth 2, 9 would be too long\nmap, 1 key\n  a: map, 1 key\n    b: map, 1 key\n"
+        let wide: str = ""
+        for i in 0..60 { wide.push("k$i: 1\n") }
+        assert sketched(wide, ".", 1)?.ends_with("  k49: int\n  10 more keys\n")
+    }
+}
