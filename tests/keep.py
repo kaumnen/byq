@@ -162,6 +162,18 @@ FILES = [
     ('{\n   "a": 1,\n   "b": 2\n}\n', "del(.b)", '{\n   "a": 1\n}\n'),
     ("a:   &x {b:   1}\nc:   *x\n", ".a.b = 2", "a:   &x {b:   2}\nc:   *x\n"),
     ("a: # why\n    b:   1\n", ".a.b = 2", "a: # why\n    b:   2\n"),
+    ("a: 1 # x\nb:   2 # y\n", '... comments=""', "a: 1\nb:   2\n"),
+    ("a: 1 # x\nb:   2\n", "del(.a)", "b:   2\n"),
+    ("# x\n\na:   1\nb:   2\n", '... comments=""', "\na:   1\nb:   2\n"),
+    # comments further left stay, go-yaml counts them as part of the block above
+    ("a:\n  k: 1\n  # in a\n# the end\n", ".a = 5", "a: 5\n# the end\n"),
+    ("x:\n  a:\n    k:   1\n  # b: 2\n\ny:   1\n", '.x.a = {"z": 1}', "x:\n  a:\n    z: 1\n  # b: 2\n\ny:   1\n"),
+    ("x:\n  a:\n    k:   1\n  # b: 2\n\ny:   1\n", ".x.a = 5", "x:\n  a: 5\n  # b: 2\n\ny:   1\n"),
+    ("a:   1\nl:\n  - - x\n# the end", '.l = [["y"]]', "a:   1\nl:\n  - - y\n# the end"),
+    ("a:   1\nl:\n  - - x\n  - - y\n# the end\n", "del(.l[1])", "a:   1\nl:\n  - - x\n# the end\n"),
+    ("a:   1\nl:\n  - - x\n# the end\n", ".l += 2", "a:   1\nl:\n  - - x\n  - 2\n# the end\n"),
+    ("m:\n  - - x\n  - - n: 1\n# xyz\n# the end", '.m = [["x"], [{"n": 1}]]', "m:\n  - - x\n  - - n: 1\n# xyz\n# the end"),
+    ("args:\n- a\n# - b\n\nx:   1\n", '.args = {"c": 1}', "args:\n  c: 1\n# - b\n\nx:   1\n"),
 ]
 
 
@@ -272,7 +284,9 @@ def check(uq, yq, job):
     if twice:
         again = edit(uq, [], expr, out)[1]
         once = edit(uq, ["--reformat"], expr, whole[1])[1]
-        if again != out and once == whole[1]:
+        # a comment that is inside of the new block now goes with it the next time
+        left = [line for line in out.split(b"\n") if not re.match(rb"[ \t]+#", line) or line in again.split(b"\n")]
+        if again != out and again.rstrip() != b"\n".join(left).rstrip() and once == whole[1]:
             return "twice", f"{out!r}\n  and once more {again!r}"
     return "same", ""
 

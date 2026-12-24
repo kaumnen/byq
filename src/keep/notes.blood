@@ -51,14 +51,46 @@ pub fn Keep.mark_below(k: Keep, s: [u8], stop: u64) -> u64 {
 pub fn Keep.last_byte(k: Keep, s: [u8], stop: u64, n: u64) -> u64 fails { NoWay } {
     let i: u64 = k.mark_below(s, stop) + n
     if i > k.marks.len() { fail NoWay {} }
-    if i > 0 { std.num.max(stop, mark_end(k.marks[i - 1])) } else { stop }
+    let end: u64 = if i > 0 { std.num.max(stop, mark_end(k.marks[i - 1])) } else { stop }
+    if end > s.len { fail NoWay {} }
+    end
+}
+
+/// Lines of all comments below an entry.
+pub fn Keep.count_feet(k: Keep, t: uq.yaml.Tree, s: [u8], x: Item) -> u64 {
+    let n: u64 = k.inner_feet(t, s, x.val) + count_lines(t.bytes(s, k.extra(x.val).foot))
+    if x.key != 0 { n += count_lines(t.bytes(s, k.extra(x.key).foot)) }
+    n
 }
 
 /// The line after an entry and the comments that belong to it.
 pub fn Keep.tail_end(k: Keep, t: uq.yaml.Tree, s: [u8], x: Item) -> u64 fails { NoWay } {
-    let n: u64 = k.inner_feet(t, s, x.val) + count_lines(t.bytes(s, k.extra(x.val).foot))
-    if x.key != 0 { n += count_lines(t.bytes(s, k.extra(x.key).foot)) }
-    next_line(s, k.last_byte(s, x.stop, n)?)
+    next_line(s, k.last_byte(s, x.stop, k.count_feet(t, s, x))?)
+}
+
+/// How many of the `n` comments from number `i` on start at `col` or further right. go-yaml gives an entry more than that.
+pub fn Keep.count_inside(k: Keep, s: [u8], i: u64, n: u64, col: u64) -> u64 {
+    for j in 0..n {
+        if i + j >= k.marks.len() { return n }
+        let at: u64 = k.marks[i + j].at.to_u64()
+        if at - line_start(s, at) < col { return j }
+    }
+    n
+}
+
+/// How many of these comments go when `new` takes the place of the entry. The others stay, also when the expression lost them.
+pub fn Keep.count_gone(mut k: Keep, s: [u8], i: u64, n: u64, col: u64, new: [u8]) -> u64 {
+    let j: u64 = k.count_inside(s, i, n, col)
+    if k.strip || j == n || i + n > k.marks.len() { return n }
+    let sum: u64 = 0
+    for m in i + j..i + n {
+        let b: [u8] = s[k.marks[m].at.to_u64()..mark_end(k.marks[m])]
+        // it moved with the value
+        if std.bytes.find(new, 0, new.len, b) < new.len { return n }
+        sum = add(sum, sum_notes(b))
+    }
+    k.come = add(k.come, sum)
+    j
 }
 
 /// Is there an empty line between all entries?
@@ -118,6 +150,9 @@ pub fn Keep.entry_notes(mut k: Keep, t: uq.yaml.Tree, s: [u8], x: Item, f: Fresh
         let lines: std.bytes.Bytes = note_lines(t.bytes(s, b.foot), col)
         if n > 0 {
             if all + n > k.marks.len() { fail NoWay {} }
+            // something new is there now, not the old one without its comment
+            if b.foot.len == 0 && t.nodes[f.id()].pos != k.node(x.id()).pos { n = k.count_gone(s, all, n, col, "") }
+            if n == 0 { return }
             let from: u64 = line_start(s, k.marks[all].at.to_u64())
             let text: uq.yaml.Text = k.put(lines.view_of())
             k.replace(s, from, next_line(s, mark_end(k.marks[all + n - 1])), text, VALUE)
@@ -142,7 +177,8 @@ pub fn Keep.line_note(mut k: Keep, t: uq.yaml.Tree, s: [u8], x: Item, b: [u8], b
         if b.len == 0 { return }
         let lines: std.bytes.Bytes = note_lines(b, 1)
         if std.bytes.find_byte(b, 0, b.len, '\n') < b.len { fail NoWay {} }
-        let at: u64 = k.last_byte(s, x.stop, k.inner_feet(t, s, x.val))?
+        let col: u64 = x.at - line_start(s, x.at) + 1
+        let at: u64 = k.last_byte(s, x.stop, k.count_inside(s, k.mark_below(s, x.stop), k.inner_feet(t, s, x.val), col))?
         let text: uq.yaml.Text = k.put(lines.view_range(0, lines.len() - 1))
         k.replace(s, at, at, text, NOTE)
         return

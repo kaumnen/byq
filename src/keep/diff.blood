@@ -214,7 +214,7 @@ pub fn Keep.block_entries(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], old: u32, n
         }
         let text: std.bytes.Bytes = k.print_entry(mut t, s, fresh[i], col)?
         if after is .Some(j) {
-            let at: u64 = k.tail_end(t, s, items[j])?
+            let at: u64 = next_line(s, k.last_byte(s, items[j].stop, k.count_inside(s, k.mark_below(s, items[j].stop), k.count_feet(t, s, items[j]), col))?)
             if airy { let more: std.bytes.Bytes = std.bytes.Bytes.new(); more.push_byte('\n'); more.push_bytes(text); text = move more }
             k.insert_lines(s, at, text.view_of())
         } else if starts_line(s, items[0].at) {
@@ -265,8 +265,9 @@ pub fn Keep.entry(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], items: Vec<Item>, i
     k.come = come
     if flow || !starts_line(s, x.at) { fail NoWay {} }
     let from: u64 = k.head_start(t, s, x)?
-    let to: u64 = k.tail_end(t, s, x)?
-    let text: std.bytes.Bytes = k.print_entry(mut t, s, f, x.at - line_start(s, x.at))?
+    let col: u64 = x.at - line_start(s, x.at)
+    let text: std.bytes.Bytes = k.print_entry(mut t, s, f, col)?
+    let to: u64 = next_line(s, k.last_byte(s, x.stop, k.count_gone(s, k.mark_below(s, x.stop), k.count_feet(t, s, x), col, text.view_of()))?)
     if to == 0 || s[to - 1] != '\n' { text.truncate(text.len() - 1) }
     let put: uq.yaml.Text = k.put(text.view_of())
     k.replace(s, from, to, put, VALUE)
@@ -313,7 +314,8 @@ pub fn Keep.replace_block(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], x: Item, ne
     let b: [u8] = body.view_of()
     let nl: u64 = std.bytes.find_byte(b, 0, b.len, '\n')
     if is_block(a) {
-        let to: u64 = k.last_byte(s, x.stop, k.inner_feet(t, s, x.val))?
+        let col: u64 = x.at - line_start(s, x.at) + 1
+        let to: u64 = k.last_byte(s, x.stop, k.count_gone(s, k.mark_below(s, x.stop), k.inner_feet(t, s, x.val), col, b))?
         if !k.strip && k.mark_in(from, line_end(s, from)) is .Some(_) { fail NoWay {} }
         let text: uq.yaml.Text = k.put(b)
         k.replace(s, from, to, text, VALUE)
@@ -351,7 +353,11 @@ pub fn Keep.drop_items(mut k: Keep, t: uq.yaml.Tree, s: [u8], items: Vec<Item>, 
                 if k.head_start(t, s, items[j + 1])? != line_start(s, items[j + 1].at) { fail NoWay {} }
                 k.remove(items[i].at, items[j + 1].at)
             }
-        } else { k.remove(k.tail_end(t, s, items[i - 1])?, k.tail_end(t, s, items[j])?) }
+        } else {
+            let x: Item = items[j]
+            let n: u64 = k.count_gone(s, k.mark_below(s, x.stop), k.count_feet(t, s, x), x.at - line_start(s, x.at), "")
+            k.remove(k.tail_end(t, s, items[i - 1])?, next_line(s, k.last_byte(s, x.stop, n)?))
+        }
         i = j + 1
     }
 }

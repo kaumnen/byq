@@ -58,6 +58,8 @@ pub struct Keep {
     priv crlf: bool = false
     /// the expression removed all comments
     priv strip: bool = false
+    /// and was it so in any of them
+    priv wiped: bool = false
     priv depth: u32 = 0
     /// what the documents have to be when they are read again
     priv sums: Vec<u64> = []
@@ -110,9 +112,31 @@ pub fn Keep.compare(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], i: u64, root: u32
     if !sum.add(t, s, root, 0) { k.on = false; return }
     k.sums.push(sum.nodes)
     k.come = add(k.come, sum.notes)
-    k.strip = sum.notes == 0
+    k.strip = sum.notes == 0 && k.lost_notes(t, root)
+    if k.strip { k.wiped = true }
     try { k.root(mut t, s, root)? } catch { NoWay {} => { k.on = false } }
 }
+
+/// Is there still something that had a comment before? Then the expression removed it, and didn't only replace what it was on.
+priv fn Keep.lost_notes(k: Keep, t: uq.yaml.Tree, root: u32) -> bool {
+    let had: std.Set<u64> = std.Set.new()
+    for n in k.b.nodes { if n.extra != 0 { had.insert(place(n)) } }
+    // only what is above the first document is left
+    if had.len() == 0 { return k.gone != 0 && k.starts.len() == 1 }
+    let todo: Vec<u32> = [root]
+    while todo.len() > 0 {
+        let id: u32 = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        let n: uq.yaml.Node = t.nodes[id]
+        if n.pos < uq.yaml.FAR_POS && had.contains(place(n)) { return true }
+        let c: u32 = if is_list(n) { n.child } else { 0 }
+        while c != 0 { todo.push(c); c = t.nodes[c].next }
+    }
+    false
+}
+
+/// A map starts where its first key does.
+priv fn place(n: uq.yaml.Node) -> u64 { n.pos.to_u64() * 2 + (if is_list(n) { 1 } else { 0 }) }
 
 pub fn Keep.root(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], id: u32) fails { NoWay } {
     let old: u32 = k.b.root
@@ -136,7 +160,7 @@ pub fn Keep.root(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], id: u32) fails { NoW
 pub fn Keep.finish(mut k: Keep, s: [u8], header: bool) -> Option<std.bytes.Bytes> {
     if k.sums.len() == 0 { return .None }
     try { k.drop_docs(s)? } catch { NoWay {} => return .None }
-    if k.come == 0 { k.strip_notes(s) } else {
+    if k.come == 0 && k.wiped { k.strip_notes(s) } else {
         k.notes = add(lead_notes(s[0..k.start]), mark_notes(s, k.marks))
         k.notes = add(take(k.notes, k.gone), k.come)
     }
