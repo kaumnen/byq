@@ -49,7 +49,7 @@ db:
 
 ### Editing a file
 
-`-i` changes only the lines it has to. Spaces, empty lines, comments and the way lists are indented stay as they are everywhere else, and new lines take the indentation of the file.
+`-i` changes only the lines it has to. Spaces, empty lines, comments and the way lists are indented stay as they are everywhere else, and new lines take the indentation of the file. Windows line breaks stay too.
 
 ```yaml values.yaml
 replicas:   1
