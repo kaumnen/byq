@@ -15,7 +15,7 @@ pub fn tool_options(file: str, input: str, output: str) -> Opts fails { Bad } {
 /// `print` is false for `outline`, it only needs the documents. `edits` is what `edit` needs.
 priv fn tool_run(data: [u8], expr: str, o: Opts, print: bool = true, edits: bool = false) -> Work
     needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported } {
-    let w: Work = Work { e: Eval.new(), p: Printer.new(), keep: keep.Keep.new(edits) }
+    let w: Work = Work { e: Eval.new(), p: Printer.new(), keep: keep.Keep.new(edits && wants_edits(o)), by_rows: edits && wants_rows(o) }
     w.e.opts = o.clone()
     w.exp = w.e.parse(expr)?
     let name: str = if o.files.len() > 0 { o.files[0].clone() } else { "text" }
@@ -46,7 +46,7 @@ pub fn tool_text(data: [u8], expr: str, o: Opts) -> std.bytes.Bytes needs { Worl
 
 /// The new text of a file for `edit`, the same as `-i` writes.
 pub fn tool_edit(data: [u8], expr: str, o: Opts) -> std.bytes.Bytes needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported } {
-    let w: Work = tool_run(data, expr, o, true, wants_edits(o))?
+    let w: Work = tool_run(data, expr, o, true, true)?
     new_text(mut w, o)
 }
 

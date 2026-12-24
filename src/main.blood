@@ -45,12 +45,21 @@ priv struct Work {
     priv first: u64 = 0
     /// `-i`: the edits
     priv keep: keep.Keep = keep.Keep.new(false)
+    /// the same for formats that are edited line by line, and how the file is printed without the expression
+    priv by_rows: bool = false
+    priv before: Option<std.bytes.Bytes> = .None
 }
 
 /// Can `-i` change only parts of the file?
 priv fn wants_edits(o: Opts) -> bool {
     o.in_place && !o.reformat && !o.pretty && o.input == Format.Yaml && o.output == Format.Yaml && !o.null_input
         && !o.nul && !o.no_doc && !o.colors && o.unwrap && (o.together || o.files.len() == 1)
+}
+
+/// The same line by line.
+priv fn wants_rows(o: Opts) -> bool {
+    o.in_place && !o.reformat && !o.pretty && o.input == Format.Hcl && o.output == Format.Hcl && !o.null_input && !o.nul
+        && !o.colors && o.front == "" && o.split == "" && o.files.len() == 1
 }
 
 /// Every document has to have one result.
@@ -162,6 +171,14 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
         let id: u32 = root ?? w.e.t.add(yaml.Node { tag: yaml.TAG_NULL })
         at.lead = if lead.text.len() > 0 { w.e.t.keep(lead.text.view_of()) } else { yaml.Text {} }
         w.e.set_origin(id, at)
+        if w.by_rows {
+            let p: Printer = Printer.new()
+            try { p.node(mut w.e, id, o)?; w.before = .Some(p.out) } catch {
+                // the whole file is printed then
+                Bad { .. } => w.by_rows = false
+                Unsupported { .. } => w.by_rows = false
+            }
+        }
         lead.text.clear()
         at.doc += 1
         w.docs += 1
@@ -208,7 +225,7 @@ priv fn wants_colors(o: Opts) -> bool needs { std.sys.Env, std.sys.Stdio } {
 priv fn start(args: Vec<str>) needs { World, std.sys.Stdio, Posix, std.os.Libc } fails { Bad, Unsupported, std.sys.IoError } {
     let o: Opts = parse_args(args)?
     if o.help || o.version { std.sys.Stdio.write_out(if o.help { HELP } else { VERSION })?; return }
-    let w: Work = Work { e: Eval.new(), p: Printer.new(), keep: keep.Keep.new(wants_edits(o)) }
+    let w: Work = Work { e: Eval.new(), p: Printer.new(), keep: keep.Keep.new(wants_edits(o)), by_rows: wants_rows(o) }
     w.e.merge_to_spec = o.merge_to_spec
     w.e.opts = o.clone()
     if o.split != "" { w.split = w.e.parse(o.split)? }
@@ -229,12 +246,46 @@ priv fn start(args: Vec<str>) needs { World, std.sys.Stdio, Posix, std.os.Libc }
 }
 
 /// What `-i` writes: the old text with the edits in it, or all that was printed.
-priv fn new_text(mut w: Work, o: Opts) -> std.bytes.Bytes {
+priv fn new_text(mut w: Work, o: Opts) -> std.bytes.Bytes needs { World } {
+    if w.before is .Some(old) { if by_rows(w.e.src, old.view_of(), w.p.out.view_of(), o) is .Some(b) { return b } }
     let text: Option<std.bytes.Bytes> = if w.keep.on { w.keep.finish(w.e.src.view_range(0, w.first), o.header) } else { .None }
     let all: std.bytes.Bytes = std.bytes.Bytes.new()
     if text is .Some(b) { all.push_bytes(b.view_of()); all.push_bytes(w.below.view_of()) } else { std.mem.swap(mut all, mut w.p.out) }
     w.keep.put_cr(mut all)
     all
+}
+
+/// The file with the lines that changed, or `.None` when that is not the same as `new`.
+priv fn by_rows(file: [u8], old: [u8], new: [u8], o: Opts) -> Option<std.bytes.Bytes> needs { World } {
+    let mark: [u8] = if std.bytes.starts_with(file, "\u{feff}") { file[0..3] } else { file[0..0] }
+    let want: (keep.Sum, std.bytes.Bytes) = read_back(new, o) ?? { return .None }
+    for own in [true, false] {
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        b.push_bytes(mark)
+        b.push_bytes(keep.merge_rows(file[mark.len..file.len], old, new, own).view_of())
+        let got: (keep.Sum, std.bytes.Bytes) = read_back(b.view_of(), o) ?? { continue }
+        if got.0.same(want.0) && keep.same_rows(got.1.view_of(), new) { return .Some(b) }
+    }
+    .None
+}
+
+/// Reads a text again: the sum of all in it, and how it is printed.
+priv fn read_back(b: [u8], o: Opts) -> Option<(keep.Sum, std.bytes.Bytes)> needs { World } {
+    let e: Eval = Eval.new()
+    e.opts = o.clone()
+    e.src = b.to_vec()
+    let p: Printer = Printer.new()
+    let sum: keep.Sum = keep.Sum.new()
+    try {
+        let .Some(root) = e.read(o.input, yaml.Text { at: 0, len: b.len.to_u32() }, true)? else { return .None }
+        e.set_origin(root, yaml.Origin {})
+        if !sum.add(e.t, e.src, root, 0) { return .None }
+        p.node(mut e, root, o)?
+    } catch {
+        Bad { .. } => return .None
+        Unsupported { .. } => return .None
+    }
+    .Some((sum, p.out))
 }
 
 /// Everything but `uq mcp`.

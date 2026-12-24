@@ -93,7 +93,7 @@ These print the whole file again:
 - expressions that turn a document into something else, like `.image` or `to_entries`
 - more than one file, except with `eval-all`
 
-Files in other formats are always printed as a whole.
+HCL files work the same way, lines that change get the layout of `terraform fmt`. Files in other formats are always printed as a whole.
 
 ## KYAML
 
@@ -209,7 +209,7 @@ port = 5433
 
 ## HCL
 
-Terraform files and all others in HCL. A block is a map below its type and labels. When there are more with the same type and labels they are a list.
+Terraform files and all others in HCL. A block is a map below its type and labels. When there are more with the same type and labels they are a list. If only some blocks of a type have labels, those are in a map in the list.
 
 ```hcl main.tf
 # all servers
@@ -268,7 +268,7 @@ resource "aws_instance" "web" {
 }
 ```
 
-The layout is the one of `terraform fmt`. Comments, empty lines, the order of blocks and heredocs stay as they are.
+The layout is the one of `terraform fmt`, with `-i` [only for lines that change](#editing-a-file). Comments, empty lines, the order of blocks and heredocs stay as they are.
 
 New maps in a block get a `=`, like `tags = { }`. They become blocks when the file has blocks of that name, or when it is one that Terraform knows, like `lifecycle`. For all others an empty style makes a block:
 
@@ -311,8 +311,6 @@ resource "aws_instance" "web" {
   }
 }
 ```
-
-uq stops with an error when an object has the same key twice, or when some blocks of a type have labels and others don't.
 
 ## INI
 

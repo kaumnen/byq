@@ -2,8 +2,6 @@
 namespace uq.mcp
 
 priv const CONTEXT: u64 = 3
-/// When more lines than this changed, all from the first to the last one count.
-priv const MAX_CHANGES: u64 = 1000
 
 @derive(Copy)
 priv struct Line { from: u64, to: u64 }
@@ -76,66 +74,15 @@ priv fn show(sign: u8, text: [u8], line: Line, mut out: std.bytes.Bytes) {
     if text[line.to - 1] != '\n' { out.push_str("\n\\ No newline at end of file\n") }
 }
 
-/// Finds the smallest change, the way of Myers: "An O(ND) Difference Algorithm and Its Variations".
 priv fn compare(old: [u8], new: [u8]) -> Sides {
-    let s: Sides = Sides { old: lines(old), new: lines(new), gone: [], added: [] }
-    let head: u64 = 0
-    let a_end: u64 = s.old.len()
-    let b_end: u64 = s.new.len()
-    while head < a_end && head < b_end && equal(s, old, new, head, head) { head += 1 }
-    while a_end > head && b_end > head && equal(s, old, new, a_end - 1, b_end - 1) { a_end -= 1; b_end -= 1 }
-    for i in 0..s.old.len() { s.gone.push(i >= head && i < a_end) }
-    for i in 0..s.new.len() { s.added.push(i >= head && i < b_end) }
-    let n: u64 = a_end - head
-    let m: u64 = b_end - head
-    // `reach[k]` is how far in `old` one gets on diagonal `k - most`, `steps` keeps it for the way back
-    let most: u64 = std.num.min(n + m, MAX_CHANGES)
-    let reach: Vec<u64> = std.Vec.filled(most * 2 + 2, 0)
-    let steps: Vec<Vec<u64>> = []
-    let found: bool = false
-    for d in 0..=most {
-        if found { break }
-        steps.push(reach.clone())
-        let k: u64 = most - d
-        while k <= most + d {
-            let down: bool = k == most - d || (k != most + d && reach[k - 1] < reach[k + 1])
-            let x: u64 = if down { reach[k + 1] } else { reach[k - 1] + 1 }
-            // `x - y == k - most`
-            while x < n && x + most - k < m && equal(s, old, new, head + x, head + x + most - k) { x += 1 }
-            reach[k] = x
-            if x >= n && x + most - k >= m { mark(mut s, steps, head, n, m, most); found = true; break }
-            k += 2
-        }
-    }
-    s
+    let a: Vec<Line> = lines(old)
+    let b: Vec<Line> = lines(new)
+    let c: uq.keep.Changed = uq.keep.changed(sums(old, a), sums(new, b))
+    Sides { old: move a, new: move b, gone: std.mem.take(mut c.gone), added: std.mem.take(mut c.added) }
 }
 
-priv fn equal(s: Sides, old: [u8], new: [u8], a: u64, b: u64) -> bool {
-    old[s.old[a].from..s.old[a].to].eq(new[s.new[b].from..s.new[b].to])
-}
-
-/// Goes back from the end, lines on a diagonal are in both.
-priv fn mark(mut s: Sides, steps: Vec<Vec<u64>>, head: u64, n: u64, m: u64, most: u64) {
-    let x: u64 = n
-    let y: u64 = m
-    let d: u64 = steps.len() - 1
-    loop {
-        let to: (u64, u64) = (0, 0)
-        if d > 0 {
-            let reach: [u64] = steps[d]
-            let k: u64 = x + most - y
-            let from: u64 = if k == most - d || (k != most + d && reach[k - 1] < reach[k + 1]) { k + 1 } else { k - 1 }
-            to = (reach[from], reach[from] + most - from)
-        }
-        while x > to.0 && y > to.1 {
-            x -= 1
-            y -= 1
-            s.gone[head + x] = false
-            s.added[head + y] = false
-        }
-        if d == 0 { return }
-        x = to.0
-        y = to.1
-        d -= 1
-    }
+priv fn sums(text: [u8], lines: Vec<Line>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..lines.len() { out.push(std.hash.xxh64(text[lines[i].from..lines[i].to], 0)) }
+    out
 }

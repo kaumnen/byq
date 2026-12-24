@@ -1,0 +1,72 @@
+/// Compares two texts line by line.
+namespace uq.keep
+
+/// When more lines than this changed, all from the first to the last one count.
+priv const MAX_CHANGES: u64 = 1000
+
+/// Which lines of the old text are gone, and which of the new one were added.
+pub struct Changed {
+    pub gone: Vec<bool>
+    pub added: Vec<bool>
+}
+
+/// Finds the smallest change, the way of Myers: "An O(ND) Difference Algorithm and Its Variations".
+/// The lines come as numbers, the same one for equal lines.
+pub fn changed(old: [u64], new: [u64]) -> Changed {
+    let s: Changed = Changed { gone: [], added: [] }
+    let head: u64 = 0
+    let a_end: u64 = old.len
+    let b_end: u64 = new.len
+    while head < a_end && head < b_end && old[head] == new[head] { head += 1 }
+    while a_end > head && b_end > head && old[a_end - 1] == new[b_end - 1] { a_end -= 1; b_end -= 1 }
+    for i in 0..old.len { s.gone.push(i >= head && i < a_end) }
+    for i in 0..new.len { s.added.push(i >= head && i < b_end) }
+    let n: u64 = a_end - head
+    let m: u64 = b_end - head
+    // `reach[k]` is how far in `old` one gets on diagonal `k - most`, `steps` keeps it for the way back
+    let most: u64 = std.num.min(n + m, MAX_CHANGES)
+    let reach: Vec<u64> = std.Vec.filled(most * 2 + 2, 0)
+    let steps: Vec<Vec<u64>> = []
+    let found: bool = false
+    for d in 0..=most {
+        if found { break }
+        steps.push(reach.clone())
+        let k: u64 = most - d
+        while k <= most + d {
+            let down: bool = k == most - d || (k != most + d && reach[k - 1] < reach[k + 1])
+            let x: u64 = if down { reach[k + 1] } else { reach[k - 1] + 1 }
+            // `x - y == k - most`
+            while x < n && x + most - k < m && old[head + x] == new[head + x + most - k] { x += 1 }
+            reach[k] = x
+            if x >= n && x + most - k >= m { mark(mut s, steps, head, n, m, most); found = true; break }
+            k += 2
+        }
+    }
+    s
+}
+
+/// Goes back from the end, lines on a diagonal are in both.
+priv fn mark(mut s: Changed, steps: Vec<Vec<u64>>, head: u64, n: u64, m: u64, most: u64) {
+    let x: u64 = n
+    let y: u64 = m
+    let d: u64 = steps.len() - 1
+    loop {
+        let to: (u64, u64) = (0, 0)
+        if d > 0 {
+            let reach: [u64] = steps[d]
+            let k: u64 = x + most - y
+            let from: u64 = if k == most - d || (k != most + d && reach[k - 1] < reach[k + 1]) { k + 1 } else { k - 1 }
+            to = (reach[from], reach[from] + most - from)
+        }
+        while x > to.0 && y > to.1 {
+            x -= 1
+            y -= 1
+            s.gone[head + x] = false
+            s.added[head + y] = false
+        }
+        if d == 0 { return }
+        x = to.0
+        y = to.1
+        d -= 1
+    }
+}

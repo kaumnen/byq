@@ -16,7 +16,7 @@ The ones you need most:
 
 | flag | |
 |---|---|
-| `-i` | write the result back to the file, in YAML files [only what changed](formats.md#editing-a-file) |
+| `-i` | write the result back to the file, in YAML and HCL files [only what changed](formats.md#editing-a-file) |
 | `--reformat` | with `-i`, print the whole file again |
 | `-o json` | print another format |
 | `-p json` | read another format, only needed when the file name doesn't tell |

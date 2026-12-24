@@ -52,7 +52,9 @@ jobs:
         run: python3 tests/docs.py ./uq
       - name: check that -i changes only what it has to
         # started by hand it tries new edits
-        run: python3 tests/keep.py ./uq 60 "$SEED"
+        run: |
+          python3 tests/keep.py ./uq 60 "$SEED"
+          python3 tests/keep_hcl.py ./uq 30 "$SEED"
       - name: compare on mutated yaml
         run: python3 tests/fuzz.py ./uq 60 "$SEED"
       - name: compare on random expressions
@@ -94,6 +96,7 @@ jobs:
           python3 tests/run.py ./uq.exe
           python3 tests/files.py ./uq.exe
           python3 tests/keep.py ./uq.exe 20 1
+          python3 tests/keep_hcl.py ./uq.exe 20 1
           python3 tests/fuzz.py ./uq.exe 20 "$SEED"
           python3 tests/fuzz_query.py ./uq.exe 20 "$SEED"
           python3 tests/fuzz_formats.py ./uq.exe 20 "$SEED"

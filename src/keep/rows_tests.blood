@@ -1,0 +1,29 @@
+namespace uq.keep
+
+priv fn merged(file: str, old: str, new: str) -> str {
+    std.text.from_utf8_lossy(merge_rows(file, old, new, true).view_of())
+}
+
+test "lines that didn't change stay" {
+    assert merged("a=1\n\n\nb=2\n", "a = 1\n\nb = 2\n", "a = 1\n\nb = 3\n") == "a=1\n\n\nb = 3\n"
+    assert merged("a=1\nb=2\n", "a = 1\nb = 2\n", "a = 1\n") == "a=1\n"
+    assert merged("a=1\nb=2\n", "a = 1\nb = 2\n", "a = 1\nb = 2\nc = 3\n") == "a=1\nb=2\nc = 3\n"
+    assert merged("a=1", "a = 1\n", "a = 2\n") == "a = 2"
+    assert merged("\na=1\n", "a = 1\n", "a = 2\n") == "\na = 2\n"
+    // only what is outside of quotes can have other blanks
+    assert merged("a=\"b  c\"\n", "a = \"b  c\"\n", "a = \"b c\"\n") == "a = \"b c\"\n"
+}
+
+test "new lines go in as far as the others" {
+    let old: str = "a {\n  b = 1\n}\n"
+    let new: str = "a {\n  b = 1\n  c = {\n    d = 2\n  }\n}\n"
+    assert merged("a {\n\tb=1\n}\n", old, new) == "a {\n\tb=1\n\tc = {\n\t\td = 2\n\t}\n}\n"
+    assert merged("a {\n    b=1\n}\n", old, new) == "a {\n    b=1\n    c = {\n        d = 2\n    }\n}\n"
+}
+
+test "a new column for = is only for lines that had the old one" {
+    let old: str = "a = 1\nb = 2\n"
+    let new: str = "a   = 1\nb   = 2\nccc = 3\n"
+    assert merged(old, old, new) == new
+    assert merged("a=1\nb = 2\n", old, new) == "a=1\nb   = 2\nccc = 3\n"
+}

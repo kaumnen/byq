@@ -9,6 +9,10 @@ pub struct Sum {
     priv notes: u64 = 0
 }
 
+pub fn Sum.new() -> Sum { Sum {} }
+
+pub fn Sum.same(a: Sum, b: Sum) -> bool { a.nodes == b.nodes && a.notes == b.notes }
+
 /// deeper than this nobody writes by hand
 priv const DEEPEST: u32 = 500
 

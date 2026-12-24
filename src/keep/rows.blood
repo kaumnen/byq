@@ -1,0 +1,156 @@
+/// Edits a file by its lines, for formats where uq prints nearly the same lines as the file has.
+namespace uq.keep
+
+@derive(Copy)
+priv struct Row { priv from: u64, priv to: u64 }
+
+/// A text and its lines, each with its line break. `sums` don't count blanks outside of quotes.
+priv struct Rows {
+    priv text: [u8]
+    priv rows: Vec<Row>
+    priv sums: Vec<u64>
+}
+
+priv fn rows(b: [u8]) -> Rows from { b } {
+    let r: Rows = Rows { text: b, rows: [], sums: [] }
+    let at: u64 = 0
+    let word: Vec<u8> = []
+    while at < b.len {
+        let to: u64 = next_line(b, at)
+        word.truncate(0)
+        let quoted: bool = false
+        for i in at..to {
+            let c: u8 = b[i]
+            if c == '"' && (i == at || b[i - 1] != '\\') { quoted = !quoted }
+            if c != '\n' && c != '\r' && (quoted || !blank(c)) { word.push(c) }
+        }
+        r.rows.push(Row { from: at, to: to })
+        r.sums.push(std.hash.xxh64(word, 3))
+        at = to
+    }
+    r
+}
+
+priv fn Rows.row(r: Rows, i: u64) -> [u8] from { r } { r.text[r.rows[i].from..r.rows[i].to] }
+
+priv fn Rows.is_empty(r: Rows, i: u64) -> bool { skip_blanks(r.row(i), 0) >= break_at(r.row(i)) }
+
+/// Where the line break of a line starts.
+priv fn break_at(row: [u8]) -> u64 {
+    let n: u64 = row.len
+    if n > 0 && row[n - 1] == '\n' { n -= 1 }
+    if n > 0 && row[n - 1] == '\r' { n -= 1 }
+    n
+}
+
+/// A line that the other text doesn't have.
+priv const NOWHERE: u64 = 0xffff_ffff_ffff_ffff
+
+/// For every line of `a` where it is in `b`.
+priv fn places(a: Rows, b: Rows) -> Vec<u64> {
+    let c: Changed = changed(a.sums, b.sums)
+    let out: Vec<u64> = []
+    let k: u64 = 0
+    for i in 0..a.rows.len() {
+        if c.gone[i] { out.push(NOWHERE); continue }
+        while c.added[k] { k += 1 }
+        out.push(k)
+        k += 1
+    }
+    out
+}
+
+priv struct Merge {
+    priv out: std.bytes.Bytes
+    priv crlf: bool
+    /// what the file has for two spaces at the start of a line
+    priv step: Vec<u8>
+}
+
+priv fn Merge.put(mut m: Merge, row: [u8]) {
+    let n: u64 = m.out.len()
+    if n > 0 && m.out.byte(n - 1) != '\n' { m.out.push_str(if m.crlf { "\r\n" } else { "\n" }) }
+    m.out.push_bytes(row)
+}
+
+/// Puts a line that uq printed, as far in as it would be in the file.
+priv fn Merge.put_new(mut m: Merge, row: [u8]) {
+    let n: u64 = 0
+    while n < row.len && row[n] == ' ' { n += 1 }
+    if n % 2 == 1 || m.step.view_of().eq("  ") { m.put(row); return }
+    m.put("")
+    for _ in 0..n / 2 { m.out.push_bytes(m.step) }
+    m.out.push_bytes(row[n..row.len])
+}
+
+/// Learns from a line of the file how far in its lines are.
+priv fn Merge.learn(mut m: Merge, file: [u8], printed: [u8]) {
+    let n: u64 = skip_blanks(printed, 0)
+    let k: u64 = skip_blanks(file, 0)
+    if n == 0 || n % 2 == 1 || k == 0 || k % (n / 2) != 0 { return }
+    m.step = file[0..k / (n / 2)].to_vec()
+}
+
+/// `old` is how uq prints `file`, `new` how it prints what the expression made. Gives `file` with the difference in it.
+/// Without `own` lines that don't look like uq's are replaced when something in them may have changed.
+pub fn merge_rows(file: [u8], old: [u8], new: [u8], own: bool) -> std.bytes.Bytes {
+    let a: Rows = rows(file)
+    let o: Rows = rows(old)
+    let n: Rows = rows(new)
+    let in_a: Vec<u64> = places(o, a)
+    let in_n: Vec<u64> = places(o, n)
+    let m: Merge = Merge { out: std.bytes.Bytes.with_capacity(file.len + new.len / 8), crlf: std.bytes.ends_with(n.row_or_none(0), "\r\n"), step: b"  ".to_vec() }
+    let i: u64 = 0
+    let j: u64 = 0
+    let k: u64 = 0
+    loop {
+        // up to the next line that all three have
+        let to: u64 = j
+        while to < o.rows.len() && (in_a[to] == NOWHERE || in_n[to] == NOWHERE) { to += 1 }
+        let last: bool = to == o.rows.len()
+        let i_to: u64 = if last { a.rows.len() } else { in_a[to] }
+        let k_to: u64 = if last { n.rows.len() } else { in_n[to] }
+        let same: bool = to - j == k_to - k
+        for x in 0..to - j { if same && !(if own { o.sums[j + x] == n.sums[k + x] } else { o.row(j + x).eq(n.row(k + x)) }) { same = false } }
+        // empty lines that only the file has stay
+        while !same && i < i_to && a.is_empty(i) && (j == to || !o.is_empty(j)) { m.put(a.row(i)); i += 1 }
+        if same { for x in i..i_to { m.put(a.row(x)) } }
+        else { for x in k..k_to { if own { m.put_new(n.row(x)) } else { m.put(n.row(x)) } } }
+        if last {
+            // no line break at the end stays like that
+            let end: u64 = m.out.len()
+            if file.len > 0 && file[file.len - 1] != '\n' && end > 0 && m.out.byte(end - 1) == '\n' {
+                m.out.truncate(if m.crlf && end > 1 { end - 2 } else { end - 1 })
+            }
+            return m.out
+        }
+        let mine: [u8] = a.row(i_to)
+        let was: [u8] = o.row(to)
+        let is: [u8] = n.row(k_to)
+        m.learn(mine, was)
+        // a line that only moved its `=` does so in the file too, if it looked like that before
+        if was.eq(is) || (own && !mine.eq(was)) { m.put(mine) } else { m.put(is) }
+        i = i_to + 1
+        j = to + 1
+        k = k_to + 1
+    }
+}
+
+priv fn Rows.row_or_none(r: Rows, i: u64) -> [u8] from { r } { if i < r.rows.len() { r.row(i) } else { r.text[0..0] } }
+
+/// Are the lines the same but for blanks and empty lines?
+pub fn same_rows(a: [u8], b: [u8]) -> bool {
+    let x: Rows = rows(a)
+    let y: Rows = rows(b)
+    let none: u64 = std.hash.xxh64(b"", 3)
+    let i: u64 = 0
+    let k: u64 = 0
+    loop {
+        while i < x.sums.len() && x.sums[i] == none { i += 1 }
+        while k < y.sums.len() && y.sums[k] == none { k += 1 }
+        if i == x.sums.len() || k == y.sums.len() { return i == x.sums.len() && k == y.sums.len() }
+        if x.sums[i] != y.sums[k] { return false }
+        i += 1
+        k += 1
+    }
+}
