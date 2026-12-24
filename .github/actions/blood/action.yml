@@ -16,8 +16,9 @@ runs:
         cd "$RUNNER_TEMP"
         if [ "$RUNNER_OS" = Windows ]; then archive="blood-0.0.21-$name.zip"; else archive="blood-0.0.21-$name.tar.gz"; fi
         curl -fsSLO --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.21/$archive"
-        # windows has no shasum, macs have no sha256sum
-        if command -v sha256sum > /dev/null; then echo "$sha  $archive" | sha256sum -c; else echo "$sha  $archive" | shasum -a 256 -c; fi
+        # windows has no shasum, older macs have no sha256sum
+        if command -v sha256sum > /dev/null; then check="sha256sum -c -"; else check="shasum -a 256 -c -"; fi
+        echo "$sha  $archive" | $check
         mkdir blood
         if [ "$RUNNER_OS" = Windows ]; then
           "$SYSTEMROOT/System32/tar.exe" -xf "$archive" -C blood
