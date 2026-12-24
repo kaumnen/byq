@@ -214,6 +214,8 @@ priv fn start() needs { World, std.sys.Stdio, Posix, mcp.Unix, std.os.Libc } fai
     w.e.opts = o.clone()
     if o.split != "" { w.split = w.e.parse(o.split)? }
     w.p.colors = wants_colors(o)
+    // old Windows consoles print the codes as text without this
+    if w.p.colors { let _: bool = std.sys.enable_vt_if_console(1) }
     let expr: str = if !o.pretty { o.expr.clone() } else if o.expr == "" { PRETTY.clone() } else { "${o.expr} | $PRETTY" }
     w.exp = w.e.parse(expr)?
     try { all(mut w, o)? } catch {

@@ -55,6 +55,8 @@ priv struct Zone {
     rule_end: u64 = 0
     /// What it is today. Go looks here first, even if the changes say something else about the time before them.
     now: ZoneSpan = ZoneSpan { name: 0, name_end: 0, to: std.i64.MIN }
+    /// the local one on Windows, which has no file for it
+    windows: bool = false
 }
 
 /// The time zones read so far. The local one is read when it is first needed.
@@ -80,6 +82,7 @@ pub fn Zones.load(mut z: Zones, name: [u8]) -> u32
     let own: str = zone_env("ZONEINFO")? ?? ""
     let found: Option<Zone> = if own == "" { .None } else { zone_read(own, id) }
     if found is .None { found = zone_find(id, ZONE_DIRS)? }
+    if found is .None && std.os.target() is .Windows { fail Unsupported { what: "time zone names on Windows without $$ZONEINFO" } }
     let .Some(zone) = found else { fail Bad { msg: "unknown time zone '$id'" } }
     z.list.push(move zone)
     (z.list.len() - 1).to_u32()
@@ -96,7 +99,10 @@ priv fn zone_need_local(mut z: Zones) needs { std.sys.Fs, std.sys.Env, std.sys.C
         if id.starts_with("/") { found = zone_find(id, [""])? }
         else if id != "" && id != "UTC" { found = zone_find(id, ZONE_DIRS)? }
     } else { found = zone_find("localtime", ["/etc"])? }
-    let .Some(zone) = found else { return }
+    let .Some(zone) = found else {
+        z.list[ZONE_LOCAL.to_u64()].windows = std.os.target() is .Windows && tz != .Some("UTC") && tz != .Some("")
+        return
+    }
     z.list[ZONE_LOCAL.to_u64()] = move zone
 }
 
@@ -253,6 +259,10 @@ priv fn zone_span(z: Zone, kind: u64, from: i64, to: i64) -> ZoneSpan {
 
 /// Go's `Location.lookup`
 priv fn zone_at(z: Zone, sec: i64) -> ZoneSpan {
+    if z.windows {
+        let ns: i64 = std.num.clamp(sec, std.i64.MIN / NANOS, std.i64.MAX / NANOS) * NANOS
+        return ZoneSpan { name: 0, name_end: 0, offset: std.sys.win_zone_offset(std.time.Timestamp { ns }) ?? 0 }
+    }
     if z.kinds.len() == 0 { return ZoneSpan { name: 0, name_end: z.data.len() } }
     if z.now.from <= sec && sec < z.now.to { return z.now }
     let first: i64 = z.changes[0].at

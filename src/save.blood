@@ -76,6 +76,9 @@ priv fn drop_temp(temp: str) needs { std.sys.Fs } { std.sys.Fs.remove(temp) ?? (
 priv fn folder(path: str) -> str {
     let b: [u8] = path
     let i: u64 = b.len
-    while i > 0 && b[i - 1] != '/' { i -= 1 }
+    while i > 0 && !is_slash(b[i - 1]) { i -= 1 }
     part(b, 0, i)
 }
+
+/// Windows has two of them.
+priv fn is_slash(c: u8) -> bool { std.path.is_sep_in(std.path.host_flavor(), c) }

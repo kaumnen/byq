@@ -45,6 +45,9 @@ priv fn rejected(name: str, why: str) -> Bad {
 
 /// The current folder, by the name the shell has for it.
 priv fn work_folder() -> str needs { std.sys.Env, std.sys.Fs } fails { Unsupported } {
+    if std.os.target() is .Windows {
+        return std.sys.Fs.resolve(".") catch { _ => fail Unsupported { what: "absolute paths in --split-exp in this folder" } }
+    }
     let name: str = std.sys.Env.var("PWD") ?? ""
     let is_it: bool = name.starts_with("/") && try {
         let a: std.sys.Stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(name))?
@@ -58,14 +61,21 @@ priv fn work_folder() -> str needs { std.sys.Env, std.sys.Fs } fails { Unsupport
 /// `name` without `.` and `..`, seen from the current folder
 priv fn local_path(name: str) -> str needs { World } fails { Bad, Unsupported } {
     let parts: Vec<str> = []
-    let from_here: str = if name.starts_with("/") { std.path.relative(work_folder()?, name) } else { name.clone() }
+    let flavor: std.path.PathFlavor = std.path.host_flavor()
+    let from_here: str = if std.path.is_abs_in(flavor, name) { std.path.relative_in(flavor, work_folder()?, name) } else { name.clone() }
+    let windows: bool = std.os.target() is .Windows
+    if windows { from_here = from_here.replace("\\", "/") }
+    // `/x`, `C:x` and `D:/x` are somewhere else
+    let away: bool = windows && (from_here.starts_with("/") || from_here.contains(":"))
     let all: Vec<str> = from_here.split("/")
     for i in 0..all.len() {
         if all[i] == "" || all[i] == "." { continue }
-        if all[i] == ".." {
-            if parts.len() == 0 { fail rejected(name, "path must stay within the current directory") }
-            parts.truncate(parts.len() - 1)
-        } else { parts.push(all[i].clone()) }
+        if away || (all[i] == ".." && parts.len() == 0) { fail rejected(name, "path must stay within the current directory") }
+        // Windows leaves these out at the end, so `.. ` could be `..`
+        if windows && all[i] != ".." && (all[i].ends_with(".") || all[i].ends_with(" ")) {
+            fail rejected(name, "Windows has no names with a dot or a space at the end")
+        }
+        if all[i] == ".." { parts.truncate(parts.len() - 1) } else { parts.push(all[i].clone()) }
     }
     if parts.len() == 0 { "." } else { std.text.join(parts, "/") }
 }
@@ -74,7 +84,7 @@ priv fn local_path(name: str) -> str needs { World } fails { Bad, Unsupported } 
 priv fn make_folders(path: str, links: bool) needs { std.sys.Fs } fails { Bad, std.sys.IoError } {
     let b: [u8] = path
     for i in 1..b.len {
-        if b[i] != '/' || b[i - 1] == '/' { continue }
+        if !is_slash(b[i]) || is_slash(b[i - 1]) { continue }
         let dir: str = part(b, 0, i)
         if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, 0o750)?; continue }
         if links { continue }

@@ -213,6 +213,11 @@ priv fn talk(mut child: std.sys.IoChild, input: [u8], mut out: std.bytes.Bytes, 
 /// Go's `exec.LookPath`. The system looks for it once more, but runs things that Go does not.
 priv fn check_program(program: str) needs { World } fails { Bad, Unsupported } {
     let found: Option<str> = .None
+    if std.os.target() is .Windows {
+        // no .bat files, cmd reads their arguments in its own way
+        if std.sys.which(program, .BinaryOnly) is .None { fail Bad { msg: "$program: executable file not found" } }
+        return
+    }
     if program.contains("/") { found = std.sys.which(program, .BinaryOnly) } else {
         for dir in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
             found = std.sys.which("${if dir == "" { "." } else { dir }}/$program", .BinaryOnly)

@@ -4,5 +4,9 @@ Package {
     src: "src"
     entry: "uq.main"
     toolchain: "0.0.21"
-    ffi: Ffi { symbols: ["alarm", "dup2", "fchdir", "fchown", "fgetxattr", "fork", "pipe", "waitpid"] }
+    ffi: Ffi {
+        symbols: ["alarm", "dup2", "fchdir", "fchown", "fgetxattr", "fork", "pipe", "waitpid"]
+        // the static C runtime, else it needs VCRUNTIME140.dll and not every Windows has that
+        windows: Link { libs: ["libcmt", "libvcruntime", "libucrt"] }
+    }
 }
