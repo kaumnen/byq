@@ -4,7 +4,7 @@ namespace uq.mcp
 /// `IN` and `OUT` stand for formats. A model gets to read all of this in every session, so it is short.
 priv const TOOLS: str = r#"[
 {"name":"query","description":"Read values from a YAML, JSON, XML, TOML, INI, CSV, TSV, Lua or properties file with an expression like in jq, for example `.users[] | select(.age > 30) | .name`.",
-"inputSchema":{"type":"object","properties":{"file":FILE,"text":TEXT,"expression":{"type":"string"},"input_format":IN,"output_format":{"type":"string","enum":[OUT],"description":"like the input by default"}},"required":["expression"],"additionalProperties":false},
+"inputSchema":{"type":"object","properties":{"file":FILE,"text":TEXT,"expression":{"type":"string"},"input_format":IN,"output_format":{"type":"string","enum":[OUT],"description":"by default json for JSON and yaml for all others"}},"required":["expression"],"additionalProperties":false},
 "annotations":{"readOnlyHint":true,"openWorldHint":false}},
 {"name":"edit","description":"Change a file with an expression, for example `.image.tag = \"1.2\"` or `del(.debug)`, and get the diff. Comments and the order of keys stay. With select, put the path in parentheses: `(.users[] | select(.name == \"ana\") | .age) = 32`.",
 "inputSchema":{"type":"object","properties":{"file":FILE,"expression":{"type":"string"},"input_format":IN},"required":["file","expression"],"additionalProperties":false},
@@ -93,6 +93,8 @@ priv fn perform(s: Server, tool: str, args: std.json.Value) -> Result
     if (file == "") == (text is .None) { fail uq.Bad { msg: if tool == "edit" { "`file` is empty" } else { "either `file` or `text` is needed" } } }
     let output: str = text_of(args, "output_format") ?? ""
     let o: uq.Opts = uq.tool_options(file, text_of(args, "input_format") ?? "", output)?
+    // a part of a TOML or CSV file often can't be written as one
+    if tool == "query" && output == "" && o.input != uq.Format.Json { o.output = .Yaml; o.unwrap = true }
     let expr: str = text_of(args, "expression") ?? ""
     if expr.trim() == "" { expr = "." }
     let found: Found = if text is .Some(t) { Found { place: "", data: std.bytes.of_str(t), id: std.sys.zero_stat() } } else { read_below(s.root, file)? }

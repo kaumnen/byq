@@ -1,9 +1,9 @@
 /// Runs expressions for the tools, the way the command line does it.
 namespace uq
 
-/// The options a tool call can set. `file` tells the format when `input` is empty.
+/// The options a tool call can set. `file` tells the format when `input` is empty, `output` is the same by default.
 pub fn tool_options(file: str, input: str, output: str) -> Opts fails { Bad, Unsupported } {
-    let r: Raw = Raw { input: input.clone(), output: output.clone() }
+    let r: Raw = Raw { input: input.clone(), output: if output == "" { input.clone() } else { output.clone() } }
     if file != "" { r.o.files.push(file.clone()) }
     check_formats(mut r)?
     r.o.no_env = true
