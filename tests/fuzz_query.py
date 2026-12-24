@@ -600,6 +600,8 @@ with open(os.path.join(os.path.dirname(HERE), "src", "query", "words.blood"), en
 WORD = re.compile("|".join([*WORDS, "if|then|elif|else|end|c", "(?i:true|false|null)"]))
 # yq writes a row with one empty cell as an empty line and can't read it again
 LOST_ROW = re.compile(r"(@[ct]sv\b|to_[ct]sv).*(@[ct]svd|from_[ct]sv)", re.S)
+# null is `<n>null</n>` for yq, reading that again gives a text, uq gives null
+NULL_IN_XML = re.compile(r"(@xml\b|to_xml).*(@xmld|from_xml)", re.S)
 # `[{}, {}] | .[] | key | [del(.)]` gives 0 for both in yq
 DELETED_KEY = re.compile(r"\bkey\b.*\bdel\(\s*\.\s*\)", re.S)
 
@@ -925,7 +927,8 @@ def check(yq, uq, case, timeout=TIMEOUT):
         return "skipped", want, got
     kind = verdict({**row, "exit": want[0], "stdout": want[1]}, *got[:2])
     lost_row = (want[0], got[0]) == (1, 0) and LOST_ROW.search(row["expr"])
-    return "different on purpose" if kind == "wrong" and (lost_row or on_purpose(row["expr"])) else kind, want, got
+    no_text = (want[0], got[0]) == (0, 1) and NULL_IN_XML.search(row["expr"])
+    return "different on purpose" if kind == "wrong" and (lost_row or no_text or on_purpose(row["expr"])) else kind, want, got
 
 
 def shrink(yq, uq, case, want, got):
