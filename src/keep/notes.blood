@@ -10,6 +10,13 @@ pub fn Keep.count_head(k: Keep, t: uq.yaml.Tree, s: [u8], x: Item) -> u64 {
     if inside > n { 0 } else { n - inside }
 }
 
+/// Are the comments above an entry further left? go-yaml gives it those above the `- ` it is behind.
+priv fn Keep.is_left(k: Keep, t: uq.yaml.Tree, s: [u8], x: Item, col: u64) -> bool {
+    let n: u64 = k.count_head(t, s, x)
+    let i: u64 = k.mark_at(x.at)
+    n > 0 && n <= i && k.count_inside(s, i - n, n, col) == 0
+}
+
 /// Start of the first line of an entry, comments included.
 pub fn Keep.head_start(k: Keep, t: uq.yaml.Tree, s: [u8], x: Item) -> u64 fails { NoWay } {
     let n: u64 = k.count_head(t, s, x)
@@ -136,8 +143,11 @@ pub fn Keep.entry_notes(mut k: Keep, t: uq.yaml.Tree, s: [u8], x: Item, f: Fresh
         k.come = take(k.come, sum_notes(t.bytes(s, old)))
     }
     let col: u64 = x.at - line_start(s, x.at)
+    // something new is there now, not the old one without its comments
+    let fresh: bool = t.nodes[f.id()].pos != k.node(x.id()).pos
     if !is_same_note(t, s, a.inner, b.inner) { fail NoWay {} }
-    if !is_same_note(t, s, a.head, b.head) {
+    if fresh && b.head.len == 0 && a.head.len > 0 && k.is_left(t, s, x, col) { k.come = add(k.come, sum_notes(t.bytes(s, a.head))) }
+    else if !is_same_note(t, s, a.head, b.head) {
         if !starts_line(s, x.at) { fail NoWay {} }
         let lines: std.bytes.Bytes = note_lines(t.bytes(s, b.head), col)
         let text: uq.yaml.Text = k.put(lines.view_of())
@@ -150,8 +160,7 @@ pub fn Keep.entry_notes(mut k: Keep, t: uq.yaml.Tree, s: [u8], x: Item, f: Fresh
         let lines: std.bytes.Bytes = note_lines(t.bytes(s, b.foot), col)
         if n > 0 {
             if all + n > k.marks.len() { fail NoWay {} }
-            // something new is there now, not the old one without its comment
-            if b.foot.len == 0 && t.nodes[f.id()].pos != k.node(x.id()).pos { n = k.count_gone(s, all, n, col, "") }
+            if b.foot.len == 0 && fresh { n = k.count_gone(s, all, n, col, "") }
             if n == 0 { return }
             let from: u64 = line_start(s, k.marks[all].at.to_u64())
             let text: uq.yaml.Text = k.put(lines.view_of())

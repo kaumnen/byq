@@ -152,7 +152,10 @@ pub fn Keep.compare(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], i: u64, root: u32
 /// Is there still something that had a comment before? Then the expression removed it, and didn't only replace what it was on.
 priv fn Keep.lost_notes(k: Keep, t: uq.yaml.Tree, root: u32) -> bool {
     let had: std.Set<u64> = std.Set.new()
-    for n in k.b.nodes { if n.extra != 0 { had.insert(place(n)) } }
+    for i in 0..k.b.nodes.len() {
+        let x: uq.yaml.Extra = k.extra(k.b.nodes_from + i.to_u32())
+        if x.head.len + x.line.len + x.foot.len > 0 { had.insert(place(k.b.nodes[i])) }
+    }
     // only what is above the first document is left
     if had.len() == 0 { return k.gone != 0 && k.starts.len() == 1 }
     let todo: Vec<u32> = [root]
