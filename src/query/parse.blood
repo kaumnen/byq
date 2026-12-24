@@ -72,7 +72,12 @@ priv struct ExpBuilder {
     priv open: Vec<LexToken> = []
     /// expressions nobody has taken yet
     priv done: Vec<u32> = []
+    /// how deep each of them is
+    priv deep: Vec<u32> = []
 }
+
+/// Running an expression takes stack for each level, 8 MB of it are enough for more than 4,000.
+priv const DEEPEST: u32 = 2000
 
 /// Adds the expression to `exps` and returns its index, 0 when the text is empty.
 pub fn parse_expression(src: [u8], mut t: yaml.Tree, mut exps: Vec<Exp>) -> u32 fails { Bad, Unsupported } {
@@ -195,12 +200,17 @@ priv fn exp_add(mut b: ExpBuilder, op: Exp, mut t: yaml.Tree, mut exps: Vec<Exp>
     let wants: u64 = if x.flags & ALONE != 0 { 0 } else { exp_arity(x.op).to_u64() }
     let has: u64 = b.done.len()
     if has < wants { fail Bad { msg: "bad expression, expected $wants args but there is $has" } }
+    let deep: u32 = 0
     if wants > 0 && has > 0 {
         x.rhs = b.done[has - 1]
-        if wants == 2 { x.lhs = b.done[has - 2] }
+        deep = b.deep[has - 1]
+        if wants == 2 { x.lhs = b.done[has - 2]; deep = std.num.max(deep, b.deep[has - 2]) }
         b.done.truncate(has - wants)
+        b.deep.truncate(has - wants)
     }
+    if deep == DEEPEST { fail Unsupported { what: "expressions with more than 2,000 levels" } }
     b.done.push(exps.len().to_u32())
+    b.deep.push(deep + 1)
     exps.push(x)
 }
 

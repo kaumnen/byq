@@ -88,3 +88,12 @@ test "if, then, elif, else and end come in order" {
     assert exp_refuses("if . end") && exp_refuses("if . else 1 end") && exp_refuses("(. then 1)")
     assert exp_refuses("if . then 1 else 2 else 3 end") && exp_refuses("(if . then 1) end")
 }
+
+test "very deep expressions are refused" {
+    let _: Parsed = exp_parse(".a${std.text.repeat(" | .a", 1500)}")?
+    let refused: bool = try { let _: Parsed = exp_parse(".a${std.text.repeat(" | .a", 50000)}")?; false } catch {
+        Bad { .. } => false
+        Unsupported { .. } => true
+    }
+    assert refused
+}
