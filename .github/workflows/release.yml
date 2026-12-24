@@ -128,8 +128,9 @@ jobs:
         if: github.ref_type == 'tag'
         run: |
           major=${GITHUB_REF_NAME%%.*}
-          git tag -f "$major"
-          git push -f origin "refs/tags/$major"
+          # git push may not move a tag when workflows changed, the api may
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$major" -f sha="$GITHUB_SHA" -F force=true --jq .object.sha ||
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$major" -f sha="$GITHUB_SHA" --jq .object.sha
       - name: update the homebrew tap
         if: github.ref_type == 'tag'
         env:
