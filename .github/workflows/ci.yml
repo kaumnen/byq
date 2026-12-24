@@ -42,6 +42,8 @@ jobs:
           python3 tests/valid.py ./uq --all "$GITHUB_RUN_NUMBER"
       - name: run the examples in the docs
         run: python3 tests/docs.py ./uq
+      - name: check that -i changes only what it has to
+        run: python3 tests/keep.py ./uq 60 "$GITHUB_RUN_NUMBER"
       - name: compare on mutated yaml
         run: python3 tests/fuzz.py ./uq 60 "$GITHUB_RUN_NUMBER"
       - name: compare on random expressions
