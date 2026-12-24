@@ -1,0 +1,220 @@
+/// The tools: what clients are told about them, and what they do.
+namespace uq.mcp
+
+/// `IN` and `OUT` stand for formats. A model gets to read all of this in every session, so it is short.
+priv const TOOLS: str = r#"[
+{"name":"query","description":"Read values from a YAML, JSON, XML, TOML, INI, CSV, TSV, Lua or properties file with an expression like in jq, for example `.users[] | select(.age > 30) | .name`.",
+"inputSchema":{"type":"object","properties":{"file":FILE,"text":TEXT,"expression":{"type":"string"},"input_format":IN,"output_format":{"type":"string","enum":[OUT],"description":"like the input by default"}},"required":["expression"],"additionalProperties":false},
+"annotations":{"readOnlyHint":true,"openWorldHint":false}},
+{"name":"edit","description":"Change a file with an expression, for example `.image.tag = \"1.2\"` or `del(.debug)`, and get the diff. Comments and the order of keys stay. With select, put the path in parentheses: `(.users[] | select(.name == \"ana\") | .age) = 32`.",
+"inputSchema":{"type":"object","properties":{"file":FILE,"expression":{"type":"string"},"input_format":IN},"required":["file","expression"],"additionalProperties":false},
+"annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}},
+{"name":"convert","description":"Convert a whole file or text to another format. For a part of it use query with output_format, for example `.services` as json.",
+"inputSchema":{"type":"object","properties":{"file":FILE,"text":TEXT,"input_format":IN,"output_format":{"type":"string","enum":[OUT]}},"required":["output_format"],"additionalProperties":false},
+"annotations":{"readOnlyHint":true,"openWorldHint":false}},
+{"name":"outline","description":"Show keys, types and sizes without values. Start with this for big or unknown files. `expression` is where to begin, for example `.paths`.",
+"inputSchema":{"type":"object","properties":{"file":FILE,"text":TEXT,"expression":{"type":"string"},"depth":{"type":"integer","minimum":0,"description":"levels to show, 2 by default"},"input_format":IN},"additionalProperties":false},
+"annotations":{"readOnlyHint":true,"openWorldHint":false}}
+]"#
+
+/// Results get cut here, that is about 10,000 tokens.
+priv const LIMIT: u64 = 30000
+/// The same for error messages, they can have values from files in them.
+priv const ERROR_LIMIT: u64 = 2000
+/// A call that takes longer is stopped.
+priv const SECONDS: u32 = 60
+
+priv fn tools(read_only: bool) -> std.json.Value {
+    let formats: str = r#""yaml","json","xml","toml","ini","lua","props","csv","tsv""#
+    let all: str = TOOLS.replace("OUT", "$formats,\"kyaml\",\"shell\",\"hcl\"")
+        .replace(":IN", ":{\"type\":\"string\",\"enum\":[$formats],\"description\":\"only needed when the file name doesn't tell\"}")
+        .replace(":FILE", ":{\"type\":\"string\",\"description\":\"path, seen from the root folder\"}")
+        .replace(":TEXT", ":{\"type\":\"string\",\"description\":\"content to use in place of a file\"}")
+    let v: std.json.Value = std.json.Value.parse(all) ?? std.json.Value.Null
+    let kept: Vec<std.json.Value> = []
+    for i in 0..v.len() {
+        let tool: std.json.Value = v.at(i) ?? std.json.Value.Null
+        if !read_only || text_of(tool, "name") != .Some("edit") { kept.push(move tool) }
+    }
+    std.json.Value.List { items: kept.items }
+}
+
+priv fn find_tool(name: str, read_only: bool) -> Option<std.json.Value> {
+    let all: std.json.Value = tools(read_only)
+    for i in 0..all.len() {
+        let tool: std.json.Value = all.at(i) ?? std.json.Value.Null
+        if (text_of(tool, "name") ?? "") == name { return .Some(move tool) }
+    }
+    .None
+}
+
+/// Are the arguments what the schema says?
+priv fn check(tool: std.json.Value, args: std.json.Value) fails { uq.Bad } {
+    let schema: std.json.Value = tool.get("inputSchema") ?? std.json.Value.Null
+    let known: std.json.Value = schema.get("properties") ?? std.json.Value.Null
+    for name in names(args) {
+        let v: std.json.Value = args.get(name) ?? std.json.Value.Null
+        // the same as leaving it out
+        if v.is_null() { continue }
+        let .Some(p) = known.get_view(name) else {
+            fail uq.Bad { msg: "there is no argument `$name`, only ${std.text.join(names(known), ", ")}" }
+        }
+        let number: bool = text_of(p, "type") == .Some("integer")
+        if number && v.as_u64() is .None { fail uq.Bad { msg: "`$name` has to be a whole number, 0 or more" } }
+        if !number && !v.is_str() { fail uq.Bad { msg: "`$name` has to be a string" } }
+        let .Some(choices) = p.get_view("enum") else { continue }
+        let all: Vec<str> = []
+        for i in 0..choices.len() { all.push((choices.at(i) ?? std.json.Value.Null).as_str() ?? "") }
+        if !all.contains(v.as_str() ?? "") { fail uq.Bad { msg: "`$name` can only be ${std.text.join(all, ", ")}" } }
+    }
+    let needed: std.json.Value = schema.get("required") ?? std.json.Value.Null
+    for i in 0..needed.len() {
+        let name: str = (needed.at(i) ?? std.json.Value.Null).as_str() ?? ""
+        if (args.get(name) ?? std.json.Value.Null).is_null() { fail uq.Bad { msg: "`$name` is missing" } }
+    }
+}
+
+priv fn names(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } { for k in keys.view_of() { out.push(k.clone()) } }
+    out
+}
+
+priv struct Result {
+    text: std.bytes.Bytes
+    /// for the model, when the text was cut
+    note: str = ""
+}
+
+priv fn perform(s: Server, tool: str, args: std.json.Value) -> Result
+    needs { uq.World, uq.Posix, Unix, std.os.Libc } fails { uq.Bad, uq.Unsupported } {
+    let file: str = text_of(args, "file") ?? ""
+    let text: Option<str> = text_of(args, "text")
+    if (file == "") == (text is .None) { fail uq.Bad { msg: if tool == "edit" { "`file` is empty" } else { "either `file` or `text` is needed" } } }
+    let output: str = text_of(args, "output_format") ?? ""
+    let o: uq.Opts = uq.tool_options(file, text_of(args, "input_format") ?? "", output)?
+    let expr: str = text_of(args, "expression") ?? ""
+    if expr.trim() == "" { expr = "." }
+    let found: Found = if text is .Some(t) { Found { place: "", data: std.bytes.of_str(t), id: std.sys.zero_stat() } } else { read_below(s.root, file)? }
+    let old: [u8] = found.data
+    let r: Result = Result { text: std.bytes.Bytes.new() }
+    provide { std.sys.Fs.Empty, Jail(s.root.clone()), std.sys.Env.Empty, std.sys.Process.Test, std.sys.Stdio.Null } {
+        match tool {
+            "edit" => { uq.check_edit(old, expr, o)?; r.text = uq.tool_edit(old, expr, o)? }
+            "outline" => {
+                let depth: Option<u64> = if args.get_view("depth") is .Some(d) { d.as_u64() } else { .None }
+                r.text = uq.outline(old, expr, depth ?? 2, LIMIT, o)?
+            }
+            _ => { r.text = uq.tool_text(old, expr, o)? }
+        }
+    }
+    if tool == "edit" {
+        let new: std.bytes.Bytes = std.mem.replace(mut r.text, std.bytes.Bytes.new())
+        if new.view_of().eq(old) { r.text.push_str("nothing changed"); return r }
+        write_below(s.root, found, new)?
+        let changes: std.bytes.Bytes = std.bytes.Bytes.new()
+        let (gone, added): (u64, u64) = diff(old, new, mut changes)
+        r.text.push_str("$file changed, lines removed: $gone, added: $added\n")
+        r.text.push_bytes(changes.view_of())
+    }
+    let all: u64 = r.text.len()
+    if all == 0 { r.text.push_str("no results") }
+    if cut(mut r.text, LIMIT) {
+        let what: str = "cut after ${r.text.len()} of $all bytes"
+        r.note = match tool {
+            "edit" => "The file was changed, only this diff is $what."
+            "convert" => "This is $what, not the whole document. Use query with output_format to convert a part of it."
+            _ => "This is $what. Ask for less, for example with `keys`, `length`, `.[0:20]` or `pick([\"a\", \"b\"])`. outline shows what there is."
+        }
+    }
+    r
+}
+
+/// Leaves not more than `limit` bytes, whole lines if possible.
+priv fn cut(mut b: std.bytes.Bytes, limit: u64) -> bool {
+    if b.len() <= limit { return false }
+    let end: u64 = limit
+    while end > 0 && b.byte(end - 1) != '\n' { end -= 1 }
+    if end < limit / 2 {
+        end = limit
+        while end > 0 && b.byte(end) & 0xc0 == 0x80 { end -= 1 }
+    }
+    b.truncate(end)
+    true
+}
+
+// A call runs in a process of its own. Whatever an expression does there, the server goes on.
+
+pub extern service Unix {
+    fn fork() -> i32 fails { std.os.Errno } = "fork";
+    fn pipe(mut ends: std.sys.PipePair) -> i32 fails { std.os.Errno } = "pipe";
+    fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2";
+    fn waitpid(pid: i32, mut status: std.sys.SpawnStatus, options: i32) -> i32 fails { std.os.Errno } = "waitpid";
+    fn alarm(seconds: u32) -> u32 = "alarm";
+    fn fchdir(fd: i32) -> i32 fails { std.os.Errno } = "fchdir";
+}
+
+/// Puts the fields of the result in `out`.
+priv fn call(s: Server, tool: std.json.Value, args: std.json.Value, mut out: std.bytes.Bytes)
+    needs { uq.World, uq.Posix, Unix, std.sys.Stdio, std.os.Libc } {
+    let why: str = try { ask_child(s, tool, args, mut out)? } catch {
+        std.os.Errno { code } => "uq can't start a process: ${std.os.Errno { code }.message()}"
+    }
+    if why != "" { put_result(mut out, why, "", true) }
+}
+
+/// Gives back what went wrong.
+priv fn ask_child(s: Server, tool: std.json.Value, args: std.json.Value, mut out: std.bytes.Bytes) -> str
+    needs { uq.World, uq.Posix, Unix, std.sys.Stdio, std.os.Libc } fails { std.os.Errno } {
+    let ends: std.sys.PipePair = std.sys.PipePair { read: 0, write: 0 }
+    Unix.pipe(mut ends)?
+    let input: std.os.Fd = std.os.from_raw(ends.read)
+    let output: std.os.Fd = std.os.from_raw(ends.write)
+    let pid: i32 = Unix.fork() catch { e => { std.os.close_quiet(move input); std.os.close_quiet(move output); fail e } }
+    if pid == 0 {
+        // stdout belongs to the server
+        let _: i32 = Unix.dup2(ends.write, 1) ?? 0
+        let _: u32 = Unix.alarm(SECONDS)
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        try {
+            check(tool, args)?
+            let r: Result = perform(s, text_of(tool, "name") ?? "", args)?
+            put_result(mut b, r.text.view_of(), r.note, false)
+        } catch {
+            uq.Bad { msg } => put_error(mut b, explain(msg))
+            uq.Unsupported { what } => put_error(mut b, "uq does not support $what yet")
+        }
+        std.sys.Stdio.write_out(b.view_of()) ?? ()
+        std.sys.Process.exit(0)
+    }
+    std.os.close_quiet(move output)
+    let from: u64 = out.len()
+    while (out.read_from_fd(input, 4096) ?? 0) > 0 {}
+    std.os.close_quiet(move input)
+    let status: std.sys.SpawnStatus = std.sys.SpawnStatus { value: 0 }
+    let _: i32 = Unix.waitpid(pid, mut status, 0)?
+    if status.value == 0 && out.len() > from { return "" }
+    out.truncate(from)
+    if status.value & 0x7f == 14 { return "stopped, this took longer than $SECONDS seconds" }
+    "uq crashed, maybe the expression or the data is nested too deep"
+}
+
+/// What the command line says doesn't always fit here.
+priv fn explain(msg: str) -> str {
+    if msg.contains("failed to load") && msg.ends_with("Permission denied") { return "$msg, only files below the root folder can be loaded" }
+    msg.replace(", use --security-enable-system-operator to enable", "")
+}
+
+priv fn put_error(mut out: std.bytes.Bytes, msg: str) {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str(msg)
+    if cut(mut b, ERROR_LIMIT) { b.push_str("...") }
+    put_result(mut out, b.view_of(), "", true)
+}
+
+priv fn put_result(mut out: std.bytes.Bytes, text: [u8], note: str, is_error: bool) {
+    out.push_str("\"content\":[{\"type\":\"text\",\"text\":")
+    put(mut out, text)
+    if note != "" { out.push_str("},{\"type\":\"text\",\"text\":"); put(mut out, note) }
+    out.push_str(if is_error { "}],\"isError\":true" } else { "}]" })
+}

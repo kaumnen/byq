@@ -1,0 +1,129 @@
+/// Keeps tools below one folder.
+namespace uq.mcp
+
+/// A file that was read, and what it was then.
+pub struct Found {
+    /// seen from the root, without links
+    pub place: str
+    pub data: Vec<u8>
+    priv id: std.sys.CStat
+}
+
+priv fn outside(root: str, path: str) -> uq.Bad { uq.Bad { msg: "$path is outside of $root, tools can only use files below it" } }
+
+priv fn is_below(root: str, real: str) -> bool { root == "/" || real == root || real.starts_with("$root/") }
+
+/// Where `path` really is, seen from the root.
+priv fn locate(root: str, path: str) -> str needs { std.sys.Fs } fails { uq.Bad } {
+    let full: str = if path.starts_with("/") { path.clone() } else { "$root/$path" }
+    let real: str = try { std.sys.Fs.resolve(full)? } catch {
+        std.sys.IoError { kind, .. } => {
+            // about places outside it only says that they are outside
+            if !is_below(root, nearest(full)) { fail outside(root, path) }
+            fail uq.Bad { msg: "open $path: ${kind.message()}" }
+        }
+    }
+    if !is_below(root, real) { fail outside(root, path) }
+    if real == root { fail uq.Bad { msg: "$path is a folder" } }
+    part(real, if root == "/" { 1 } else { root.len() + 1 }, real.len())
+}
+
+/// The last folder on the way to `path` that can be resolved.
+priv fn nearest(path: str) -> str needs { std.sys.Fs } {
+    let up: str = path.clone()
+    loop {
+        up = std.path.parent(up) ?? "/"
+        let real: str = std.sys.Fs.resolve(up) ?? ""
+        if real != "" { return real }
+        if up == "/" || up == "." { return "/" }
+    }
+}
+
+priv fn part(b: [u8], from: u64, to: u64) -> str { std.text.from_utf8_lossy(b[from..to]) }
+
+/// Opens the folder of a file. `place` has no links, one that shows up on the way now is an error.
+priv fn open_folder(root: str, place: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let names: Vec<str> = place.split("/")
+    let dir: std.os.DirFd = std.os.DirFd.open_dir(root)?
+    for i in 0..names.len() - 1 {
+        let next: std.os.DirFd = try { dir.open_dir_at_nofollow(names[i])? } catch {
+            e => { dir.close_quiet(); fail e }
+        }
+        std.mem.replace(mut dir, move next).close_quiet()
+    }
+    dir
+}
+
+priv fn name_of(place: str) -> str {
+    let names: Vec<str> = place.split("/")
+    names[names.len() - 1].clone()
+}
+
+priv fn read_below(root: str, path: str) -> Found needs { std.sys.Fs, std.os.Libc } fails { uq.Bad } {
+    let place: str = locate(root, path)?
+    try {
+        let dir: std.os.DirFd = open_folder(root, place)?
+        defer dir.close_quiet()
+        // doesn't wait for the other end of a pipe
+        let fd: std.os.Fd = dir.open_at_bytes(name_of(place), std.sys.open_flags(.ReadNonBlockNoFollow), 0)?
+        defer std.os.close_quiet(move fd)
+        let id: std.sys.CStat = fd.fstat()?
+        if std.sys.stat_mode(id) & 0o170000 != 0o100000 { fail uq.Bad { msg: "$path is not a file" } }
+        let data: std.bytes.Bytes = std.bytes.Bytes.with_capacity(std.sys.stat_size(id).to_u64() + 1)
+        while data.read_from_fd(fd, 1)? > 0 {}
+        Found { place, data: data.into_vec(), id }
+    } catch {
+        std.os.Errno { code } => fail uq.Bad { msg: "open $path: ${std.os.Errno { code }.message()}" }
+        _ => ?
+    }
+}
+
+/// Where time zones are, the only other files an expression may read.
+priv fn is_zone(path: str) -> bool {
+    path == "/etc/localtime" || (path.contains("/zoneinfo/") && (path.starts_with("/usr/") || path.starts_with("/etc/")) && !path.contains(".."))
+}
+
+/// What expressions get in place of the file system: `load` reads below the root, all else goes to `Fs.Empty` and fails.
+pub layer Jail(move root: str): std.sys.Fs needs { std.sys.Fs, std.os.Libc } {
+    fn read_into_os(path: std.path.OsPath, mut into: std.bytes.Bytes) fails { std.sys.IoError } {
+        let name: str = path.display_safe()
+        provide { std.sys.SystemFs } {
+            into.push_bytes((read_below(root, name) catch { _ => fail std.sys.io_of(std.os.EPERM, name) }).data)
+        }
+    }
+    fn open(path: str, how: std.sys.OpenHow) -> std.os.Fd fails { std.sys.IoError } {
+        if !is_zone(path) || how != std.sys.OpenHow.ReadNonBlock { fail std.sys.io_of(std.os.EPERM, path) }
+        provide { std.sys.SystemFs } { std.sys.Fs.open(path, how)? }
+    }
+    fn stat_fd(fd: std.os.Fd) -> std.sys.Stat fails { std.sys.IoError } { provide { std.sys.SystemFs } { std.sys.Fs.stat_fd(fd)? } }
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        provide { std.sys.SystemFs } { std.sys.Fs.read_at(fd, at, len, mut into)? }
+    }
+    fn close(move fd: std.os.Fd) fails { std.sys.IoError } { provide { std.sys.SystemFs } { std.sys.Fs.close(move fd)? } }
+    ..
+}
+
+/// Writes a file that was read with `read_below`. Goes to its folder first, so nothing that happens to the way there matters.
+priv fn write_below(root: str, found: Found, data: [u8]) needs { uq.World, uq.Posix, Unix, std.os.Libc } fails { uq.Bad } {
+    try {
+        let dir: std.os.DirFd = open_folder(root, found.place)?
+        defer dir.close_quiet()
+        let name: str = name_of(found.place)
+        // also when a link took its place
+        let now: std.sys.CStat = dir.fstatat_bytes(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if !same_file(now, found.id) { fail uq.Bad { msg: "${found.place} was changed by someone else, nothing was written" } }
+        // too late to stop
+        let _: u32 = Unix.alarm(0)
+        let _: i32 = Unix.fchdir(dir.raw_fd())?
+        uq.save(name, data)?
+    } catch {
+        std.os.Errno { code } => fail uq.Bad { msg: "write ${found.place}: ${std.os.Errno { code }.message()}" }
+        _ => ?
+    }
+}
+
+priv fn same_file(a: std.sys.CStat, b: std.sys.CStat) -> bool {
+    std.sys.stat_dev(a) == std.sys.stat_dev(b) && std.sys.stat_ino(a) == std.sys.stat_ino(b)
+        && std.sys.stat_mode(a) == std.sys.stat_mode(b) && std.sys.stat_size(a) == std.sys.stat_size(b)
+        && std.sys.stat_mtime(a).sec == std.sys.stat_mtime(b).sec && std.sys.stat_mtime(a).nsec == std.sys.stat_mtime(b).nsec
+}

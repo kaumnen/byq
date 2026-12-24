@@ -204,8 +204,10 @@ priv fn wants_colors(o: Opts) -> bool needs { std.sys.Env, std.sys.Stdio } {
     !o.no_colors && !o.in_place && o.split == "" && std.sys.Env.var_non_empty("NO_COLOR") is .None && std.sys.Stdio.is_tty(1)
 }
 
-priv fn start() needs { World, std.sys.Stdio, Posix, std.os.Libc } fails { Bad, Unsupported, std.sys.IoError } {
-    let o: Opts = parse_args(std.os.args())?
+priv fn start() needs { World, std.sys.Stdio, Posix, mcp.Unix, std.os.Libc } fails { Bad, Unsupported, std.sys.IoError } {
+    let args: Vec<str> = std.os.args()
+    if args.len() > 0 && args[0] == "mcp" { return mcp.serve(args.slice(1, args.len()))? }
+    let o: Opts = parse_args(args)?
     if o.help || o.version { std.sys.Stdio.write_out(if o.help { HELP } else { VERSION })?; return }
     let w: Work = Work { e: Eval.new(), p: Printer.new(), keep: keep.Keep.new(wants_edits(o)) }
     w.e.merge_to_spec = o.merge_to_spec
@@ -229,7 +231,7 @@ priv fn start() needs { World, std.sys.Stdio, Posix, std.os.Libc } fails { Bad, 
 }
 
 pub fn main() -> u8 needs { World, std.sys.Stdio, std.os.Libc } {
-    try { provide { Posix } { start()? }; 0 } catch {
+    try { provide { Posix, mcp.Unix } { start()? }; 0 } catch {
         Bad { msg } => { std.sys.Stdio.eprintln("Error: $msg"); 1 }
         Unsupported { what } => { std.sys.Stdio.eprintln("Error: uq does not support $what yet"); UNSUPPORTED }
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Error: could not write output"); 1 }

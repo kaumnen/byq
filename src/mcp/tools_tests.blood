@@ -1,0 +1,49 @@
+namespace uq.mcp
+
+priv fn cut_of(s: str, limit: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str(s)
+    let was_cut: bool = cut(mut b, limit)
+    assert was_cut == (s.len() > limit)
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+test "where a text is cut" {
+    assert cut_of("abc", 3) == "abc"
+    assert cut_of("one\ntwo\nthree\n", 10) == "one\ntwo\n"
+    // a line longer than half of it is cut inside
+    assert cut_of("a\nbcdefghijkl", 10) == "a\nbcdefghi"
+    assert cut_of("abcdefghé", 9) == "abcdefgh"
+}
+
+priv fn checked(name: str, args: str) -> str {
+    let .Some(tool) = find_tool(name, false) else { return "no tool" }
+    try { check(tool, std.json.Value.parse(args)?)?; "ok" } catch {
+        uq.Bad { msg } => msg
+        std.json.Bad { .. } => "bad json"
+    }
+}
+
+test "arguments" {
+    assert checked("query", "{\"file\":\"a\",\"expression\":\".\",\"text\":null}") == "ok"
+    assert checked("query", "{\"file\":\"a\"}") == "`expression` is missing"
+    assert checked("query", "{\"expression\":null}") == "`expression` is missing"
+    assert checked("query", "{\"expression\":1}") == "`expression` has to be a string"
+    assert checked("query", "{\"expression\":\".\",\"output_format\":\"hcl\"}") == "ok"
+    assert checked("query", "{\"expression\":\".\",\"input_format\":\"hcl\"}").starts_with("`input_format` can only be yaml, json")
+    assert checked("edit", "{\"file\":\"a\",\"expr\":\".\"}") == "there is no argument `expr`, only file, expression, input_format"
+    assert checked("outline", "{\"file\":\"a\",\"depth\":3}") == "ok"
+    assert checked("outline", "{\"file\":\"a\",\"depth\":-1}") == "`depth` has to be a whole number, 0 or more"
+}
+
+test "the list of tools" {
+    assert names(tools(false).at(0) ?? std.json.Value.Null).len() == 4
+    assert tools(false).len() == 4 && tools(true).len() == 3
+    assert find_tool("edit", true) is .None && find_tool("query", true) is .Some(_)
+}
+
+test "what is below the root" {
+    assert is_below("/a/b", "/a/b/c") && is_below("/a/b", "/a/b") && is_below("/", "/x")
+    assert !is_below("/a/b", "/a/bc") && !is_below("/a/b", "/a")
+    assert is_zone("/usr/share/zoneinfo/Europe/Belgrade") && !is_zone("/usr/share/zoneinfo/../../../etc/passwd") && !is_zone("/etc/passwd")
+}

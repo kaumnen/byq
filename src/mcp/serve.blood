@@ -1,0 +1,196 @@
+/// `uq mcp`: an MCP server, every line on stdin and stdout is one JSON message.
+/// In version 2026-07-28 each request says which version it is, before that a client starts with `initialize`.
+namespace uq.mcp
+
+priv const NEW: str = "2026-07-28"
+priv const OLD: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+priv const META: str = "io.modelcontextprotocol"
+
+priv const PARSE_ERROR: i64 = -32700
+priv const INVALID_REQUEST: i64 = -32600
+priv const NO_METHOD: i64 = -32601
+priv const INVALID_PARAMS: i64 = -32602
+priv const WRONG_VERSION: i64 = -32022
+
+priv const HELP: str = "uq mcp lets AI agents read and change files as an MCP server on stdin and stdout.
+
+Usage:
+  uq mcp [--root DIR] [--read-only]
+
+  --root DIR     the folder tools can use, by default the current one
+  --read-only    without the tool that changes files
+"
+
+pub struct Server {
+    /// without links and without a slash at the end
+    pub root: str
+    pub read_only: bool = false
+    /// there was an `initialize`
+    priv greeted: bool = false
+}
+
+/// The arguments after `uq mcp`.
+priv fn options(args: Vec<str>) -> Option<Server> needs { std.sys.Fs } fails { uq.Bad } {
+    let root: str = ""
+    let read_only: bool = false
+    let i: u64 = 0
+    while i < args.len() {
+        let arg: str = args[i].clone()
+        i += 1
+        if arg == "--read-only" { read_only = true }
+        else if arg.starts_with("--root=") { root = arg[7..arg.len()].clone() }
+        else if arg == "--root" && i < args.len() { root = args[i].clone(); i += 1 }
+        else if arg == "--help" || arg == "-h" { return .None }
+        else { fail uq.Bad { msg: "uq mcp doesn't know $arg, there are --root DIR and --read-only" } }
+    }
+    let real: str = std.sys.Fs.resolve(if root == "" { "." } else { root }) ?? ""
+    let is_folder: bool = real != "" && try { std.sys.Fs.stat(real)?.kind == std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
+    if !is_folder { fail uq.Bad { msg: "$root is not a folder" } }
+    // some clients start servers there
+    if root == "" && real == "/" { fail uq.Bad { msg: "uq mcp was started in /, choose a folder with --root" } }
+    .Some(Server { root: real, read_only })
+}
+
+pub fn serve(args: Vec<str>) needs { uq.World, uq.Posix, Unix, std.sys.Stdio, std.os.Libc } fails { uq.Bad, std.sys.IoError } {
+    let .Some(s) = options(args)? else { std.sys.Stdio.write_out(HELP)?; return }
+    let input: std.io.StdinLineReader = std.io.StdinLineReader.new(std.io.Options.bounded(1 << 31))
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let next: Option<Vec<u8>> = try { input.next_line_bytes()? } catch {
+            std.io.TooLong { .. } => fail uq.Bad { msg: "a message over 2 GB" }
+            _ => ?
+        }
+        let .Some(line) = next else { return }
+        out.clear()
+        receive(mut s, line, mut out)
+        if out.len() > 0 { std.sys.Stdio.write_out(out.view_of())? }
+    }
+}
+
+/// Puts the answer to one line in `out`, notifications get none.
+priv fn receive(mut s: Server, line: [u8], mut out: std.bytes.Bytes) needs { uq.World, uq.Posix, Unix, std.sys.Stdio, std.os.Libc } {
+    if uq.trim(line).len == 0 { return }
+    let m: std.json.Value = std.json.Value.parse_bytes(line) catch {
+        std.json.Bad { .. } => { fault(mut out, "", PARSE_ERROR, "this is not JSON"); out.push_byte('\n'); return }
+    }
+    // only 2025-03-26 has more than one message in a line
+    if m is .List { items } && items.len() > 0 {
+        out.push_byte('[')
+        for item in items.view_of() {
+            let at: u64 = out.len()
+            if at > 1 { out.push_byte(',') }
+            let from: u64 = out.len()
+            answer(mut s, item, mut out)
+            if out.len() == from { out.truncate(at) }
+        }
+        if out.len() == 1 { out.clear(); return }
+        out.push_byte(']')
+    } else { answer(mut s, m, mut out) }
+    if out.len() > 0 { out.push_byte('\n') }
+}
+
+/// Who an answer is for.
+priv struct Ask {
+    /// as JSON, empty when there is none
+    priv id: str
+    /// speaks `NEW`
+    priv is_new: bool
+}
+
+priv fn answer(mut s: Server, m: std.json.Value, mut out: std.bytes.Bytes) needs { uq.World, uq.Posix, Unix, std.sys.Stdio, std.os.Libc } {
+    let id: str = ""
+    if m.get_view("id") is .Some(v) && (v.is_str() || v.is_number()) { id = v.encode() }
+    let method: str = text_of(m, "method") ?? ""
+    if method == "" {
+        // nobody asked for answers
+        if m.get_view("result") is .None && m.get_view("error") is .None { fault(mut out, id, INVALID_REQUEST, "this is not a request") }
+        return
+    }
+    if m.get_view("id") is .None { return }
+    if id == "" { return fault(mut out, "", INVALID_REQUEST, "an id is a string or a number") }
+    if text_of(m, "jsonrpc") != .Some("2.0") { return fault(mut out, id, INVALID_REQUEST, "jsonrpc has to be 2.0") }
+    let params: std.json.Value = m.get("params") ?? nothing()
+    if !params.is_object() { return fault(mut out, id, INVALID_PARAMS, "params has to be an object") }
+
+    if method == "initialize" {
+        s.greeted = true
+        let wanted: str = text_of(params, "protocolVersion") ?? ""
+        let version: str = if OLD.to_vec().contains(wanted) { wanted } else { OLD[0] }
+        start(mut out, Ask { id: id.clone(), is_new: false })
+        out.push_str("\"protocolVersion\":\"$version\",\"capabilities\":{\"tools\":{}},\"serverInfo\":${server_info()},\"instructions\":")
+        put(mut out, instructions(s))
+        out.push_str("}}")
+        return
+    }
+    let meta: std.json.Value = params.get("_meta") ?? std.json.Value.Null
+    let version: Option<view std.json.Value> = meta.get_view("$META/protocolVersion")
+    let is_new: bool = version is .Some(_)
+    if version is .Some(v) {
+        if v.as_str() != .Some(NEW) {
+            fault(mut out, id, WRONG_VERSION, "Unsupported protocol version", "{\"supported\":[\"$NEW\",\"${std.text.join(OLD.to_vec(), "\",\"")}\"],\"requested\":${v.encode()}}")
+            return
+        }
+        let able: Option<view std.json.Value> = meta.get_view("$META/clientCapabilities")
+        if !(able is .Some(c) && c.is_object()) { return fault(mut out, id, INVALID_PARAMS, "$META/clientCapabilities is missing in _meta") }
+    } else if !s.greeted && method != "ping" {
+        return fault(mut out, id, INVALID_PARAMS, "$META/protocolVersion is missing in _meta, only clients that sent initialize can leave it out")
+    }
+
+    let ask: Ask = Ask { id: id.clone(), is_new }
+    // what doesn't change while the server runs
+    let stays: str = if is_new { "\"ttlMs\":3600000,\"cacheScope\":\"private\"," } else { "" }
+    match method {
+        "ping" if !is_new => { start(mut out, ask); out.push_str("}}") }
+        "server/discover" if is_new => {
+            start(mut out, ask)
+            out.push_str("$stays\"supportedVersions\":[\"$NEW\"],\"capabilities\":{\"tools\":{}},\"instructions\":")
+            put(mut out, instructions(s))
+            out.push_str("}}")
+        }
+        // nothing here ever changes, so this is the only message it gets
+        "subscriptions/listen" if is_new => out.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/subscriptions/acknowledged\",\"params\":{\"_meta\":{\"$META/subscriptionId\":$id},\"notifications\":{}}}")
+        "tools/list" => {
+            if params.get_view("cursor") is .Some(_) { return fault(mut out, id, INVALID_PARAMS, "there is only one page of tools") }
+            start(mut out, ask)
+            out.push_str("$stays\"tools\":${tools(s.read_only).encode()}}}")
+        }
+        "tools/call" => {
+            let name: str = text_of(params, "name") ?? ""
+            let .Some(tool) = find_tool(name, s.read_only) else { return fault(mut out, id, INVALID_PARAMS, "Unknown tool: $name") }
+            let args: std.json.Value = params.get("arguments") ?? nothing()
+            if !args.is_object() { return fault(mut out, id, INVALID_PARAMS, "arguments has to be an object") }
+            start(mut out, ask)
+            call(s, tool, args, mut out)
+            out.push_str("}}")
+        }
+        _ => fault(mut out, id, NO_METHOD, "Method not found")
+    }
+}
+
+priv fn nothing() -> std.json.Value { std.json.Value.Object { keys: std.Vec.new<str>().items, values: std.Vec.new<std.json.Value>().items } }
+
+priv fn text_of(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(x) { x.as_str() } else { .None } }
+
+priv fn server_info() -> str { "{\"name\":\"uq\",\"version\":\"${uq.VERSION.trim().replace("uq ", "")}\"}" }
+
+priv fn put(mut out: std.bytes.Bytes, b: [u8]) { uq.json.push_string(mut out, b, 0, b.len) }
+
+/// The start of an answer, its fields and `}}` come next.
+priv fn start(mut out: std.bytes.Bytes, ask: Ask) {
+    out.push_str("{\"jsonrpc\":\"2.0\",\"id\":${ask.id},\"result\":{")
+    if ask.is_new { out.push_str("\"resultType\":\"complete\",\"_meta\":{\"$META/serverInfo\":${server_info()}},") }
+}
+
+priv fn fault(mut out: std.bytes.Bytes, id: str, code: i64, message: str, data: str = "") {
+    out.push_str("{\"jsonrpc\":\"2.0\",")
+    if id != "" { out.push_str("\"id\":$id,") }
+    out.push_str("\"error\":{\"code\":$code,\"message\":")
+    put(mut out, message)
+    if data != "" { out.push_str(",\"data\":$data") }
+    out.push_str("}}")
+}
+
+priv fn instructions(s: Server) -> str {
+    r#"Paths are seen from ROOT, nothing outside of it can be used. Expressions look like jq, but keys in new maps need quotes: `{"name": .a}`. `ireduce` is `reduce`: `.[] as $x ireduce (0; . + $x)`. `any_c(a)` and `all_c(a)` are `any(a)` and `all(a)`, `.[-1]` is `last`, `sub` replaces all matches. There is no def, add, range, empty, gsub or try. `. * load("other.yaml")` merges files."#
+        .replace("ROOT", s.root)
+}
