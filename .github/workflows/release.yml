@@ -25,7 +25,7 @@ jobs:
             cpu: -march=x86-64
             old: qemu-x86_64 -cpu qemu64
           - name: linux_arm64
-            os: ubuntu-26.04-arm
+            os: ubuntu-24.04-arm # clang on 26.04 finds no libgcc for musl
             target: --target aarch64-unknown-linux-musl
             cpu: -march=armv8-a
             old: qemu-aarch64 -cpu cortex-a53
