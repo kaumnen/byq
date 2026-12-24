@@ -3,7 +3,7 @@
 set -eu
 
 fetch() { if command -v curl > /dev/null; then curl -fsSL --retry 3 "$1" -o "$2"; else wget -q "$1" -O "$2"; fi; }
-check() { if command -v sha256sum > /dev/null; then sha256sum -c; else shasum -a 256 -c; fi; }
+check() { if command -v sha256sum > /dev/null; then sha256sum -c -; else shasum -a 256 -c -; fi; }
 
 version=$(sed -n 's/.*"uq \([0-9.]*\)\\n"$/\1/p' "$GITHUB_ACTION_PATH/src/help.blood")
 case "$RUNNER_OS-$RUNNER_ARCH" in
