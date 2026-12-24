@@ -50,6 +50,10 @@ EXAMPLES = [
 FILES = [
     ('a {\n  b = 1\n  c = 2\n}\n', ".a.long = 3", 'a {\n  b    = 1\n  c    = 2\n  long = 3\n}\n'),
     ('a {\n  b  = 1\n  c   = 2\n}\n', ".a.long = 3", 'a {\n  b  = 1\n  c   = 2\n  long = 3\n}\n'),
+    ('a "b" {\n    c=1\n    d   = "x" # y\n}\n', ".a.b.c = 2", 'a "b" {\n    c = 2\n    d   = "x" # y\n}\n'),
+    ('a {\n    b = 1\n    c = 2\n}\n', ".a.long = 3", 'a {\n    b    = 1\n    c    = 2\n    long = 3\n}\n'),
+    ("a {\n    b = f({\n        c = 1\n    })\n}\nd {\n    e = 1\n}\n", ".d.e = 2", "a {\n    b = f({\n        c = 1\n    })\n}\nd {\n    e = 2\n}\n"),
+    ("a {\n    b = f({\n        c = {\n            d = 1\n        }\n    })\n    e = 1\n}\n", '.a.b = {"c": 1}', "a {\n    b = {\n        c = 1\n    }\n    e = 1\n}\n"),
     ("a = 1\nb=2", ".b = 3", "a = 1\nb = 3"),
     ("a=1\nb=2", ".c = 3", "a=1\nb=2\nc = 3"),
     ("a {\n\tb=1\n\tc=2\n}\n", ".a.d.e = 3", "a {\n\tb=1\n\tc=2\n\td = {\n\t\te = 3\n\t}\n}\n"),

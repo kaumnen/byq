@@ -18,6 +18,7 @@ test "new lines go in as far as the others" {
     let old: str = "a {\n  b = 1\n}\n"
     let new: str = "a {\n  b = 1\n  c = {\n    d = 2\n  }\n}\n"
     assert merged("a {\n\tb=1\n}\n", old, new) == "a {\n\tb=1\n\tc = {\n\t\td = 2\n\t}\n}\n"
+    assert merged("a {\n    b=1\n}\n", old, old.replace("1", "2")) == "a {\n    b = 2\n}\n"
     assert merged("a {\n    b=1\n}\n", old, new) == "a {\n    b=1\n    c = {\n        d = 2\n    }\n}\n"
 }
 

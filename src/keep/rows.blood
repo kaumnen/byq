@@ -73,22 +73,32 @@ priv fn Merge.put(mut m: Merge, row: [u8]) {
     m.out.push_bytes(row)
 }
 
-/// Puts a line that uq printed, as far in as it would be in the file.
-priv fn Merge.put_new(mut m: Merge, row: [u8]) {
+/// A line that uq printed, as far in as it would be in the file.
+priv fn Merge.moved(m: Merge, row: [u8]) -> Vec<u8> {
     let n: u64 = 0
     while n < row.len && row[n] == ' ' { n += 1 }
-    if n % 2 == 1 || m.step.view_of().eq("  ") { m.put(row); return }
-    m.put("")
-    for _ in 0..n / 2 { m.out.push_bytes(m.step) }
-    m.out.push_bytes(row[n..row.len])
+    if n % 2 == 1 { return row.to_vec() }
+    let out: Vec<u8> = []
+    for _ in 0..n / 2 { out.append_copy(m.step) }
+    for c in row[n..row.len] { out.push(c) }
+    out
 }
 
-/// Learns from a line of the file how far in its lines are.
-priv fn Merge.learn(mut m: Merge, file: [u8], printed: [u8]) {
-    let n: u64 = skip_blanks(printed, 0)
-    let k: u64 = skip_blanks(file, 0)
-    if n == 0 || n % 2 == 1 || k == 0 || k % (n / 2) != 0 { return }
-    m.step = file[0..k / (n / 2)].to_vec()
+/// What most lines of the file have where uq prints two spaces. Others can be text that uq doesn't move.
+priv fn step_of(a: Rows, o: Rows, in_a: [u64]) -> Vec<u8> {
+    let count: Map<Vec<u8>, u64> = Map.new()
+    let best: Vec<u8> = b"  ".to_vec()
+    let most: u64 = 0
+    for x in 0..o.rows.len() {
+        if in_a[x] == NOWHERE || skip_blanks(o.row(x), 0) != 2 { continue }
+        let row: [u8] = a.row(in_a[x])
+        let step: Vec<u8> = row[0..skip_blanks(row, 0)].to_vec()
+        if step.len() == 0 { continue }
+        let n: u64 = (count.lookup(step) ?? 0) + 1
+        count.insert(step.clone(), n)
+        if n > most { most = n; best = step }
+    }
+    best
 }
 
 /// `old` is how uq prints `file`, `new` how it prints what the expression made. Gives `file` with the difference in it.
@@ -99,7 +109,7 @@ pub fn merge_rows(file: [u8], old: [u8], new: [u8], own: bool) -> std.bytes.Byte
     let n: Rows = rows(new)
     let in_a: Vec<u64> = places(o, a)
     let in_n: Vec<u64> = places(o, n)
-    let m: Merge = Merge { out: std.bytes.Bytes.with_capacity(file.len + new.len / 8), crlf: std.bytes.ends_with(n.row_or_none(0), "\r\n"), step: b"  ".to_vec() }
+    let m: Merge = Merge { out: std.bytes.Bytes.with_capacity(file.len + new.len / 8), crlf: std.bytes.ends_with(n.row_or_none(0), "\r\n"), step: step_of(a, o, in_a) }
     let i: u64 = 0
     let j: u64 = 0
     let k: u64 = 0
@@ -115,7 +125,7 @@ pub fn merge_rows(file: [u8], old: [u8], new: [u8], own: bool) -> std.bytes.Byte
         // empty lines that only the file has stay
         while !same && i < i_to && a.is_empty(i) && (j == to || !o.is_empty(j)) { m.put(a.row(i)); i += 1 }
         if same { for x in i..i_to { m.put(a.row(x)) } }
-        else { for x in k..k_to { if own { m.put_new(n.row(x)) } else { m.put(n.row(x)) } } }
+        else { for x in k..k_to { if own { m.put(m.moved(n.row(x))) } else { m.put(n.row(x)) } } }
         if last {
             // no line break at the end stays like that
             let end: u64 = m.out.len()
@@ -127,9 +137,9 @@ pub fn merge_rows(file: [u8], old: [u8], new: [u8], own: bool) -> std.bytes.Byte
         let mine: [u8] = a.row(i_to)
         let was: [u8] = o.row(to)
         let is: [u8] = n.row(k_to)
-        m.learn(mine, was)
         // a line that only moved its `=` does so in the file too, if it looked like that before
-        if was.eq(is) || (own && !mine.eq(was)) { m.put(mine) } else { m.put(is) }
+        let deeper: bool = skip_blanks(was, 0) != skip_blanks(is, 0)
+        if was.eq(is) || (own && !deeper && !mine.eq(m.moved(was))) { m.put(mine) } else if own { m.put(m.moved(is)) } else { m.put(is) }
         i = i_to + 1
         j = to + 1
         k = k_to + 1
