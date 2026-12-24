@@ -40,6 +40,10 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -yq libxml2-utils lua5.4
           python3 tests/valid.py ./uq --all "$GITHUB_RUN_NUMBER"
+      - name: talk to uq mcp, by hand and with the official client
+        run: |
+          python3 tests/mcp.py ./uq
+          python3 tests/mcp_client.py ./uq
       - name: run the examples in the docs
         run: python3 tests/docs.py ./uq
       - name: check that -i changes only what it has to
