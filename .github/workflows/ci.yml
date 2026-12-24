@@ -84,6 +84,7 @@ jobs:
         run: |
           python3 tests/run.py ./uq.exe
           python3 tests/files.py ./uq.exe
+          python3 tests/keep.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"
           python3 tests/fuzz.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"
           python3 tests/fuzz_query.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"
           python3 tests/fuzz_formats.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"
