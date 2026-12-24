@@ -55,6 +55,8 @@ jobs:
         run: python3 tests/fuzz_query.py ./uq 60 "$GITHUB_RUN_NUMBER"
       - name: compare on mutated files of other formats
         run: python3 tests/fuzz_formats.py ./uq 60 "$GITHUB_RUN_NUMBER"
+      - name: read HCL and write it again
+        run: python3 tests/hcl.py ./uq
       - name: put it where the action looks for it
         run: |
           dir="$RUNNER_TEMP/uq-$(./uq --version | sed 's/uq //')/bin"

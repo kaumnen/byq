@@ -56,7 +56,7 @@ def execute(binary, args, text):
     return r.returncode, r.stdout, r.stderr
 
 
-def compare(binary, job, seconds, seed):
+def compare(binary, job, seconds, seed, alike=alike):
     """Runs what `job(rnd)` makes, arguments and input, with both until the time is up."""
     uq, yq = os.path.abspath(binary), fetch.yq()
     rnd, count, wrong = random.Random(seed), collections.Counter(), []

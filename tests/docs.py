@@ -20,13 +20,13 @@ def run(command, cwd, binary):
 def language(command):
     """what GitHub should highlight the output as"""
     last = command.strip().split("\n")[-1]
-    names = {"props": "properties", "shell": "ini", "kyaml": "yaml", "base64": "text"}
+    names = {"props": "properties", "shell": "ini", "kyaml": "yaml", "base64": "text", "tf": "hcl"}
     if found := re.search(r"-o (\w+)", last):
         return names.get(found[1], found[1])
     if not re.search(r"^(\w+=\S+ )?uq |\| uq |^cat ", last) or "while" in last or "||" in last:
         return "text"
-    found = re.search(r"\.(json|xml|toml|ini|csv)$", last)
-    return found[1] if found else "yaml"
+    found = re.search(r"\.(json|xml|toml|ini|csv|tf)$", last)
+    return names.get(found[1], found[1]) if found else "yaml"
 
 
 def page(path, binary, write):

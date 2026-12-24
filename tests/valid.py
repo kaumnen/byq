@@ -293,6 +293,10 @@ def check(binary, name, data, tmp, count, found):
             kind, why = ("same", "") if same(got, want) else ("different", f"{got!r}\n  not  {want!r}")
         except Invalid as e:
             kind, why = "invalid", str(e)
+        if name == "hcl" and kind == "same":
+            back = subprocess.run([binary, "-p", "hcl", "-o", "json", "."], input=p.stdout, capture_output=True, timeout=60)
+            if back.returncode or not same(json.loads(back.stdout), data):
+                kind, why = "read in another way", (back.stdout + back.stderr).decode(errors="replace")
     if kind == "same" or len(data) == 1:
         count[kind] += len(data)
         if kind != "same":
@@ -306,6 +310,9 @@ def check(binary, name, data, tmp, count, found):
 def blocks(binary, tmp):
     """a whole configuration for terraform"""
     p = subprocess.run([binary, "-o", "hcl", "."], input=CONFIG.encode(), capture_output=True, check=True)
+    again = subprocess.run([binary, "-p", "hcl", "-o", "hcl", "."], input=p.stdout, capture_output=True, check=True)
+    if again.stdout != p.stdout:
+        raise Invalid(f"reading and writing it again makes {again.stdout.decode()}")
     with open(f"{tmp}/main.tf", "wb") as f:
         f.write(p.stdout)
     call([terraform(), "init", "-no-color"], cwd=tmp)

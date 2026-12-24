@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compare uq with the real yq on mutated files of all formats: fuzz_formats.py BINARY [SECONDS] [SEED] [FORMAT]"""
-import random, sys
+import json, random, re, sys
 from fuzz import TOKENS, compare, mutate, seeds
+from run import alike
 
 # format: files, what gets put into them, comments, flags for reading and writing it
 FORMATS = {
@@ -24,6 +25,14 @@ FORMATS = {
         ["[", "]", "[[", "]]", "{", "}", "=", " = 1\n", ".", ",", '"', "'", '"""', "'''", "\\n", "\\u00e9", "true", "nan", "+", "_", "0b1",
          "2020-01-01", "\n", "é", "\r\n", "a = 1\n", "[a]\n", "#"],
         ["# one\n", "  # two\n", "\n\n", "# three\n\n"], [["-C"]]),
+    "hcl": (
+        ['# top\nresource "a" "b" {\n  c = var.d[0] # one\n  e = "x ${f.g} $${h}"\n\n  i {\n    j = [1, 2.50, null]\n  }\n  i {\n    j = []\n  }\n}\n',
+         'a = {\n  b = 1, "c d" : true\n  (e) = f(1, "x"...)\n}\ng = <<-EOT\n    h ${i}\n      j\n  EOT\nk = [for l in m : l.n if l != ""]\n',
+         'a = b ? "c" : !d\ne = <<F\nx\nF\ng = {for h, i in j : h => i...}\nk = l[*].m\nn = (\n  1 + 2 * o\n)\n'],
+        ["{", "}", "[", "]", "(", ")", "=", ":", ",", '"', "${", "$${", "}", "<<EOT\n", "<<-A\n", "EOT\n", "\\n", "\\u00e9", "\\", "?", "...",
+         "=>", "==", "-", "!", "&&", "*", ".", "[*]", ".*", "1", "1e3", "0x1", "a", "a-b", "é", "null", "for ", " in ", " if ", "\n", "\r\n", "\t",
+         "a = 1\n", "b {}\n", 'b "c" {\n}\n', "{ a = 1 }", "%{ if a }", "%{ endif }", "$", "%", "'", "\ufeff"],
+        ["# c\n", "// c\n", "/* c */", "\n", " # c", "/* c\n d */"], [["-C"]]),
     "ini": (
         ["; top\nkey = value\n[one]\na = 1 ; note\nb : \"x y\"\n\n[two]\nc = %(d)s\nd = 5\n", "[s]\nlong = a \\\n  b\nquoted = `x = y`\nempty =\n-  = z\n"],
         ["[", "]", "=", ":", ";", "#", '"', '"""', "`", "'", "\\", "%(a)s", "%", "\n", "\r\n", " ", "a", "[one]\n", "é", "-"],
@@ -52,6 +61,34 @@ FORMATS = {
 OUTPUT = {"shell": [["--shell-key-separator=__"], ["-r"]]}
 
 
+def values(text, path=""):
+    """What is in json, without the order of keys and where in a list something is"""
+    def visit(v, path):
+        if isinstance(v, (Pairs, list)):
+            return [x for k, item in (v if isinstance(v, Pairs) else [("", i) for i in v]) for x in visit(item, f"{path}/{k}" if k else path)]
+        if isinstance(v, str):
+            v = re.sub(r"\s+", "", v).replace("$${", "${").replace("%%{", "%{")
+        return [(path, "" if v is None else v)]
+    return visit(json.loads(text, object_pairs_hook=Pairs, parse_int=float), path)
+
+
+class Pairs(list):
+    pass
+
+
+def hcl_alike(want, got, about, doc):
+    """Where uq reads hcl in another way than yq on purpose: keys keep their order, blocks with the same name are a list and not the
+    same key twice, expressions stay text also when they have a result without variables, `$${` stays when the text has `${` too,
+    null is null and not empty, numbers keep their digits, `%{ }` and `~}` are not lost"""
+    if "%{" in doc or "~" in doc:
+        return True
+    ours, theirs = values(got), values(want)
+    left = [x for x in ours if x not in theirs]
+    # what yq has calculated, keys too
+    code = re.compile(r"[-+*/%!?<>=&|([{]")
+    return all(isinstance(v, str) and code.search(v) or re.search("[([\"]", path) for path, v in left) and len(ours) <= len(theirs) + len(left)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -61,14 +98,19 @@ def main():
 
     def job(rnd):
         source = rnd.choice(wanted)
-        target = rnd.choice([source, "yaml", *FORMATS, *OUTPUT])
+        # valid.py and hcl.py are for hcl as output
+        target = rnd.choice([source, "yaml", *(f for f in FORMATS if f != "hcl"), *OUTPUT])
         files, tokens, comments, flags = FORMATS.get(source) or (yaml, TOKENS, ["# c\n", "\n"], [["-c"], ["-N"]])
         more = OUTPUT.get(target) or ([["-P"], ["-C"]] if target == "yaml" else FORMATS[target][3])
         args = [*rnd.choice([[], flags[0], rnd.choice(flags)]), *rnd.choice([[], rnd.choice(more)])]
         expr = rnd.choice([".", ".", ".", ".", ".[]", '.. style=""', ".. |= .", ".new.key = [1, {}]", "sort_keys(.)", ".a", "to_entries"])
-        return ["-p", source, "-o", target, *args, expr], mutate(rnd.choice(files), rnd, tokens, comments)
+        text = mutate(rnd.choice(files), rnd, tokens, comments)
+        if source == "hcl":
+            # yq can't have integers with more than 64 bits
+            target, args, expr, text = "json", ["-I0"], ".", re.sub(r"(\de\d)\d+", r"\1", text)
+        return ["-p", source, "-o", target, *args, expr], text
 
-    compare(sys.argv[1], job, seconds, seed)
+    compare(sys.argv[1], job, seconds, seed, lambda *x: (hcl_alike if x[2].startswith("-p hcl") else alike)(*x))
 
 
 if __name__ == "__main__":
