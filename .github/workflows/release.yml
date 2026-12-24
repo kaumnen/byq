@@ -20,12 +20,12 @@ jobs:
       matrix:
         include:
           - name: linux_amd64
-            os: ubuntu-24.04
+            os: ubuntu-26.04
             target: --target x86_64-unknown-linux-musl
             cpu: -march=x86-64
             old: qemu-x86_64 -cpu qemu64
           - name: linux_arm64
-            os: ubuntu-24.04-arm
+            os: ubuntu-26.04-arm
             target: --target aarch64-unknown-linux-musl
             cpu: -march=armv8-a
             old: qemu-aarch64 -cpu cortex-a53
@@ -73,7 +73,7 @@ jobs:
 
   publish:
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
       packages: write
