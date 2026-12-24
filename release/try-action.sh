@@ -3,7 +3,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 temp=$(mktemp -d)
-(cd dist && shasum -a 256 uq_*) > "$temp/checksums.txt"
+sum() { if command -v sha256sum > /dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+(cd dist && sum uq_*) > "$temp/checksums.txt"
 cp dist/uq_* "$temp/"
 mkdir "$temp/bin"
 printf '#!/bin/sh\n# curl -fsSL --retry 3 URL -o FILE\ncp "%s/${4##*/}" "$6"\n' "$temp" > "$temp/bin/curl"
