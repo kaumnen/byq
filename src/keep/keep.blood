@@ -195,6 +195,7 @@ pub fn Keep.root(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], id: u32) fails { NoW
 pub fn Keep.finish(mut k: Keep, s: [u8], header: bool) -> Option<std.bytes.Bytes> {
     if k.sums.len() == 0 { return .None }
     try { k.drop_docs(s)? } catch { NoWay {} => return .None }
+    if k.edits.len() > 0 && has_odd_breaks(s) { return .None }
     if k.come == 0 && k.wiped { k.strip_notes(s) } else {
         k.notes = add(lead_notes(s[0..k.start]), mark_notes(s, k.marks))
         k.notes = add(take(k.notes, k.gone), k.come)
@@ -299,6 +300,19 @@ priv fn line_start(s: [u8], at: u64) -> u64 {
 priv fn line_end(s: [u8], at: u64) -> u64 {
     let i: u64 = std.bytes.find_byte(s, at, s.len, '\n')
     if i > at && i <= s.len && s[i - 1] == '\r' { i - 1 } else { i }
+}
+
+/// For YAML some rare characters end a line too: U+0085, U+2028, U+2029 and `\r` alone.
+priv fn has_odd_breaks(s: [u8]) -> bool {
+    let at: u64 = std.bytes.find_byte3(s, 0, s.len, '\r', 0xc2, 0xe2)
+    while at < s.len {
+        let b: [u8] = s[at..std.num.min(at + 3, s.len)]
+        if b[0] == '\r' && (b.len == 1 || b[1] != '\n') { return true }
+        if b[0] == 0xc2 && b.len > 1 && b[1] == 0x85 { return true }
+        if b[0] == 0xe2 && b.len > 2 && b[1] == 0x80 && (b[2] == 0xa8 || b[2] == 0xa9) { return true }
+        at = std.bytes.find_byte3(s, at + 1, s.len, '\r', 0xc2, 0xe2)
+    }
+    false
 }
 
 priv fn next_line(s: [u8], at: u64) -> u64 { std.num.min(std.bytes.find_byte(s, at, s.len, '\n') + 1, s.len) }
