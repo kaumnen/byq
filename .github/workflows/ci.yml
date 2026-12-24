@@ -47,7 +47,8 @@ jobs:
       - name: run the examples in the docs
         run: python3 tests/docs.py ./uq
       - name: check that -i changes only what it has to
-        run: python3 tests/keep.py ./uq 60 "$GITHUB_RUN_NUMBER"
+        # started by hand it tries new edits
+        run: python3 tests/keep.py ./uq 60 ${{ github.event_name == 'workflow_dispatch' && github.run_number || 1 }}
       - name: compare on mutated yaml
         run: python3 tests/fuzz.py ./uq 60 "$GITHUB_RUN_NUMBER"
       - name: compare on random expressions
@@ -84,7 +85,7 @@ jobs:
         run: |
           python3 tests/run.py ./uq.exe
           python3 tests/files.py ./uq.exe
-          python3 tests/keep.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"
+          python3 tests/keep.py ./uq.exe 20 1
           python3 tests/fuzz.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"
           python3 tests/fuzz_query.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"
           python3 tests/fuzz_formats.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"

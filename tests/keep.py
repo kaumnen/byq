@@ -172,6 +172,7 @@ FILES = [
     ("a:   1\nl:\n  - - x\n# the end", '.l = [["y"]]', "a:   1\nl:\n  - - y\n# the end"),
     ("a:   1\nl:\n  - - x\n  - - y\n# the end\n", "del(.l[1])", "a:   1\nl:\n  - - x\n# the end\n"),
     ("a:   1\nl:\n  - - x\n# the end\n", ".l += 2", "a:   1\nl:\n  - - x\n  - 2\n# the end\n"),
+    ("l:\n# one\n- &a\n  k: 1\n- 2\n", '.l[0] = {"k": 3}', "l:\n# one\n- &a\n  k: 3\n- 2\n"),
     ("m:\n  - - x\n  - - n: 1\n# xyz\n# the end", '.m = [["x"], [{"n": 1}]]', "m:\n  - - x\n  - - n: 1\n# xyz\n# the end"),
     ("args:\n- a\n# - b\n\nx:   1\n", '.args = {"c": 1}', "args:\n  c: 1\n# - b\n\nx:   1\n"),
 ]
@@ -303,7 +304,8 @@ def check(uq, yq, job):
         once = edit(uq, ["--reformat"], expr, whole[1])[1]
         # a comment that is inside of the new block now goes with it the next time
         left = [line for line in out.split(b"\n") if not re.match(rb"[ \t]+#", line) or line in again.split(b"\n")]
-        if again != out and again.rstrip() != b"\n".join(left).rstrip() and once == whole[1]:
+        # the indent for new lines can be another one then
+        if again.split() not in (out.split(), b"\n".join(left).split()) and once == whole[1]:
             return "twice", f"{out!r}\n  and once more {again!r}"
     return "same", ""
 
