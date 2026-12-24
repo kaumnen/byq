@@ -92,7 +92,7 @@ claude mcp add uq -- uq mcp
 
 | | memory | size | keeps<br>comments | edits<br>in&nbsp;place | formats besides YAML and JSON |
 |---|---:|---:|:-:|:-:|---|
-| **uq** | **52&nbsp;MB** | **1.9&nbsp;MB** | ✓ | ✓ | TOML, XML, CSV, TSV, INI, Lua, properties, HCL |
+| **uq** | **52&nbsp;MB** | **2.4&nbsp;MB** | ✓ | ✓ | TOML, XML, CSV, TSV, INI, Lua, properties, HCL |
 | [jaq](https://github.com/01mf02/jaq)&nbsp;3.2.0 | 148&nbsp;MB | 3.9&nbsp;MB | | ✓ | TOML, XML, CSV, TSV, CBOR |
 | [gojq](https://github.com/itchyny/gojq)&nbsp;0.12.21 | 897&nbsp;MB | 5.8&nbsp;MB | | | none |
 | [dasel](https://github.com/TomWright/dasel)&nbsp;3.12.1 | 1.1&nbsp;GB | 12&nbsp;MB | | | TOML, XML, CSV, INI, HCL |
@@ -103,7 +103,7 @@ The chart and the memory are for [GitHub's OpenAPI description](https://github.c
 ## GitHub Actions
 
 ```yaml
-- uses: kaumnen/uq@v0.1.2
+- uses: kaumnen/uq@v0.2.0
   id: image
   with:
     cmd: uq '.services.web.image' compose.yaml
