@@ -121,7 +121,7 @@ docker run --rm -v "$PWD:/workdir" ghcr.io/kaumnen/uq '.services.web.image' comp
 - some TOML: binary numbers, dates without a time zone
 - UTF-16
 - shell completion
-- time zone names like `Europe/Oslo` on Windows
+- `uq mcp` and time zone names like `Europe/Oslo` on Windows
 - Intel Macs
 
 uq stops with exit code 3 when it can't do something. Found a bug? Please [open an issue](https://github.com/kaumnen/uq/issues).

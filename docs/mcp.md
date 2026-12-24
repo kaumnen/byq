@@ -48,6 +48,7 @@ All of them also have `input_format` for files with a name that doesn't tell the
 - `edit` refuses an expression that would leave only a part of the file, like `.a` in place of `.a = 1`. It also can't take whole documents out of a file.
 - Results are cut after 30,000 bytes. The agent is told how to ask for less.
 - A call is stopped after 60 seconds.
+- Windows has no `uq mcp` yet.
 
 ## Try it by hand
 

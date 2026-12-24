@@ -54,6 +54,7 @@ jobs:
           CPU: ${{ matrix.cpu }}
         run: |
           if [ -n "$CPU" ]; then export BLOOD_CPU="$CPU"; fi
+          if [ -n "${{ matrix.exe }}" ]; then release/plain.sh; fi
           blood build uq.main -o uq${{ matrix.exe }} ${{ matrix.target }}
           file uq${{ matrix.exe }}
       - name: compare with yq

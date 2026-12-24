@@ -78,7 +78,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/blood
       - name: build
-        run: blood build uq.main -o uq.exe
+        run: |
+          release/plain.sh
+          blood build uq.main -o uq.exe
       - name: unit tests
         run: blood test
       - name: compare uq with yq
