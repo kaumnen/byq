@@ -134,9 +134,12 @@ pub fn CharSet.unpack(b: [u8]) -> CharSet {
 }
 
 /// What Go's `unicode.IsGraphic` takes, without spaces.
-pub fn CharSet.visible() -> CharSet {
+pub fn CharSet.visible() -> CharSet { CharSet.named(["L", "M", "N", "P", "S"]) }
+
+/// All characters of these classes.
+pub fn CharSet.named(names: [str]) -> CharSet {
     let s: CharSet = CharSet { ranges: [] }
-    for name in ["L", "M", "N", "P", "S"] { s.ranges.append_copy(re_named_set(name) ?? []) }
+    for name in names { s.ranges.append_copy(re_named_set(name) ?? []) }
     re_clean(mut s.ranges)
     s
 }

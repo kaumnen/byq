@@ -19,6 +19,7 @@ pub struct HclScan {
     priv depth: u32 = 0
     /// `if`, `else` and `for` that wait for their end, by the first letter
     priv open: Vec<u8> = []
+    pub letters: HclLetters = HclLetters {}
 }
 
 pub fn HclScan.new(move src: Vec<u8>) -> HclScan { HclScan { src: move src } }
@@ -86,7 +87,7 @@ pub fn HclScan.space(mut s: HclScan, lines: bool) fails { Bad } {
 // Names and numbers.
 
 /// The length of the character of a name at `at`, 0 when there is none.
-priv fn HclScan.name_len(s: HclScan, at: u64, first: bool) -> u64 fails { Unsupported } {
+priv fn HclScan.name_len(mut s: HclScan, at: u64, first: bool) -> u64 {
     if at >= s.src.len() { return 0 }
     let c: u8 = s.src[at]
     if c < 0x80 {
@@ -94,23 +95,22 @@ priv fn HclScan.name_len(s: HclScan, at: u64, first: bool) -> u64 fails { Unsupp
         return if ok { 1 } else { 0 }
     }
     let d: std.text.Decoded = go_char(s.src, at)
-    if !is_simple_letter(d.c) { fail Unsupported { what: "this character in HCL" } }
-    d.len
+    if s.letters.has(d.c, first) { d.len } else { 0 }
 }
 
-pub fn HclScan.is_name(s: HclScan) -> bool fails { Unsupported } { s.name_len(s.at, true)? > 0 }
+pub fn HclScan.is_name(mut s: HclScan) -> bool { s.name_len(s.at, true) > 0 }
 
 /// Goes over a name, false when there is none.
-pub fn HclScan.name(mut s: HclScan) -> bool fails { Unsupported } {
-    let n: u64 = s.name_len(s.at, true)?
+pub fn HclScan.name(mut s: HclScan) -> bool {
+    let n: u64 = s.name_len(s.at, true)
     if n == 0 { return false }
-    while n > 0 { s.at += n; n = s.name_len(s.at, false)? }
+    while n > 0 { s.at += n; n = s.name_len(s.at, false) }
     true
 }
 
 /// Goes over `word` when that is the whole name.
-pub fn HclScan.word(mut s: HclScan, word: str) -> bool fails { Unsupported } {
-    if !std.bytes.starts_with(s.src.view_range(s.at, s.src.len()), word) || s.name_len(s.at + word.len(), false)? > 0 { return false }
+pub fn HclScan.word(mut s: HclScan, word: str) -> bool {
+    if !std.bytes.starts_with(s.src.view_range(s.at, s.src.len()), word) || s.name_len(s.at + word.len(), false) > 0 { return false }
     s.at += word.len()
     true
 }
@@ -159,7 +159,7 @@ pub fn HclScan.rest(mut s: HclScan, lines: bool) -> bool fails { Bad, Unsupporte
             if s.peek() != ':' || s.peek(1) == ':' { fail s.bad("a `?` needs a `:`") }
             s.at += 1
         } else {
-            let n: u64 = s.operator()?
+            let n: u64 = s.operator()
             if n == 0 { s.at = end; return more }
             s.at += n
         }
@@ -176,7 +176,7 @@ priv fn HclScan.expr_after(mut s: HclScan, lines: bool) fails { Bad, Unsupported
 }
 
 /// The length of the operator between two terms, 0 when there is none.
-priv fn HclScan.operator(s: HclScan) -> u64 fails { Unsupported } {
+priv fn HclScan.operator(mut s: HclScan) -> u64 {
     let c: u8 = s.peek()
     let d: u8 = s.peek(1)
     match c {
@@ -185,7 +185,7 @@ priv fn HclScan.operator(s: HclScan) -> u64 fails { Unsupported } {
         '=' | '!' => if d == '=' { 2 } else { 0 }
         '&' | '|' => if d == c { 2 } else { 0 }
         '>' => if d == '=' { 2 } else { 1 }
-        '<' => if d == '=' { 2 } else if s.is_heredoc()? { 0 } else { 1 }
+        '<' => if d == '=' { 2 } else if s.is_heredoc() { 0 } else { 1 }
         _ => 0
     }
 }
@@ -205,8 +205,8 @@ priv fn HclScan.term(mut s: HclScan, lines: bool) fails { Bad, Unsupported } {
         }
         _ => {
             if s.digit(0) { return s.number()? }
-            if s.is_heredoc()? { s.heredoc()?; return }
-            if !s.name()? { fail s.bad("expected a value") }
+            if s.is_heredoc() { s.heredoc()?; return }
+            if !s.name() { fail s.bad("expected a value") }
             let _ = s.call(lines)?
         }
     }
@@ -221,7 +221,7 @@ pub fn HclScan.call(mut s: HclScan, lines: bool) -> bool fails { Bad, Unsupporte
         path = true
         s.at += 2
         s.space(lines)?
-        if !s.name()? { fail s.bad("expected the name of a function") }
+        if !s.name() { fail s.bad("expected the name of a function") }
         s.space(lines)?
     }
     if s.peek() != '(' {
@@ -271,22 +271,22 @@ priv fn HclScan.traversal(mut s: HclScan, lines: bool) -> bool fails { Bad, Unsu
 }
 
 /// `.name`, `.0` or `.*`
-priv fn HclScan.step(mut s: HclScan, lines: bool) fails { Bad, Unsupported } {
+priv fn HclScan.step(mut s: HclScan, lines: bool) fails { Bad } {
     s.at += 1
     s.space(lines)?
     if s.peek() == '*' { s.at += 1; return }
-    if s.name()? { return }
+    if s.name() { return }
     let from: u64 = s.at
     if s.digit(0) { s.number()? }
     if s.at == from || std.bytes.find_byte(s.src, from, s.at, '.') < s.at { fail s.bad("expected a name after the `.`") }
 }
 
 /// If the brackets here have a `for` in them.
-pub fn HclScan.is_for(mut s: HclScan) -> bool fails { Bad, Unsupported } {
+pub fn HclScan.is_for(mut s: HclScan) -> bool fails { Bad } {
     let from: u64 = s.at
     s.at += 1
     s.space(true)?
-    let r: bool = s.word("for")?
+    let r: bool = s.word("for")
     s.at = from
     r
 }
@@ -355,24 +355,24 @@ priv fn HclScan.for_loop(mut s: HclScan) fails { Bad, Unsupported } {
         s.space(true)?
         if s.dots() { s.at += 3; s.space(true)? }
     }
-    if s.word("if")? { s.expr_after(true)?; s.space(true)? }
+    if s.word("if") { s.expr_after(true)?; s.space(true)? }
     if s.peek() != (if list { ']' } else { '}' }) { fail s.bad("expected the end of the `for`") }
     s.at += 1
 }
 
 /// `for a, b in c`
 priv fn HclScan.for_intro(mut s: HclScan) fails { Bad, Unsupported } {
-    s.word("for")?
+    s.word("for")
     s.space(true)?
-    let ok: bool = s.name()?
+    let ok: bool = s.name()
     s.space(true)?
     if ok && s.peek() == ',' {
         s.at += 1
         s.space(true)?
-        ok = s.name()?
+        ok = s.name()
         s.space(true)?
     }
-    if !ok || !s.word("in")? { fail s.bad("expected `for x in y`") }
+    if !ok || !s.word("in") { fail s.bad("expected `for x in y`") }
     s.expr_after(true)?
 }
 
@@ -385,11 +385,11 @@ priv fn HclScan.block(mut s: HclScan) fails { Bad, Unsupported } {
     loop {
         s.space(true)?
         if s.peek() == '}' { break }
-        if !s.name()? { fail s.bad("expected a name") }
+        if !s.name() { fail s.bad("expected a name") }
         s.space(false)?
         if s.peek() == '=' { s.at += 1; s.expr_after(false)?; continue }
         while s.peek() != '{' {
-            if s.peek() == '"' { s.quoted()? } else if !s.name()? { fail s.bad("expected a `{`") }
+            if s.peek() == '"' { s.quoted()? } else if !s.name() { fail s.bad("expected a `{`") }
             s.space(false)?
         }
         s.block()?
@@ -460,38 +460,38 @@ priv fn HclScan.template(mut s: HclScan, mark: u64) -> u8 fails { Bad, Unsupport
 
 priv fn HclScan.directive(mut s: HclScan, mark: u64) fails { Bad, Unsupported } {
     let inside: u8 = if s.open.len() > mark { s.open[s.open.len() - 1] } else { 0 }
-    if s.word("if")? { s.open.push('i'); return s.expr_after(true)? }
+    if s.word("if") { s.open.push('i'); return s.expr_after(true)? }
     let from: u64 = s.at
-    if s.word("for")? { s.open.push('f'); s.at = from; return s.for_intro()? }
-    if s.word("else")? {
+    if s.word("for") { s.open.push('f'); s.at = from; return s.for_intro()? }
+    if s.word("else") {
         if inside != 'i' { fail s.bad_at(from, "there is no `if` for this `else`") }
         s.open[s.open.len() - 1] = 'e'
         return
     }
-    let ok: bool = if s.word("endif")? { inside == 'i' || inside == 'e' } else if s.word("endfor")? { inside == 'f' }
+    let ok: bool = if s.word("endif") { inside == 'i' || inside == 'e' } else if s.word("endfor") { inside == 'f' }
         else { fail s.bad("a `%{` needs an `if`, `else`, `endif`, `for` or `endfor`") }
     if !ok { fail s.bad_at(from, "this ends nothing") }
     s.open.truncate(s.open.len() - 1)
 }
 
 /// The length of `<<NAME`, `<<-NAME` with the line break after it, 0 when there is none.
-priv fn HclScan.intro_len(s: HclScan) -> u64 fails { Unsupported } {
+priv fn HclScan.intro_len(mut s: HclScan) -> u64 {
     if s.peek() != '<' || s.peek(1) != '<' { return 0 }
     let i: u64 = s.at + (if s.peek(2) == '-' { 3 } else { 2 })
-    let n: u64 = s.name_len(i, true)?
+    let n: u64 = s.name_len(i, true)
     if n == 0 { return 0 }
-    while n > 0 { i += n; n = s.name_len(i, false)? }
+    while n > 0 { i += n; n = s.name_len(i, false) }
     let c: u8 = s.peek(i - s.at)
     if c == '\n' { i + 1 - s.at } else if c == '\r' && s.peek(i + 1 - s.at) == '\n' { i + 2 - s.at } else { 0 }
 }
 
-pub fn HclScan.is_heredoc(s: HclScan) -> bool fails { Unsupported } { s.intro_len()? > 0 }
+pub fn HclScan.is_heredoc(mut s: HclScan) -> bool { s.intro_len() > 0 }
 
 /// Goes over `<<EOT` and all up to the `EOT`. Gives where the text starts and ends.
 pub fn HclScan.heredoc(mut s: HclScan) -> (u64, u64) fails { Bad, Unsupported } {
     let from: u64 = s.at
     let mark: u64 = s.open.len()
-    let n: u64 = s.intro_len()?
+    let n: u64 = s.intro_len()
     if n == 0 { fail s.bad("expected a heredoc") }
     let start: u64 = from + n
     let name: Vec<u8> = trim(s.src.view_range(from + (if s.src[from + 2] == '-' { 3 } else { 2 }), start)).to_vec()

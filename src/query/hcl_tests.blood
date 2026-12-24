@@ -31,8 +31,36 @@ test "hcl blocks" {
         assert as_json("a { x = 1 }\nb = 2\na { x = 2 }\n") == "{\"a\":[{\"x\":1},{\"x\":2}],\"b\":2}\n"
         assert as_json("a \"x\" {}\na \"y\" {}\na \"x\" {}\n") == "{\"a\":{\"x\":[{},{}],\"y\":{}}}\n"
         assert as_json("") == "{}\n"
-        assert as_json("a {}\na \"x\" {}\n").starts_with("unsupported: blocks of one type")
-        assert as_json("a = {b = 1, b = 2}\n").starts_with("unsupported: an HCL object with the same key twice")
+        assert as_json("a = {b = 1, c = 2, b = 3}\n") == "{\"a\":{\"b\":1,\"c\":2,\"b\":3}}\n"
+        assert edited(".a.b = 4", "a = { b = 1, c = 2, b = 3 }\n") == "a = { b = 1, c = 2, b = 4 }\n"
+    }
+}
+
+test "hcl blocks with and without labels" {
+    provide { Sealed } {
+        let doc: str = "# 1\na {\n  x = 1\n}\n\n# 2\na \"b\" { # 3\n  x = 2\n}\n\na \"b\" \"c\" {\n  x = 3\n}\n\na {\n  x = 4\n}\n"
+        assert stays(doc)
+        assert as_json(doc) == "{\"a\":[{\"x\":1},{\"b\":[{\"x\":2},{\"c\":{\"x\":3}}]},{\"x\":4}]}\n"
+        assert as_json("a \"b\" {}\na {}\na \"b\" {}\n") == "{\"a\":[{\"b\":[{},{}]},{}]}\n"
+        assert stays("a \"b\" {}\na {}\na \"b\" {}\n")
+        assert edited(".a[1].b[0].x = 5", doc) == doc.replace("x = 2", "x = 5")
+        assert edited("del(.a[1].b)", doc) == "# 1\na {\n  x = 1\n}\n\na {\n  x = 4\n}\n"
+    }
+}
+
+test "hcl names in all alphabets" {
+    provide { Sealed } {
+        assert stays("\u{1d4b3} = 1\n\n\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940} = 2\n\na = { \u{e44}\u{e17}\u{e22} = 1 }\n")
+        // a sign that only comes behind a letter, and one that never does
+        assert as_json("\u{93f} = 1\n").contains("expected a name")
+        assert as_json("a\u{20ac} = 1\n").contains("expected a `=`")
+        assert edited(".a[\"x\u{20ac}\"] = 1", "a = {}\n") == "a = { \"x\u{20ac}\" = 1 }\n"
+    }
+}
+
+test "empty lines before a block on one line" {
+    provide { Sealed } {
+        assert edited(".b.d = 2", "a = 1\n\n\nb { c = 1 }\n") == "a = 1\n\n\nb {\n  c = 1\n  d = 2\n}\n"
     }
 }
 

@@ -372,6 +372,7 @@ pub fn Eval.set_look(mut e: Eval, id: u32, style: u8) {
 /// Makes a map from HCL, or a list of them, an argument with "flow" and a block without a style.
 pub fn Eval.set_hcl_look(mut e: Eval, id: u32, style: u8) {
     if e.kind(id) is .Seq {
+        if style == 0 && e.t.nodes[id].style == yaml.CODE { return }
         let k: u32 = e.first(id)
         while k != 0 { if !(e.kind(k) is .Map) { return e.set_look(id, style) }; k = e.next(k) }
         e.t.nodes[id].style = if style == 0 && e.first(id) != 0 { yaml.CODE } else { style }

@@ -183,7 +183,25 @@ pub fn escape_hcl(b: [u8], quoted: bool, mut out: std.bytes.Bytes) {
     }
 }
 
-/// Letters that can be in a name, not all of them.
+/// All letters that can be in a name but the common ones, filled when they are needed.
+pub struct HclLetters {
+    priv first: CharSet = CharSet.unpack("")
+    priv others: CharSet = CharSet.unpack("")
+}
+
+/// Can `c` be in a name, or be the `first` letter of one?
+pub fn HclLetters.has(mut x: HclLetters, c: u32, first: bool) -> bool {
+    if is_simple_letter(c) { return true }
+    if x.first.is_empty() {
+        x.first = CharSet.named(["L", "Nl"])
+        x.others = CharSet.named(["Mn", "Mc", "Nd", "Pc"])
+    }
+    if c == 0x2e2f { return false }
+    if x.first.has(c) || is_between(c, [0x1885, 0x1886, 0x2118, 0x2118, 0x212e, 0x212e, 0x309b, 0x309c]) { return true }
+    !first && (x.others.has(c) || is_between(c, [0xb7, 0xb7, 0x387, 0x387, 0x1369, 0x1371, 0x19da, 0x19da]))
+}
+
+/// The common ones.
 priv fn is_simple_letter(c: u32) -> bool {
     is_between(c, [
         0xc0, 0xd6, 0xd8, 0xf6, 0xf8, 0x24f, 0x400, 0x481, 0x48a, 0x52f, 0x3041, 0x3096, 0x30a1, 0x30fa
@@ -202,7 +220,7 @@ priv fn is_between(c: u32, ranges: [u32]) -> bool {
 }
 
 /// Keys of objects that need no quotes.
-pub fn is_hcl_name(b: [u8]) -> bool fails { Unsupported } {
+pub fn is_hcl_name(b: [u8], mut letters: HclLetters) -> bool {
     let i: u64 = 0
     while i < b.len {
         let c: u8 = b[i]
@@ -213,7 +231,7 @@ pub fn is_hcl_name(b: [u8]) -> bool fails { Unsupported } {
             continue
         }
         let d: std.text.Decoded = go_char(b, i)
-        if !is_simple_letter(d.c) { fail Unsupported { what: "this character in HCL" } }
+        if !letters.has(d.c, i == 0) { return false }
         i += d.len
     }
     b.len > 0

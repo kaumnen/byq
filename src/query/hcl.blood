@@ -44,8 +44,6 @@ pub fn Eval.write_hcl(e: Eval, id: u32, colors: bool, mut out: std.bytes.Bytes) 
         return
     }
     if !(e.kind(id) is .Map) { fail Bad { msg: "HCL needs a map at the top" } }
-    // the tree doesn't say which tables had a header of their own
-    if e.opts.input == Format.Toml { fail Unsupported { what: "TOML to HCL" } }
     let from_hcl: bool = e.opts.input == Format.Hcl
     let (from, to) = if from_hcl { e.hcl_part(id) } else { (0u64, 0u64) }
     let w: HclWriter = HclWriter { l: HclLines.new(), s: HclScan.new(e.src.view_of()[from..to].to_vec()), base: from }
@@ -139,7 +137,11 @@ priv fn HclWriter.starts_line(w: HclWriter, at: u64) -> bool {
 priv fn HclWriter.gap(mut w: HclWriter, at: u64) {
     if at != w.base + w.s.src.len() && !w.has(at) { return }
     let i: u64 = at
-    while i > 0 && w.byte(i - 1) != '\n' { i -= 1 }
+    while i > 0 && w.byte(i - 1) != '\n' {
+        i -= 1
+        // the empty lines belong to what is before it, like the `a` of `a { b = 1 }`
+        if w.byte(i) == '{' { return }
+    }
     let n: u64 = 0
     let k: u64 = i
     while k > 0 && w.byte(k - 1) <= ' ' {
@@ -286,13 +288,13 @@ priv fn HclWriter.collect(mut w: HclWriter, e: Eval, map: u32, top: bool, mut it
     while k != 0 {
         let v: u32 = e.next(k)
         let name: [u8] = e.value(k)
-        if !is_hcl_name(name)? { fail Bad { msg: "HCL can't have the key '${std.text.from_utf8_lossy(name)}' here" } }
+        if !is_hcl_name(name, mut w.s.letters) { fail Bad { msg: "HCL can't have the key '${std.text.from_utf8_lossy(name)}' here" } }
         if w.s.src.len() == 0 {
             if seen.contains(name.to_vec()) { fail Unsupported { what: "the same key twice in HCL" } }
             seen.insert(name.to_vec(), true)
         }
         let at: u64 = items.len()
-        if e.is_hcl_list(v) || (e.is_hcl_body(v)? && w.is_block(e, map, name, v, top)) { w.collect_blocks(e, k, e.count_hcl_labels(v, name, top), mut items)? }
+        if e.is_hcl_list(v) || (w.is_body(e, v) && w.is_block(e, map, name, v, top)) { w.collect_blocks(e, k, e.count_hcl_labels(v, name, top), mut items)? }
         else { items.push(HclItem { key: k, value: v, pos: place_of(e.t.nodes[k].pos, items) }) }
         w.check_order(mut items, at, e.t.nodes[k].pos, mut pos)
         k = e.next(v)
@@ -351,13 +353,30 @@ priv fn HclWriter.collect_blocks(mut w: HclWriter, e: Eval, key: u32, labels: u3
     }
     let from: u64 = w.path.len()
     for i in 0..w.keys.len() { w.path.push(w.keys[i]) }
+    let to: u64 = w.path.len()
     let list: bool = e.kind(v) is .Seq
     let one: u32 = if list { e.first(v) } else { v }
     while one != 0 {
         if !(e.kind(one) is .Map) { fail Bad { msg: "HCL can only have maps as blocks, see '${std.text.from_utf8_lossy(e.value(key))}'" } }
+        if e.t.nodes[one].style & yaml.BLOCK == yaml.CODE {
+            // those with labels
+            let x: yaml.Extra = e.t.extra(one)
+            if x.head.len + x.line.len + x.foot.len > 0 { fail Unsupported { what: "a comment on all blocks with labels in HCL" } }
+            w.keys.push(key)
+            let k: u32 = e.first(one)
+            while k != 0 {
+                let at: u64 = items.len()
+                w.collect_blocks(e, k, 0, mut items)?
+                w.check_order(mut items, at, e.t.nodes[k].pos, mut pos)
+                k = e.next(e.next(k))
+            }
+            w.keys.truncate(w.keys.len() - 1)
+            one = if list { e.next(one) } else { 0 }
+            continue
+        }
         let at: u64 = items.len()
         items.push(HclItem {
-            key: key, value: one, pos: place_of(e.t.nodes[one].pos, items), block: true, from: from, to: w.path.len()
+            key: key, value: one, pos: place_of(e.t.nodes[one].pos, items), block: true, from: from, to: to
         })
         w.check_order(mut items, at, e.t.nodes[one].pos, mut pos)
         items[at].heads = 0
@@ -383,13 +402,13 @@ priv fn HclWriter.check_order(mut w: HclWriter, mut items: Vec<HclItem>, at: u64
 }
 
 /// Can `id` be a block, or blocks by their labels?
-priv fn Eval.is_hcl_body(e: Eval, id: u32) -> bool fails { Unsupported } {
+priv fn HclWriter.is_body(mut w: HclWriter, e: Eval, id: u32) -> bool {
     let style: u8 = e.t.nodes[id].style
     if !(e.kind(id) is .Map) || style & yaml.FLOW != 0 { return false }
     if style & yaml.CODE != 0 { return true }
     let k: u32 = e.first(id)
     while k != 0 {
-        if !is_hcl_name(e.value(k))? { return false }
+        if !is_hcl_name(e.value(k), mut w.s.letters) { return false }
         k = e.next(e.next(k))
     }
     true
@@ -503,7 +522,7 @@ priv fn HclWriter.block(mut w: HclWriter, e: Eval, x: HclItem, after: bool) -> u
     let k: u32 = e.first(x.value)
     let end: u64 = if w.has(n.pos.to_u64()) { n.pos.to_u64() + 1 } else { 0 }
     if k == 0 && line.len == 0 && e.t.extra(x.value).foot.len == 0 && !w.breaks_after(n.pos, '{', false) { w.l.put("{}") }
-    else if !split && line.len == 0 && e.is_short(k)? {
+    else if !split && line.len == 0 && w.is_short(e, k) {
         w.l.put("{ ")
         w.l.put(e.value(k))
         w.l.put(" = ")
@@ -531,10 +550,10 @@ priv fn HclWriter.block(mut w: HclWriter, e: Eval, x: HclItem, after: bool) -> u
 }
 
 /// Is `key` all there is in its block, and fine on the line of that?
-priv fn Eval.is_short(e: Eval, key: u32) -> bool fails { Unsupported } {
+priv fn HclWriter.is_short(mut w: HclWriter, e: Eval, key: u32) -> bool {
     if key == 0 || e.next(e.next(key)) != 0 || e.t.nodes[key].extra != 0 { return false }
     let v: u32 = e.next(key)
-    e.t.nodes[v].extra == 0 && !e.is_hcl_list(v) && !e.is_hcl_body(v)?
+    e.t.nodes[v].extra == 0 && !e.is_hcl_list(v) && !w.is_body(e, v)
 }
 
 priv fn HclWriter.label(mut w: HclWriter, e: Eval, key: u32) {
@@ -673,13 +692,13 @@ priv fn HclWriter.colon_after(mut w: HclWriter, e: Eval, key: u32) -> u64 {
 }
 
 /// The key of an object.
-priv fn HclWriter.key(mut w: HclWriter, e: Eval, key: u32) fails { Bad, Unsupported } {
+priv fn HclWriter.key(mut w: HclWriter, e: Eval, key: u32) fails { Bad } {
     let n: yaml.Node = e.t.nodes[key]
     let b: [u8] = e.text(n.text)
     if !(n.kind is .Scalar) { fail Bad { msg: "HCL can only have strings as keys" } }
     let same: bool = w.has(n.pos.to_u64()) && n.pos == n.text.at
     // `for` would start a loop
-    if n.style & yaml.CODE == 0 && (same || is_hcl_name(b)? && !b.eq("for") && w.byte(n.pos.to_u64()) != '"') { return w.l.put(b) }
+    if n.style & yaml.CODE == 0 && (same || is_hcl_name(b, mut w.s.letters) && !b.eq("for") && w.byte(n.pos.to_u64()) != '"') { return w.l.put(b) }
     w.string(e, key, false)?
 }
 
