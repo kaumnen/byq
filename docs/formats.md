@@ -30,7 +30,7 @@ db:
 
 ## YAML
 
-Comments, anchors, quotes and the order of keys stay as they are. The indentation is made the same everywhere, `-I` sets how wide it is and `-c` doesn't indent lists below their key. `-P` prints everything in the usual block style.
+Comments, anchors, quotes and the order of keys stay as they are. In what uq prints, the indentation is the same everywhere, `-I` sets how wide it is and `-c` doesn't indent lists below their key. `-P` prints everything in the usual block style.
 
 New text gets quotes when a parser could take it for something else. That includes `no`, `on` and `22:22`, which are booleans and numbers for older ones.
 
@@ -46,6 +46,54 @@ db:
     - 5432
     - 5433
 ```
+
+### Editing a file
+
+`-i` changes only the lines it has to. Spaces, empty lines, comments and the way lists are indented stay as they are everywhere else, and new lines take the indentation of the file.
+
+```yaml values.yaml
+replicas:   1
+
+image:
+    repository: shop
+    tag: "1.0"    # set by ci
+
+resources: {}
+  # limits:
+  #   cpu: 100m
+
+args:
+- serve
+```
+
+```sh
+uq -i '.image.tag = "2.0" | .args += "--debug"' values.yaml
+cat values.yaml
+```
+
+```yaml
+replicas:   1
+
+image:
+    repository: shop
+    tag: "2.0"    # set by ci
+
+resources: {}
+  # limits:
+  #   cpu: 100m
+
+args:
+- serve
+- --debug
+```
+
+These print the whole file again:
+
+- `--reformat`, `-P`, `-I`, `-c`, `-N` and `-0`
+- expressions that turn a document into something else, like `.image` or `to_entries`
+- more than one file, except with `eval-all`
+
+Files in other formats are always printed as a whole.
 
 ## KYAML
 

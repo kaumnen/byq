@@ -145,7 +145,7 @@ uq '.. | select(has("port")) | .port' app.yaml
 
 ## Change
 
-`=` sets a value and prints the whole file. Add `-i` to write it back.
+`=` sets a value and prints the whole file. Add `-i` to write it back, then the lines that don't change [stay exactly as they are](formats.md#editing-a-file).
 
 ```sh
 uq '.db.host = "db.example.com" | .db' app.yaml
