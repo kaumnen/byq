@@ -65,6 +65,8 @@ jobs:
           chmod +x old
           python3 tests/run.py ./old
       - run: release/pack.sh uq ${{ matrix.name }}
+      - name: try the action
+        run: release/try-action.sh
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
