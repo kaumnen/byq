@@ -121,6 +121,10 @@ jobs:
             test "$(docker run --rm -i --platform linux/$arch try-$arch -o json -I0 . < sample.yml)" = '{"a":{"b":2}}'
           done
           docker image ls
+      - name: check that the token can write to both repos
+        env:
+          GH_TOKEN: ${{ secrets.RELEASER_TOKEN }}
+        run: for repo in homebrew-tap scoop-bucket; do gh api "repos/kaumnen/$repo/git/blobs" -f content=uq --jq .sha; done
       - name: release
         if: github.ref_type == 'tag'
         run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
@@ -146,9 +150,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASER_TOKEN }}
         run: |
-          # the tap is a scoop bucket too
-          for file in uq.rb bucket/uq.json; do
-            sha=$(gh api repos/kaumnen/homebrew-tap/contents/$file --jq .sha 2>/dev/null) || sha=
-            gh api -X PUT repos/kaumnen/homebrew-tap/contents/$file -f message="uq $GITHUB_REF_NAME" \
-              -f content="$(base64 -w0 "${file##*/}")" ${sha:+-f sha="$sha"} --jq .commit.html_url
+          for path in homebrew-tap/contents/uq.rb scoop-bucket/contents/bucket/uq.json; do
+            sha=$(gh api "repos/kaumnen/$path" --jq .sha 2>/dev/null) || sha=
+            gh api -X PUT "repos/kaumnen/$path" -f message="uq $GITHUB_REF_NAME" \
+              -f content="$(base64 -w0 "${path##*/}")" ${sha:+-f sha="$sha"} --jq .commit.html_url
           done

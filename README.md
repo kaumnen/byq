@@ -40,11 +40,11 @@ sudo chmod +x /usr/local/bin/uq
 On Windows with [Scoop](https://scoop.sh):
 
 ```
-scoop bucket add kaumnen https://github.com/kaumnen/homebrew-tap
-scoop install kaumnen/uq
+scoop bucket add kaumnen https://github.com/kaumnen/scoop-bucket
+scoop install uq
 ```
 
-`uq_windows_amd64.exe` in the [releases](https://github.com/kaumnen/uq/releases) isn't signed, so Windows may warn about it when it comes from a browser. In PowerShell it comes without that:
+Or without Scoop, in PowerShell:
 
 ```
 curl.exe -fsSL -o uq.exe https://github.com/kaumnen/uq/releases/latest/download/uq_windows_amd64.exe
