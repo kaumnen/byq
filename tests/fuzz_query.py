@@ -598,6 +598,8 @@ DIFFERENT = re.compile(r'''\.[^\s;{}:\[\],|.()=!"]*([+<>/%]|-=|\*["$(\d=+])|\."(
 with open(os.path.join(os.path.dirname(HERE), "src", "query", "words.blood"), encoding="utf-8") as f:
     WORDS = [name.rstrip("(").replace("?", "_?") for name in re.findall(r'name: "([^"@]+)"', f.read())]
 WORD = re.compile("|".join([*WORDS, "if|then|elif|else|end|c", "(?i:true|false|null)"]))
+# yq writes a row with one empty cell as an empty line and can't read it again
+LOST_ROW = re.compile(r"(@[ct]sv\b|to_[ct]sv).*(@[ct]svd|from_[ct]sv)", re.S)
 
 
 def on_purpose(expr):
@@ -919,7 +921,8 @@ def check(yq, uq, case, timeout=TIMEOUT):
     if want[0] not in (0, 1) and got[0] in (0, 1, want[0]):
         return "skipped", want, got
     kind = verdict({**row, "exit": want[0], "stdout": want[1]}, *got[:2])
-    return "different on purpose" if kind == "wrong" and on_purpose(row["expr"]) else kind, want, got
+    lost_row = (want[0], got[0]) == (1, 0) and LOST_ROW.search(row["expr"])
+    return "different on purpose" if kind == "wrong" and (lost_row or on_purpose(row["expr"])) else kind, want, got
 
 
 def shrink(yq, uq, case, want, got):
