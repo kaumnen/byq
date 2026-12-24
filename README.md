@@ -65,6 +65,16 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 - [Formats](https://uq.kaumnen.com/docs/formats/): YAML, JSON, XML, TOML, INI, CSV and the others
 - [Recipes](https://uq.kaumnen.com/docs/recipes/): ready to copy
 
+## AI agents
+
+`uq mcp` is an MCP server. Agents can read, change and convert files below the current folder with it, or see the outline of a big one. For Claude Code:
+
+```
+claude mcp add uq -- uq mcp
+```
+
+[More about it](https://uq.kaumnen.com/docs/mcp/)
+
 ## Comparison
 
 | | memory | size | keeps<br>comments | edits<br>in&nbsp;place | formats besides YAML and JSON |
