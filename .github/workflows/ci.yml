@@ -69,3 +69,29 @@ jobs:
         run: |
           test "$RESULT" = "$(printf '[\n  1,\n  "x y"\n]')"
           uq --version | grep '^uq'
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/blood
+      - name: build
+        run: blood build uq.main -o uq.exe
+      - name: unit tests
+        run: blood test
+      - name: compare uq with yq
+        run: |
+          python3 tests/run.py ./uq.exe
+          python3 tests/files.py ./uq.exe
+          python3 tests/fuzz.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"
+          python3 tests/fuzz_query.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"
+          python3 tests/fuzz_formats.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"
+      - name: it needs nothing that is not in windows
+        run: |
+          "$PROGRAMFILES/LLVM/bin/llvm-readobj" --coff-imports uq.exe | tee needs.txt
+          ! grep -i 'Name: .*\(vcruntime\|msvcp\)' needs.txt
+      - name: try the action
+        run: |
+          release/pack.sh uq.exe windows_amd64
+          release/try-action.sh

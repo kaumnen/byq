@@ -32,6 +32,10 @@ jobs:
             old: qemu-aarch64 -cpu cortex-a53
           - name: darwin_arm64
             os: macos-26
+          - name: windows_amd64
+            os: windows-2025
+            cpu: -march=x86-64
+            exe: .exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -50,8 +54,8 @@ jobs:
           CPU: ${{ matrix.cpu }}
         run: |
           if [ -n "$CPU" ]; then export BLOOD_CPU="$CPU"; fi
-          blood build uq.main -o uq ${{ matrix.target }}
-          file uq
+          blood build uq.main -o uq${{ matrix.exe }} ${{ matrix.target }}
+          file uq${{ matrix.exe }}
       - name: compare with yq
         run: |
           python3 tests/run.py ./uq
@@ -66,7 +70,7 @@ jobs:
           printf '#!/bin/sh\nexec ${{ matrix.old }} %s/uq "$@"\n' "$PWD" > old
           chmod +x old
           python3 tests/run.py ./old
-      - run: release/pack.sh uq ${{ matrix.name }}
+      - run: release/pack.sh uq${{ matrix.exe }} ${{ matrix.name }}
       - name: try the action
         run: release/try-action.sh
       - uses: actions/upload-artifact@v7
