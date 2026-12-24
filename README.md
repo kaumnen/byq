@@ -68,7 +68,7 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 
 | | memory | size | keeps<br>comments | edits<br>in&nbsp;place | formats besides YAML and JSON |
 |---|---:|---:|:-:|:-:|---|
-| **uq** | **52&nbsp;MB** | **1.8&nbsp;MB** | ✓ | ✓ | TOML, XML, CSV, TSV, INI, Lua, properties, writes&nbsp;HCL |
+| **uq** | **52&nbsp;MB** | **1.9&nbsp;MB** | ✓ | ✓ | TOML, XML, CSV, TSV, INI, Lua, properties, writes&nbsp;HCL |
 | [jaq](https://github.com/01mf02/jaq)&nbsp;3.2.0 | 148&nbsp;MB | 3.9&nbsp;MB | | ✓ | TOML, XML, CSV, TSV, CBOR |
 | [gojq](https://github.com/itchyny/gojq)&nbsp;0.12.21 | 897&nbsp;MB | 5.8&nbsp;MB | | | none |
 | [dasel](https://github.com/TomWright/dasel)&nbsp;3.12.1 | 1.1&nbsp;GB | 12&nbsp;MB | | | TOML, XML, CSV, INI, HCL |
@@ -108,7 +108,7 @@ uq stops with exit code 3 when it can't do something. Found a bug? Please [open 
 
 ## Build
 
-With Blood 0.0.20:
+With Blood 0.0.21:
 
 ```
 blood build uq.main -o uq
