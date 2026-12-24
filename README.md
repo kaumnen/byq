@@ -37,6 +37,14 @@ sudo curl -fsSL -o /usr/local/bin/uq https://github.com/kaumnen/uq/releases/late
 sudo chmod +x /usr/local/bin/uq
 ```
 
+On Windows, in PowerShell:
+
+```
+curl.exe -fsSL -o uq.exe https://github.com/kaumnen/uq/releases/latest/download/uq_windows_amd64.exe
+```
+
+Then move `uq.exe` to a folder that is in your `PATH`.
+
 To remove it, run `brew uninstall uq` or delete the file.
 
 ## Usage
@@ -113,7 +121,8 @@ docker run --rm -v "$PWD:/workdir" ghcr.io/kaumnen/uq '.services.web.image' comp
 - some TOML: binary numbers, dates without a time zone
 - UTF-16
 - shell completion
-- Windows and Intel Macs
+- time zone names like `Europe/Oslo` on Windows
+- Intel Macs
 
 uq stops with exit code 3 when it can't do something. Found a bug? Please [open an issue](https://github.com/kaumnen/uq/issues).
 

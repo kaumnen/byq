@@ -25,6 +25,17 @@ The ones you need most:
 | `-r=false` | keep the quotes around single values |
 | `-I 0` | the number of spaces to indent, 0 puts JSON on one line |
 
+## Windows
+
+PowerShell 7 and Git Bash take all examples as they are. Windows PowerShell 5 needs `\"` in place of `"`, cmd also needs double quotes around the expression:
+
+```
+uq '.a = \"x\"' file.yml
+uq ".a = \"x\"" file.yml
+```
+
+With `>` Windows PowerShell 5 makes UTF-16 files, which uq can't read yet.
+
 ## Exit codes
 
 | code | |
