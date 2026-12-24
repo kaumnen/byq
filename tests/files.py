@@ -9,7 +9,7 @@ FRONT = "---\na: 1 # one\n---\n# Title\n\n- text\n"
 
 
 def put(name, text=DOC, mode=0o644):
-    with open(name, "w") as f:
+    with open(name, "w", newline="") as f:
         f.write(text)
     os.chmod(name, mode)
 
@@ -95,6 +95,8 @@ CASES = [
     (one(), "-i del(.) a.yml"),
     (one(), "-i empty a.yml"),
     (one(text=""), "-i .a=2 a.yml"),
+    (one(text=DOC.replace("\n", "\r\n")), "-i .a=2 a.yml"),
+    (one(text="a: 1\r\n---\r\na: |\r\n  x\r\n  y\r\n"), "-i .b=2 a.yml"),
     (one(text="a: 1\n---\na: 2\n"), "-i .[]=3 a.yml"),
     (one(text="a: 1\n---\na: [\n"), "-i .a=2 a.yml"),
     (one(text=FRONT), "-i -f process .a=2 a.yml"),
@@ -169,7 +171,22 @@ CASES = [
     (docs_and_folders, "-s \"link/\\(.a)\" --security-allow-write-any-path . in.yml"),
     (docs_and_folders, "-s \"in.yml/\\(.a)\" . in.yml"),
 ]
-if os.geteuid() == 0:
+if os.name == "nt":
+    CASES += [
+        (in_folder, "-i .a=2 dir\\a.yml"),
+        (in_folder, "-i .a=2 .\\dir\\..\\dir/a.yml"),
+        (in_folder, "-i .a=2 {native}\\dir\\a.yml"),
+        (in_folder, "-i .a=2 {here}/dir/a.yml"),
+        (docs, "-s \"x\\\\y\\\\\\(.a)\" . in.yml"),
+        (docs, "-s \"..\\\\\\(.a)\" . in.yml"),
+        (docs, "-s \"x/..\\\\..\\\\\\(.a)\" . in.yml"),
+        (docs, "-s \"\\\\\\(.a)\" . in.yml"),
+        (docs, "-s \"C:\\(.a)\" . in.yml"),
+        (docs, "-s \"Q:/\\(.a)\" . in.yml"),
+        (docs, "-s \"x\\\\y\\\\\\(.a)\" --security-allow-write-any-path . in.yml"),
+        (docs, "-s \"{here}/x/\\(.a)\" --security-allow-write-any-path . in.yml"),
+    ]
+elif os.geteuid() == 0:
     CASES += [(owned, "-i .a=2 a.yml"), (owned, "-s \"a\" . a.yml")]
     if sys.platform == "linux":
         CASES += [(mounted, "-i .a=2 a.yml")]
@@ -181,7 +198,7 @@ def look(top):
         for name in dirs + files:
             path = os.path.join(folder, name)
             s = os.lstat(path)
-            text = os.readlink(path) if stat.S_ISLNK(s.st_mode) else open(path).read() if name in files else ""
+            text = os.readlink(path) if stat.S_ISLNK(s.st_mode) else open(path, newline="").read() if name in files else ""
             links = s.st_nlink if name in files else 0
             found.append((os.path.relpath(path, top), stat.filemode(s.st_mode), s.st_uid, s.st_gid, links, text))
     return sorted(found)
@@ -191,7 +208,8 @@ def result(binary, prepare, args):
     with tempfile.TemporaryDirectory() as cwd:
         os.chdir(cwd)
         prepare()
-        r = subprocess.run([binary, *args.replace("{here}", cwd).split()], env={**os.environ, "PWD": cwd},
+        args = args.replace("{here}", cwd.replace("\\", "/")).replace("{native}", cwd)
+        r = subprocess.run([binary, *args.split()], env={**os.environ, "PWD": cwd},
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=20)
         files = look(cwd)
         if prepare is mounted:

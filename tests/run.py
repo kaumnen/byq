@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Compare a binary with the recorded yq results: run.py BINARY [ID_FILTER]"""
-import collections, json, os, re, shlex, subprocess, sys, tempfile
+import collections, json, os, re, shlex, shutil, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 UNSUPPORTED = 3  # uq's exit code for "yq can do this, uq can't yet"
+WINDOWS = os.name == "nt"
+# Git for Windows has an echo.exe
+PATH, ECHO = (os.path.dirname(shutil.which("echo") or ""), "echo") if WINDOWS else ("/usr/bin:/bin", "/bin/echo")
 
 
 def argv(case):
@@ -27,7 +30,7 @@ def execute(binary, case, examples, timeout=20):
             if case.get(key):
                 with open(os.path.join(cwd, name), "w", encoding="utf-8", newline="") as f:
                     f.write(case[key])
-        env = {"PATH": "/usr/bin:/bin", "HOME": tmp, "TZ": "UTC", **(case.get("env") or {})}
+        env = {"PATH": PATH, "HOME": tmp, "TZ": "UTC", **(case.get("env") or {})}
         try:
             r = subprocess.run([binary, *argv(case)], cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True,
                                timeout=timeout)
@@ -75,7 +78,8 @@ def main():
     binary = os.path.abspath(sys.argv[1])
     wanted = sys.argv[2] if len(sys.argv) == 3 else ""
     with open(os.path.join(HERE, "cases.jsonl"), encoding="utf-8") as f:
-        cases = [c for c in map(json.loads, f) if wanted in c["id"]]
+        cases = [json.loads(line.replace("/bin/echo", ECHO)) for line in f]
+    cases = [c for c in cases if wanted in c["id"]]
     if not cases:
         sys.exit(f"no case id contains {wanted!r}")
     with ThreadPoolExecutor(os.cpu_count()) as pool:
