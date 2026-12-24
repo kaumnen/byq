@@ -2,7 +2,7 @@
 
 `uq mcp` lets AI agents read and change files with uq. It is a server for the [Model Context Protocol](https://modelcontextprotocol.io) that the agent starts by itself.
 
-An agent can ask for one value of a big file in place of reading all of it. When it changes a value, comments and the order of keys stay.
+An agent can ask for one value of a big file in place of reading all of it. When it changes a YAML file, the rest of the file stays as it is.
 
 ## Setup
 
@@ -45,7 +45,7 @@ All of them also have `input_format` for files with a name that doesn't tell the
 
 - Files have to be below the root folder. This is also true for `load` and for links.
 - Expressions can't read environment variables or start programs.
-- `edit` refuses an expression that would leave only a part of the file, like `.a` in place of `.a = 1`.
+- `edit` refuses an expression that would leave only a part of the file, like `.a` in place of `.a = 1`. It also can't take whole documents out of a file.
 - Results are cut after 30,000 bytes. The agent is told how to ask for less.
 - A call is stopped after 60 seconds.
 
