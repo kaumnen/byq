@@ -192,6 +192,6 @@ priv fn fault(mut out: std.bytes.Bytes, id: str, code: i64, message: str, data: 
 }
 
 priv fn instructions(s: Server) -> str {
-    r#"Paths are seen from ROOT, nothing outside of it can be used. Expressions look like jq, but keys in new maps need quotes: `{"name": .a}`. `ireduce` is `reduce`: `.[] as $x ireduce (0; . + $x)`. `any_c(a)` and `all_c(a)` are `any(a)` and `all(a)`, `.[-1]` is `last`, `sub` replaces all matches. There is no def, add, range, empty, gsub or try. `. * load("other.yaml")` merges files."#
+    r#"Paths are seen from ROOT, nothing outside of it can be used. Expressions look like jq, but keys in new maps need quotes: `{"name": .a}`. `ireduce` is `reduce`: `.[] as $x ireduce (0; . + $x)`. `any_c(a)` and `all_c(a)` are `any(a)` and `all(a)`, `.[-1]` is `last`, `sub` replaces all matches. There is no def, add, range, empty, gsub or try. `. * load("other.yaml")` merges files. In HCL a block is a map below its type and labels, like `.resource.aws_instance.web.ami` or `.locals.tags`, and a list only when more blocks have the same type and labels."#
         .replace("ROOT", s.root)
 }
