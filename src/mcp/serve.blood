@@ -53,6 +53,7 @@ priv fn options(args: Vec<str>) -> Option<Server> needs { std.sys.Fs } fails { u
 
 pub fn serve(args: Vec<str>) needs { uq.World, uq.Posix, Unix, std.sys.Stdio, std.os.Libc } fails { uq.Bad, std.sys.IoError } {
     let .Some(s) = options(args)? else { std.sys.Stdio.write_out(HELP)?; return }
+    if std.sys.Stdio.is_tty(0) { std.sys.Stdio.eprintln("waiting for messages of an MCP client, see uq mcp --help") }
     let input: std.io.StdinLineReader = std.io.StdinLineReader.new(std.io.Options.bounded(1 << 31))
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {

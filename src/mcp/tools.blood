@@ -175,7 +175,7 @@ priv fn ask_child(s: Server, tool: std.json.Value, args: std.json.Value, mut out
     let pid: i32 = Unix.fork() catch { e => { std.os.close_quiet(move input); std.os.close_quiet(move output); fail e } }
     if pid == 0 {
         // stdout belongs to the server
-        let _: i32 = Unix.dup2(ends.write, 1) ?? 0
+        if (Unix.dup2(ends.write, 1) ?? -1) < 0 { std.sys.Process.exit(1) }
         let _: u32 = Unix.alarm(SECONDS)
         let b: std.bytes.Bytes = std.bytes.Bytes.new()
         try {
