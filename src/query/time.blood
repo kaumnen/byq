@@ -1,7 +1,7 @@
-/// Go's times: parsing and printing with a layout, durations. Ported from Go 1.27.5, see LICENSE-go.
+/// Times: parsing and printing with a layout like Go's, durations.
 namespace uq
 
-/// The layout yq uses when there is no `with_dtf`.
+/// The layout without `with_dtf`.
 pub const RFC3339: str = "2006-01-02T15:04:05Z07:00"
 
 /// `GoTime.zone` when the time has a name and an offset of its own
@@ -284,7 +284,7 @@ priv struct TimeScan {
     name_end: u64 = 0
 }
 
-/// yq's `parseDateTime`: with the default layout a date alone is fine too.
+/// With the default layout a date alone is fine too.
 pub fn parse_date_time(layout: [u8], text: [u8], mut z: Zones) -> GoTime
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Bad, Unsupported } {
     go_time_parse(layout, text, mut z) catch {

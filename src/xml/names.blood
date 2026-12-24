@@ -1,4 +1,4 @@
-/// Which names Go's encoding/xml takes, ported from Go 1.27.
+/// Which names are allowed.
 namespace uq.xml
 
 // Ranges as in `uq.CharSet.unpack`.

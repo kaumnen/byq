@@ -1,7 +1,7 @@
-/// Numbers the way Go and yq read and print them. Ported from yq's lib.go and Go's strconv.
+/// Numbers the way Go reads and prints them.
 namespace uq
 
-/// How yq prints an integer again after arithmetic.
+/// How an integer is printed again after arithmetic.
 @derive(Copy, Eq)
 pub enum IntFormat { Decimal, Hex, Octal }
 
@@ -27,7 +27,7 @@ priv fn hex_value(c: u8) -> u64 {
     if c >= '0' && c <= '9' { (c - '0').to_u64() } else if x >= 'a' && x <= 'f' { (x - 'a').to_u64() + 10 } else { 16 }
 }
 
-/// yq's `parseInt64`: decimal, `0x1F` or `0o17`, underscores anywhere. `.None` when it is something else or too big.
+/// Decimal, `0x1F` or `0o17`, underscores anywhere. `.None` when it is something else or too big.
 pub fn go_parse_int(s: [u8]) -> Option<GoInt> {
     let i: u64 = skip_underscores(s, 0)
     let signed: bool = is_sign_at(s, i)

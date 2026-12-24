@@ -1,7 +1,7 @@
-/// The input checks of go-yaml v4.0.0 (reader.go), and how its read buffer moves.
+/// Checks the input, and knows how the read buffer moves.
 ///
-/// go-yaml checks its input piece by piece, so what is before a bad byte can still be parsed. It also
-/// looks for a byte order mark at the start of its buffer and not where it reads. Both only matter for
+/// The input is checked piece by piece, so what is before a bad byte can still be parsed. A byte order mark
+/// is looked for at the start of the buffer and not at the place that is read. Both only matter for
 /// inputs with such bytes, `Parser.slow` is set for these.
 namespace uq.yaml
 
@@ -58,7 +58,7 @@ pub fn Parser.begin(mut p: Parser, src: [u8]) fails { uq.Bad } {
     p.got = p.pos
     p.slow = first_odd(src, p.pos) < src.len
     if !p.slow { return }
-    // go-yaml first reads 3 bytes to see the encoding, empty lines before this were in the buffer too
+    // the first 3 bytes are read to see the encoding, empty lines before this were in the buffer too
     let lines: u64 = p.newlines.to_u64()
     while !p.eof && lines + p.raw_end - p.raw < 3 { p.read_raw(src, 512 - lines) }
     p.raw = p.pos
@@ -74,8 +74,8 @@ priv fn Parser.read_raw(mut p: Parser, src: [u8], size: u64) {
     p.raw_end = to
 }
 
-/// Where the next read ends that starts at `from`. yq reads the first line on its own,
-/// then through a buffer of 4096 bytes, and go-yaml asks for 512 bytes at a time.
+/// Where the next read ends that starts at `from`. The first line is read on its own,
+/// then it goes through a buffer of 4096 bytes, 512 bytes at a time.
 priv fn read_end(src: [u8], line_end: u64, from: u64, room: u64) -> u64 {
     if from >= src.len { return src.len }
     let stop: u64 = if from < line_end { line_end } else { (from / 4096 + 1) * 4096 }
@@ -107,7 +107,7 @@ pub fn Parser.read_more(mut p: Parser, src: [u8], n: u64) fails { uq.Bad } {
     }
 }
 
-/// `need` for looking ahead, where go-yaml drops the error and finds it again later.
+/// `need` for looking ahead, an error is dropped here and found again later.
 @cold
 pub fn Parser.can_read(mut p: Parser, src: [u8], n: u64) -> bool {
     try { p.read_more(src, n)?; true } catch { uq.Bad { .. } => false }

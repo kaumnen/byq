@@ -1,4 +1,4 @@
-/// Comments and what they belong to, ported from go-yaml v4.0.0 (scanner.go, parser.go).
+/// Comments and what they belong to.
 namespace uq.yaml
 
 @derive(Copy, Eq)

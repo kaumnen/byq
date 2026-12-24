@@ -1,7 +1,7 @@
 namespace uq
 
-/// yq fails here too, exit 1
+/// a mistake in the input or the command, exit 1
 pub struct Bad { pub msg: str }
 
-/// yq can do this and uq can't yet, exit 3
+/// uq can't do this yet, exit 3
 pub struct Unsupported { pub what: str }

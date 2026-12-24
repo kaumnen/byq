@@ -1,4 +1,4 @@
-/// `Tree` to text. Ported from go-yaml v4.0.0, its desolver, serializer and emitter in one walk.
+/// `Tree` to text, in one walk.
 namespace uq.yaml
 
 @derive(Copy)
@@ -8,7 +8,7 @@ pub struct Look {
     pub compact: bool = false
 }
 
-/// Prints one node and all below it, but not its foot comment: yq prints that one itself.
+/// Prints one node and all below it, but not its foot comment, the caller prints that one.
 /// Leaves `out` as it was when it fails.
 pub fn emit(t: Tree, src: [u8], root: u32, look: Look, mut out: std.bytes.Bytes) fails { uq.Bad } {
     let from: u64 = out.len()
@@ -58,7 +58,7 @@ priv struct PrintLevel {
     priv no_foot: bool = false
 }
 
-/// go-yaml keeps comments until some later step prints them, so they live here and not in the nodes.
+/// Comments wait until some later step prints them, so they live here and not in the nodes.
 priv struct Printer {
     priv step: i64
     priv compact: bool
@@ -245,7 +245,7 @@ priv fn Printer.node(mut p: Printer, t: Tree, src: [u8], id: u32, mut out: std.b
         let v: [u8] = t.bytes(src, n.text)
         p.scan = scan_scalar(v)
         p.desolve(v, n)
-        // yq's empty tag
+        // the empty tag
         if p.tag >= TAG_OTHER && t.tags[p.tag - TAG_OTHER].len == 0 { p.tag = TAG_AUTO }
         check_anchor(t, src, p.anchor)?
         if p.scan & SCAN_ODD != 0 && !v.is_valid_utf8() { return p.binary(t, src, n, v, mut out)? }
@@ -604,7 +604,7 @@ priv fn Printer.single(mut p: Printer, b: [u8], multi: bool, mut out: std.bytes.
 
 priv fn Printer.double(mut p: Printer, b: [u8], mut out: std.bytes.Bytes) {
     p.sign('"', true, mut out)
-    // go-yaml escapes everything after a byte order mark
+    // everything after a byte order mark is escaped
     let all: bool = b.starts_with("\u{feff}")
     let from: u64 = 0
     let i: u64 = 0

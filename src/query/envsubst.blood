@@ -1,4 +1,4 @@
-/// `$NAME` and `${NAME:-text}` in strings, with odd corners. Ported from a8m/envsubst v1.4.3, see LICENSE-envsubst.
+/// `$NAME` and `${NAME:-text}` in strings, with odd corners.
 namespace uq
 
 @derive(Copy, Eq)
@@ -165,7 +165,6 @@ priv fn sub_braces(s: [u8], tokens: Vec<SubToken>, mut i: u64, flags: u32, mut o
     let other: SubToken = SubToken { kind: .None, from: 0, to: 0 }
     let text: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
-        // yq never comes back from this
         if i >= tokens.len() { fail Bad { msg: "closing brace expected" } }
         let t: SubToken = tokens[i]
         i += 1

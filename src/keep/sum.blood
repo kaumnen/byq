@@ -85,7 +85,7 @@ priv fn sum_notes(b: [u8]) -> u64 {
     sum
 }
 
-/// The comments in what yq cuts off before the first document.
+/// The comments before the first document.
 priv fn lead_notes(b: [u8]) -> u64 {
     let sum: u64 = 0
     let at: u64 = 0

@@ -1,7 +1,7 @@
-/// Prints documents the way yq does: separators, what comes before the first document, comments after the last.
+/// Prints documents: separators, what comes before the first document, comments after the last.
 namespace uq
 
-/// yq marks `---` like this in the text before a document
+/// stands for `---` in the text before a document
 priv const MARK: str = "$$yqDocSeparator$$"
 
 pub struct Printer {
@@ -21,7 +21,7 @@ pub fn Printer.node(mut p: Printer, mut e: Eval, id: u32, o: Opts) needs { std.s
     let from: u64 = p.out.len()
     try { p.whole(mut e, id, o)? } catch {
         Bad { msg } => {
-            // nobody sees the start of a result that fails, unless it is too long for yq's buffer
+            // nobody sees the start of a result that fails, unless it is longer than this
             if p.out.len() - from >= 4096 { fail Unsupported { what: "errors late in the output" } }
             p.out.truncate(from)
             fail Bad { msg: msg }
@@ -35,14 +35,14 @@ priv fn Printer.whole(mut p: Printer, mut e: Eval, id: u32, o: Opts) needs { std
     if !p.started { p.started = true; p.first_file = home.file; p.last_doc = home.doc }
     let tag: u16 = e.tag(id)
     if tag != yaml.TAG_NULL && !(tag == yaml.TAG_BOOL && e.value(id).eq("false")) { p.matched = true }
-    // yq never moves on from the first file here, so later files get a separator each time
+    // compared with the first file only, so later files get a separator each time
     let other: bool = p.last_doc != home.doc || p.first_file != home.file
     if other && (o.output == Format.Yaml || o.output == Format.Kyaml) && !o.no_doc && !e.text(e.origin(id).lead).starts_with(MARK) {
         p.out.push_str("---\n")
     }
     p.last_doc = home.doc
     if o.nul && (o.output == Format.Csv || o.output == Format.Tsv || o.output == Format.Xml) && !(e.kind(id) is .Scalar) {
-        // yq loses it
+        // it would get lost
         fail Unsupported { what: "--nul-output with maps and lists in this format" }
     }
     let from: u64 = p.out.len()
@@ -122,7 +122,7 @@ priv fn after_space(b: [u8], what: [u8]) -> bool {
     std.bytes.starts_with(b[i..b.len], what)
 }
 
-/// What yq cuts off before it parses: comments, `---`, `%YAML` and blank lines.
+/// What is cut off before the parser starts: comments, `---`, `%YAML` and blank lines.
 pub struct Lead {
     pub text: std.bytes.Bytes
     /// where the yaml starts

@@ -72,7 +72,7 @@ priv fn read_path(path: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { Bad } {
     }
 }
 
-/// The document in `data`, or a list when there are more. yq's `loadWithDecoder`
+/// The document in `data`, or a list when there are more.
 priv fn Eval.load(mut e: Eval, data: [u8], format: Format, path: yaml.Text) -> u32
     needs { std.sys.Env } fails { Bad, Unsupported } {
     if format != Format.Yaml {
@@ -98,7 +98,7 @@ priv fn Eval.load(mut e: Eval, data: [u8], format: Format, path: yaml.Text) -> u
         e.set_origin(docs[i] + by, yaml.Origin { doc: i.to_u32(), name: path, lead: lead, together: true })
     }
     if docs.len() == 1 { return docs[0] + by }
-    // yq gives it no tag
+    // it has no tag
     let list: u32 = e.t.add(yaml.Node { kind: .Seq })
     let w: Tail = Tail { parent: list }
     for i in 0..docs.len() { e.add_item(mut w, docs[i] + by) }

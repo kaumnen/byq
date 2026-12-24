@@ -1,4 +1,4 @@
-/// Puts values and tables where their keys say, the way yq does it with its own operators.
+/// Puts values and tables where their keys say.
 namespace uq.toml
 
 /// What a path leads to.
@@ -7,7 +7,7 @@ priv enum Spot {
     /// nothing is there yet, the last key goes in this map
     New { map: u32, last: u32 }
     Old { id: u32 }
-    /// it goes through a value that has no keys, yq drops what should go there
+    /// it goes through a value that has no keys, what should go there is dropped
     Lost
     /// through an array by its index
     Odd
@@ -62,7 +62,7 @@ priv fn Reader.walk(mut r: Reader, mut t: uq.yaml.Tree, src: [u8], from: u32, he
     .Old(at)
 }
 
-/// Puts a value below the open table or the root. yq's `DeeplyAssign`
+/// Puts a value below the open table or the root.
 pub fn Reader.put(mut r: Reader, mut e: uq.Eval, value: u32) needs { uq.World } fails { uq.Bad, uq.Unsupported } {
     if r.tangled { r.tangled = false; untangle(mut e, value)? }
     r.assign(mut e, r.open, value, false)?
@@ -127,7 +127,7 @@ pub fn Reader.put_item(mut r: Reader, mut e: uq.Eval, table: u32)
     }
 }
 
-/// `value` comes later in the file and replaces what is in `id`. yq's `UpdateFrom`
+/// `value` comes later in the file and replaces what is in `id`.
 priv fn Reader.replace(mut r: Reader, mut t: uq.yaml.Tree, id: u32, value: u32) {
     r.keys.forget(mut t, id)
     let n: uq.yaml.Node = t.nodes[value]
@@ -152,7 +152,7 @@ priv fn replace_look(mut t: uq.yaml.Tree, id: u32, value: u32) {
     t.set_extra(id, mine)
 }
 
-/// Merges a map into a node: arrays grow, other values are replaced. yq's `mergeObjects`
+/// Merges a map into a node: arrays grow, other values are replaced.
 priv fn Reader.merge(mut r: Reader, mut t: uq.yaml.Tree, src: [u8], id: u32, map: u32) fails { uq.Bad } {
     if !(t.nodes[id].kind is .Map) {
         r.keys.forget(mut t, id)
@@ -189,7 +189,7 @@ priv fn Reader.merge_value(mut r: Reader, mut t: uq.yaml.Tree, src: [u8], id: u3
 
 // With the operators, for documents that need it.
 
-/// Every inline table goes through yq's `*`, only those right in an array don't.
+/// Every inline table goes through `*`, only those right in an array don't.
 priv fn untangle(mut e: uq.Eval, id: u32) needs { uq.World } fails { uq.Bad, uq.Unsupported } {
     let map: bool = e.kind(id) is .Map
     let k: u32 = e.first(id)

@@ -1,4 +1,4 @@
-/// Formats for one string: base64, uri and words for a shell. Ported from yq and Go's `encoding/base64` and `net/url`.
+/// Formats for one string: base64, uri and words for a shell.
 namespace uq
 
 priv const BASE64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -30,7 +30,7 @@ priv fn base64_digit(c: u8, url: bool) -> u32 {
 /// Go decodes long input in parts, the first one has this many bytes.
 priv const BASE64_PART: u64 = 680
 
-/// Padding may be missing at the end, line breaks count for that as yq adds it before it drops them.
+/// Padding may be missing at the end, line breaks count for that although they are dropped.
 pub fn read_base64(input: [u8], url: bool, mut out: std.bytes.Bytes) fails { Bad, Unsupported } {
     let b: [u8] = trim(input)
     let digits: std.bytes.Bytes = std.bytes.Bytes.new()

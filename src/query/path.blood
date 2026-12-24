@@ -74,7 +74,7 @@ pub fn Eval.lookup(mut e: Eval, map: u32, want: yaml.Text, flags: u32) -> bool f
     e.pool.len() > from
 }
 
-/// yq's `doTraverseMap`, `from` is where the results start in the pool
+/// `from` is where the results start in the pool.
 priv fn Eval.gather_map(mut e: Eval, from: u64, map: u32, want: yaml.Text, how: Want, flags: u32, depth: u32)
     fails { Unsupported } {
     if depth > 200 { fail Unsupported { what: "merge keys this deep" } }
@@ -110,7 +110,7 @@ priv fn Eval.gather_map(mut e: Eval, from: u64, map: u32, want: yaml.Text, how: 
     }
 }
 
-/// yq's `traverseMergeAnchor`
+/// The same in what `<<` brings in.
 priv fn Eval.gather_merged(mut e: Eval, from: u64, id: u32, want: yaml.Text, how: Want, flags: u32, depth: u32)
     fails { Unsupported } {
     let at: u32 = e.target(id)
@@ -217,13 +217,13 @@ priv fn Eval.item(mut e: Eval, seq: u32, index: i64) fails { Bad, Unsupported } 
 }
 
 priv fn Eval.item_at(mut e: Eval, seq: u32, index: yaml.Text, flags: u32) fails { Bad, Unsupported } {
-    if yq_int(e.text(index)) is .Some(n) { e.item(seq, n)?; return }
+    if parse_int(e.text(index)) is .Some(n) { e.item(seq, n)?; return }
     if flags & OPTIONAL != 0 { return }
     let name: str = std.text.from_utf8_lossy(e.text(index))
     fail Bad { msg: "cannot index array with '$name'" }
 }
 
-/// Adds all children of `id` to the pool, for a map the values. yq's `splat`
+/// Adds all children of `id` to the pool, for a map the values.
 pub fn Eval.splat(mut e: Eval, id: u32, flags: u32) fails { Bad, Unsupported } {
     let at: u32 = e.unalias(id)?
     if e.is_null(at) { e.touch(at)?; e.t.nodes[at].tag = 0; e.t.nodes[at].kind = .Seq }
@@ -236,7 +236,7 @@ pub fn Eval.splat(mut e: Eval, id: u32, flags: u32) fails { Bad, Unsupported } {
     while k != 0 { e.pool.push(k); k = e.next(k) }
 }
 
-/// yq's `traverseArrayIndices` with at least one index
+/// Needs at least one index.
 priv fn Eval.by_indices(mut e: Eval, c: Ctx, id: u32, indices: Vec<u32>, flags: u32) fails { Bad, Unsupported } {
     let at: u32 = e.unalias(id)?
     if e.is_null(at) {
@@ -289,7 +289,7 @@ priv fn slice_number(mut e: Eval, c: Ctx, id: u32, exp: u32) -> i64 needs { Worl
     let one: Ctx = e.one(c, id)
     let r: Ctx = run(mut e, one, exp)?
     if r.len != 1 { fail Bad { msg: "expected to find 1 number, got ${r.len} instead" } }
-    if yq_int(e.value(e.at(r, 0))) is .Some(n) { return n }
+    if parse_int(e.value(e.at(r, 0))) is .Some(n) { return n }
     let text: str = std.text.from_utf8_lossy(e.value(e.at(r, 0)))
     fail Bad { msg: "'$text' is not a number" }
 }
@@ -368,7 +368,7 @@ pub fn is_glob(b: [u8]) -> bool {
     false
 }
 
-/// yq's `matchKey`
+/// Does a name match a pattern with `*` and `?`?
 pub fn glob(name: [u8], pattern: [u8]) -> bool {
     let p: u64 = 0
     let n: u64 = 0

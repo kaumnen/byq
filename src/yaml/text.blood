@@ -1,4 +1,4 @@
-/// Characters, by go-yaml's rules. Reads past the end give 0, as in its buffer.
+/// Characters. Reads past the end give 0.
 namespace uq.yaml
 
 @inline(always)

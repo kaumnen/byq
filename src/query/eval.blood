@@ -1,4 +1,4 @@
-/// Runs a parsed expression on nodes. A port of the engine of yq v4.55.1.
+/// Runs a parsed expression on nodes.
 namespace uq
 
 /// What operators may reach outside of uq.
@@ -47,9 +47,9 @@ pub struct Eval {
     priv slots: Vec<u32> = []
     priv slots_from: u64 = 0
     priv slots_used: u64 = 0
-    /// a map or list became an alias: yq would still find what was in it
+    /// a map or list became an alias, what was in it is gone
     priv hollow: bool = false
-    /// a list tagged as null became a map, with half a pair at its end: yq may crash when it sees that again
+    /// a list tagged as null became a map, with half a pair at its end
     priv half: bool = false
     /// of `explode`
     priv depth: u32 = 0
@@ -59,11 +59,11 @@ pub struct Eval {
     priv compiled: Vec<Compiled> = []
     /// time zones that were loaded
     priv zones: Zones
-    /// nodes that yq has in two lists, see `share`
+    /// nodes that belong in two lists, see `share`
     priv shared: Vec<bool> = []
-    /// a key of a map was a value before: yq still knows the key it had
+    /// a key of a map was a value before and had a key of its own
     priv keyed_keys: bool = false
-    /// an alias in the map it stands for was resolved: yq has copies of it that still point there
+    /// an alias in the map it stands for was resolved, copies of it may still point there
     priv loose_alias: bool = false
     /// for `envsubst.blood`
     priv letters: Vec<ReRange> = []

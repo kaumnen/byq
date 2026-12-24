@@ -1,7 +1,7 @@
-/// XML to `Tree`. Ported from yq's decoder_xml.go.
+/// XML to `Tree`.
 namespace uq.xml
 
-/// yq's `XmlPreferences`
+/// The options that start with `--xml-`.
 pub struct Prefs {
     /// what keys of attributes start with
     pub attribute: str = "+@"
@@ -21,7 +21,7 @@ pub struct Prefs {
 /// Elements in elements, the same as for yaml.
 priv const MAX_DEPTH: u64 = 10000
 
-/// yq's `xmlNode`: an element, attribute, directive or processing instruction. The first one is the document.
+/// An element, attribute, directive or processing instruction. The first one is the document.
 @derive(Copy)
 priv struct Elem {
     /// the first text
@@ -41,7 +41,7 @@ priv struct Elem {
     priv node: u32 = 0
 }
 
-/// yq's `xmlChildrenKv`: all with the same name in one element
+/// All with the same name in one element.
 @derive(Copy)
 priv struct Group {
     priv name: uq.yaml.Text = uq.yaml.Text {}
@@ -190,7 +190,7 @@ priv fn parameter(s: [u8], name: [u8]) -> (u64, u64) {
     (0, 0)
 }
 
-/// The element that is open. yq crashes when there is none left.
+/// The element that is open.
 @inline
 priv fn Reader.top(r: Reader) -> u64 fails { uq.Unsupported } {
     if r.open.len() == 0 { fail uq.Unsupported { what: "XML after more end tags than start tags" } }
@@ -238,7 +238,7 @@ priv fn Reader.finish(mut r: Reader, src: [u8], name: Name, p: Prefs, mut t: uq.
     }
 }
 
-/// Puts `child` in `elem`, yq's `AddChild`.
+/// Puts `child` in `elem`.
 priv fn Reader.add_child(mut r: Reader, src: [u8], elem: u32, label: Label, child: u32, mut t: uq.yaml.Tree) {
     let last: u32 = r.elems[elem].last_group
     let hash: u32 = label.hash(src, t)
@@ -283,7 +283,7 @@ priv fn Reader.add_text(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) fails { u
     r.elems[elem] = e
 }
 
-/// yq's `trimNonGraphic`: without spaces and characters one can't see at both ends.
+/// Without spaces and characters one can't see at both ends.
 @inline
 priv fn Reader.trim(mut r: Reader, src: [u8], t: uq.yaml.Tree, x: uq.yaml.Text) -> uq.yaml.Text {
     let b: [u8] = t.bytes(src, x)
@@ -315,7 +315,7 @@ priv fn Reader.can_see(mut r: Reader, b: [u8], i: u64, w: u64) -> bool {
 priv fn Reader.add_comment(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) fails { uq.Unsupported } {
     let top: u64 = r.top()?
     let text: uq.yaml.Text = r.scan.text
-    // printing it crashes yq
+    // these can't be printed
     if !t.bytes(src, text).is_valid_utf8() { fail uq.Unsupported { what: "XML comments that are not UTF-8" } }
     let elem: u32 = r.open[top].elem
     match r.open[top].seen {
@@ -325,12 +325,12 @@ priv fn Reader.add_comment(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) fails 
     }
 }
 
-/// yq's `applyFootComment`: below the last thing in the element
+/// Below the last thing in the element.
 priv fn Reader.add_foot(mut r: Reader, src: [u8], elem: u32, text: uq.yaml.Text, mut t: uq.yaml.Tree) {
     let k: u32 = r.elems[elem].last_group
     let to: u32 = if k == 0 { elem } else { r.groups[k].last }
     if k != 0 && r.elems[r.groups[k].first].group != 0 {
-        // yq looks at the foot of the wrong one here
+        // joined with the foot of the element, not with its own
         let old: uq.yaml.Text = r.notes[r.elems[elem].notes].foot
         r.groups[k].foot = join(src, mut t, old, text, " ")
         return
@@ -348,7 +348,6 @@ priv fn Reader.notes_of(mut r: Reader, elem: u32) -> u64 {
     r.elems[elem].notes.to_u64()
 }
 
-/// yq's `joinComments`
 priv fn join(src: [u8], mut t: uq.yaml.Tree, a: uq.yaml.Text, b: uq.yaml.Text, between: str) -> uq.yaml.Text {
     if a.len == 0 { return b }
     if b.len == 0 { return a }
@@ -359,7 +358,7 @@ priv fn join(src: [u8], mut t: uq.yaml.Tree, a: uq.yaml.Text, b: uq.yaml.Text, b
     t.keep(all.view_of())
 }
 
-/// yq's `processComment`: makes a yaml comment
+/// The text of an XML comment as a yaml comment.
 priv fn to_yaml_comment(src: [u8], mut t: uq.yaml.Tree, x: uq.yaml.Text) -> uq.yaml.Text {
     if x.len == 0 { return x }
     let b: Vec<u8> = t.bytes(src, x).to_vec()
@@ -452,7 +451,7 @@ priv fn Reader.build(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> u32 {
         if e.group != 0 { r.build_map(src, e, mut t); continue }
         let texts: Tail = r.put_texts(e, mut t)
         if i == 0 {
-            // yq forgets to connect these
+            // these don't know their parent and key
             let k: u32 = t.nodes[root].child
             while k != 0 { t.nodes[k].parent = 0; t.nodes[k].key = 0; k = t.nodes[k].next }
         }
@@ -476,7 +475,7 @@ priv fn Reader.comments(r: Reader, src: [u8], e: Elem, mut t: uq.yaml.Tree) -> u
     }
 }
 
-/// yq's `createValueNodeFromData`: null, a string, or a list when there is more than one text.
+/// Null, a string, or a list when there is more than one text.
 @inline
 priv fn Reader.put_texts(r: Reader, e: Elem, mut t: uq.yaml.Tree) -> Tail {
     let w: Tail = Tail { parent: e.node }
@@ -496,7 +495,6 @@ priv fn Reader.put_texts(r: Reader, e: Elem, mut t: uq.yaml.Tree) -> Tail {
     }
 }
 
-/// yq's `createMap`
 priv fn Reader.build_map(mut r: Reader, src: [u8], e: Elem, mut t: uq.yaml.Tree) {
     t.nodes[e.node].kind = .Map
     t.nodes[e.node].tag = uq.yaml.TAG_MAP
@@ -524,7 +522,7 @@ priv fn Reader.build_map(mut r: Reader, src: [u8], e: Elem, mut t: uq.yaml.Tree)
     }
 }
 
-/// yq puts the head comment of a text on its key, and that of an empty element behind it.
+/// The head comment of a text goes on its key, and that of an empty element behind it.
 priv fn Reader.move_head(mut r: Reader, src: [u8], elem: u32, mut head: uq.yaml.Text, mut t: uq.yaml.Tree) {
     let e: Elem = r.elems[elem]
     if e.group != 0 || r.notes[e.notes].head.len == 0 { return }

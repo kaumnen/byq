@@ -15,7 +15,6 @@ test "variables in strings" {
         assert outside("\"$$_ $${V:-$${N}}\" | envsubst", "q", "")? == "$$_ q}\n"
         assert outside("\"$$N\" | envsubst(nu)", "q", "")? == "bad"
         assert outside("\"$$E\" | envsubst(ne)", "q", "")? == "bad"
-        // the real yq hangs here
         assert outside("\"$${V-$$_}\" | envsubst", "q", "")? == "bad"
     }
 }

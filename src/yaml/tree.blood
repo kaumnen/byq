@@ -13,7 +13,7 @@ pub struct Text {
 @derive(Copy, Eq)
 pub enum Kind { Scalar, Seq, Map, Alias }
 
-// style bits, same values as go-yaml
+// style bits
 pub const TAGGED: u8 = 1
 pub const DOUBLE: u8 = 2
 pub const SINGLE: u8 = 4
@@ -95,7 +95,7 @@ pub struct Origin {
     /// where the parser started, and the number of that line, 0 for a node that was made here
     pub from: u32 = 0
     pub line: u32 = 0
-    /// what yq cut off before the first document
+    /// what was cut off before the first document
     pub lead: Text = Text {}
     /// `eval-all`: operators see all roots at once
     pub together: bool = false

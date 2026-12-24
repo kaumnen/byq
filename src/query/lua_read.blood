@@ -1,4 +1,4 @@
-/// Lua files that are only data. Ported from yq and github.com/yuin/gopher-lua, which runs them as a program.
+/// Lua files that are only data. They are not run as a program.
 namespace uq
 
 @derive(Copy, Eq)
@@ -10,7 +10,7 @@ priv struct LuaValue {
     priv number: f64 = 0.0
     priv text: yaml.Text = yaml.Text {}
     priv table: u32 = 0
-    /// gopher-lua needs no register for it
+    /// Lua needs no register for it
     priv free: bool = false
 }
 
@@ -33,13 +33,13 @@ priv enum LuaToken { End, Name, Word, Number, Text, Sign }
 /// after the last byte
 priv const LUA_END: u32 = 256
 priv const LUA_REGISTERS: u32 = 200
-/// more items than that in one table end up in odd places in gopher-lua
+/// more items than that in one table end up in odd places
 priv const LUA_ITEMS: u64 = 511 * 50
 priv const LUA_CONSTANTS: u64 = 1 << 18
 priv const LUA_GAP: u64 = 1 << 20
 priv const LUA_DEPTH: u32 = 500
 
-/// `registers` and `constants` are here for tables with 50, 100, .. items and then keys. gopher-lua stores the
+/// `registers` and `constants` are here for tables with 50, 100, .. items and then keys. Lua stores the
 /// last 50 items again after each such key, and by then other values may be in their registers.
 priv struct LuaReader {
     priv src: Vec<u8>
@@ -351,7 +351,7 @@ priv fn read_lua_number(b: [u8]) -> f64 {
         n = n * 8 + (b[i] - '0').to_i64()
     }
     if octal { return n.to_f64() }
-    if b.len > 2 && b[1] | 0x20 == 'x' { return (yq_int(b) ?? { return 0.0 / 0.0 }).to_f64() }
+    if b.len > 2 && b[1] | 0x20 == 'x' { return (parse_int(b) ?? { return 0.0 / 0.0 }).to_f64() }
     go_parse_float(b) ?? (0.0 / 0.0)
 }
 
@@ -404,7 +404,7 @@ priv fn LuaReader.table(mut r: LuaReader, at: u32, mut e: Eval) -> LuaValue fail
             if count > LUA_ITEMS { fail Unsupported { what: "Lua with this many items" } }
         }
         if !is_one_of(", ; }", r.sign()) { fail r.unexpected("")? }
-        // gopher-lua takes more than one
+        // more than one is fine
         while r.is(",") || r.is(";") { r.scan()? }
         if count == 0 || (count % 50 != 0 && !r.is("}")) { continue }
         let done: u64 = (count - 1) / 50 * 50

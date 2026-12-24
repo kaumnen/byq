@@ -1,7 +1,7 @@
 /// `+`, `-`, `*`, `/`, `%`, `<` and friends, `min`, `max`, `to_number` and the operators for dates.
 namespace uq
 
-/// yq does not make longer strings with `*`.
+/// `*` does not make longer strings.
 priv const LONGEST_REPEAT: i64 = 10 * 1024 * 1024
 
 priv fn run_math(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
@@ -125,7 +125,6 @@ priv fn Eval.with_value(mut e: Eval, id: u32, tag: u16, text: yaml.Text) -> u32 
 
 // `+`
 
-/// yq's `add`
 priv fn calc_add(mut e: Eval, c: Ctx, l: u32, r: u32) -> u32 needs { World } fails { Bad, Unsupported } {
     if l == 0 || r == 0 {
         let only: u32 = if l == 0 { r } else { l }
@@ -220,7 +219,7 @@ priv fn calc_subtract(mut e: Eval, c: Ctx, l: u32, r: u32) -> u32 needs { World 
     fail Bad { msg: "${e.tag_name(r)} cannot be subtracted from ${e.tag_name(l)}" }
 }
 
-/// What is in `l` and not in `r`. yq does not copy the items, see `Eval.share`.
+/// What is in `l` and not in `r`. The items are not copied, see `Eval.share`.
 priv fn Eval.subtract_lists(mut e: Eval, l: u32, r: u32) -> u32 fails { Unsupported } {
     let new: u32 = e.copy_bare(l)
     let w: Tail = Tail { parent: new }
@@ -236,7 +235,6 @@ priv fn Eval.subtract_lists(mut e: Eval, l: u32, r: u32) -> u32 fails { Unsuppor
 
 // `*`, `/` and `%`
 
-/// yq's `multiplyScalars`
 priv fn calc_times(mut e: Eval, l: u32, r: u32) -> u32 fails { Bad, Unsupported } {
     let a: u16 = e.guess(l)?
     let b: u16 = e.guess(r)?
@@ -325,7 +323,6 @@ priv fn calc_compare(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> u32 nee
     new
 }
 
-/// yq's `compare`
 priv fn Eval.compare(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> bool needs { World } fails { Bad, Unsupported } {
     if !(e.kind(l) is .Scalar | .Alias) || !(e.kind(r) is .Scalar) {
         fail Bad { msg: "${e.tag_name(l)} cannot be compared with ${e.tag_name(r)}" }

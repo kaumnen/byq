@@ -67,7 +67,7 @@ pub enum Format {
     Hcl
 }
 
-// `Exp.flags`, yq calls them preferences. Not all operators have all of them.
+// `Exp.flags`. Not all operators have all of them.
 
 /// `=` and `|=` say this: keep the anchor
 pub const KEEP_ANCHOR: u32 = 1

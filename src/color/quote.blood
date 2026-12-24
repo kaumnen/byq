@@ -1,4 +1,4 @@
-/// Quoted scalars, ported from goccy/go-yaml's scanner.go.
+/// Quoted scalars.
 namespace uq.color
 
 priv fn end_quote(mut s: Scanner, column: i64) {
@@ -53,7 +53,7 @@ priv fn after(src: [u8], i: u64, n: u64) -> u64 {
     r
 }
 
-/// `i` is the character this looks at. `s.at` runs ahead of it by one for every tab, so goccy loses what follows.
+/// `i` is the character this looks at. `s.at` runs ahead of it by one for every tab, so what follows is lost.
 priv fn double_quote(mut s: Scanner, src: [u8]) {
     let column: i64 = s.column
     let first: bool = false
@@ -112,7 +112,7 @@ priv fn double_quote(mut s: Scanner, src: [u8]) {
 @inline
 priv fn ends_run(c: u8) -> bool { c == '"' || c == '\\' || c == '\t' || is_break(c) }
 
-/// What is behind a backslash. goccy loses the digits of `\x`, `\u` and `\U`. False when it refuses the escape.
+/// What is behind a backslash, without the digits of `\x`, `\u` and `\U`. False when the escape is wrong.
 priv fn escape(mut s: Scanner, src: [u8], mut i: u64, mut first: bool) -> bool {
     if i + 1 >= src.len {
         i += 1
@@ -154,7 +154,7 @@ priv fn escape(mut s: Scanner, src: [u8], mut i: u64, mut first: bool) -> bool {
     true
 }
 
-/// How many characters belong to the backslash at `i`, 0 when goccy refuses them.
+/// How many characters belong to the backslash at `i`, 0 when they are wrong.
 priv fn hex_escape(src: [u8], i: u64, c: u8) -> u64 {
     if c == 'x' { return if after(src, i, 3) >= src.len { 1 } else { 3 } }
     if c == 'U' { return if after(src, i, 9) >= src.len { 0 } else { 9 } }
@@ -168,7 +168,7 @@ priv fn hex_escape(src: [u8], i: u64, c: u8) -> u64 {
     if low < 0xdc00 || low > 0xdfff { 0 } else { 11 }
 }
 
-/// Four characters as a number. goccy doesn't check that they are digits.
+/// Four characters as a number. Nothing checks that they are digits.
 priv fn hex_number(src: [u8], at: u64) -> i64 {
     let v: i64 = 0
     let i: u64 = at

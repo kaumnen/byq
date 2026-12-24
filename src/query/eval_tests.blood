@@ -81,7 +81,7 @@ test "match, capture and sub" {
     }
 }
 
-test "yq knows the key that a key had as a value" {
+test "a key that was a value still has its key" {
     provide { Sealed } {
         assert answer(".[\"b\"] | key", "a: 1\n") == "b\n"
         assert answer(".[\"b\"] | key | key", "a: 1\n") == "unsupported"
@@ -110,7 +110,7 @@ test "a map that merges itself" {
     provide { Sealed } {
         let doc: str = "a: &x {b: 1, <<: *x}\n"
         assert answer("explode(.)", doc) == "a: {b: 1, <<: {b: 1, <<: {b: 1}}}\n"
-        // yq runs out of stack
+        // this never ends
         assert answer("explode(.)", "${doc}c: {<<: *x}\n") == "unsupported"
     }
 }
@@ -119,7 +119,7 @@ test "a key for a list tagged as null" {
     provide { Sealed } {
         assert answer(".a = 1", "!!null [1, 2]\n") == "{1: 2, a: 1}\n"
         assert answer(".a", "!!null [1]\n") == "null\n"
-        // yq has half a pair then
+        // this is half a pair
         assert answer(".a = 1", "!!null [1]\n") == "unsupported"
     }
 }

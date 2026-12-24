@@ -1,5 +1,4 @@
-/// Splits text into the tokens that goccy/go-yaml sees. Ported from its scanner.go and context.go, with all the text
-/// it loses or prints twice.
+/// Splits text into tokens to color. Some text gets lost or is there twice.
 namespace uq.color
 
 /// How the indent of a line compares with the last `:`, `-` or `?`.
@@ -9,7 +8,7 @@ priv enum Indent { Equal, Up, Down, Keep }
 priv struct Scanner {
     /// the next character
     priv at: u64 = 0
-    /// its column from 1 on, in characters. goccy doesn't count some tabs.
+    /// its column from 1 on, in characters. Some tabs don't count.
     priv column: i64 = 1
     /// column that belongs to the last `:`, `-` or `?`
     priv parent: i64 = 0
@@ -29,7 +28,7 @@ priv struct Scanner {
     /// the value of a scalar, up to `mark` without the blanks at its end
     priv value: std.bytes.Bytes = std.bytes.Bytes.new()
     priv mark: u64 = 0
-    /// goccy sometimes empties the value and still sees the old one up to `mark`
+    /// the value was emptied, but the old one up to `mark` can still be seen
     priv dropped: bool = false
     /// everything since the last token
     priv text: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -79,7 +78,7 @@ priv fn is_doc_mark(src: [u8], i: u64) -> bool {
 
 priv fn in_flow(s: Scanner) -> bool { s.open_lists > 0 || s.open_maps > 0 }
 
-/// The kind of the last token, unless an error made goccy forget it.
+/// The kind of the last token, unless an error made it forgotten.
 priv fn last_is(s: Scanner, kind: Kind) -> bool { !s.fresh && s.kind == kind }
 
 @inline
@@ -128,7 +127,7 @@ priv fn add_value(mut s: Scanner, b: [u8]) {
     }
 }
 
-/// Everything since the last token is an error, goccy starts over behind it.
+/// Everything since the last token is an error, a new start behind it.
 priv fn broken(mut s: Scanner) {
     add(mut s, .Other, 0)
     clear(mut s)
@@ -314,7 +313,7 @@ priv fn doc_mark(mut s: Scanner, src: [u8], c: u8) -> bool {
     true
 }
 
-/// A `-` in the second line of a plain scalar: goccy reads the rest like a block scalar.
+/// A `-` in the second line of a plain scalar: the rest is read like a block scalar.
 priv fn raw_block(mut s: Scanner) -> bool {
     if s.mark == 0 || s.indent != .Up { return false }
     s.block = .Some(Block { raw: true, first: s.column, line: s.column })
@@ -487,7 +486,7 @@ priv fn line_break(mut s: Scanner, src: [u8], c: u8) {
     }
     if s.at + 1 >= src.len || s.anchor || s.alias || s.directive { let _: bool = end_value(mut s) }
     if s.mark > 0 && s.first {
-        // goccy would crash on a dropped value, but one never lasts up to a line break
+        // a dropped value never lasts up to a line break
         if s.value.byte(s.value.len() - 1) == ' ' { s.value.truncate(s.value.len() - 1) }
         s.value.push_byte('\n')
     } else { add_value(mut s, " ") }

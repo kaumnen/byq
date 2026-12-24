@@ -1,4 +1,4 @@
-/// Tokens, ported from go-yaml v4.0.0 (scanner.go).
+/// Tokens.
 namespace uq.yaml
 
 /// `pos` counts bytes, `line` and `col` start at 1, `col` counts characters.
@@ -54,10 +54,10 @@ pub struct Parser {
     /// line breaks since the last character that is not blank
     priv newlines: u32
     priv begun: bool = false
-    /// the input has bytes that make go-yaml's read buffer matter
+    /// the input has bytes that make the read buffer matter
     priv slow: bool = false
     priv line_end: u64 = 0
-    /// yq passes the input on without looking at its first lines
+    /// the first lines were not looked at before
     priv whole: bool = false
     priv raw: u64 = 0
     priv raw_end: u64 = 0
@@ -150,7 +150,7 @@ priv fn Parser.step(mut p: Parser, c: u8) {
     p.wide += w - 1
 }
 
-/// Steps over a line break. Gives what go-yaml keeps of it: a newline, or the last byte of LS and PS.
+/// Steps over a line break. Gives what is kept of it: a newline, or the last byte of LS and PS.
 pub fn Parser.skip_break(mut p: Parser, src: [u8]) -> u8 {
     let c: u8 = at(src, p.pos)
     let kept: u8 = '\n'
@@ -519,7 +519,7 @@ priv fn Parser.roll(mut p: Parser, m: Mark, number: Option<u64>, kind: Tk) fails
     if number is .Some(n) { p.insert_token(n, tok) } else { p.push_token(tok) }
 }
 
-/// Ends the block collections that are deeper than `column`. go-yaml starts such an end one character
+/// Ends the block collections that are deeper than `column`. Such an end starts one character
 /// early but with the line and column of `scan`, so `end` is the place these two point at.
 pub fn Parser.unroll(mut p: Parser, src: [u8], column: i32, scan: Mark) {
     if p.flow > 0 { return }

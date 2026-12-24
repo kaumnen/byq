@@ -1,4 +1,4 @@
-/// `Tree` to JSON. Ported from yq's encoder_json.go and candidate_node_json.go, with the bytes of goccy/go-json.
+/// `Tree` to JSON.
 namespace uq.json
 
 /// An array or object that is not finished.
@@ -101,7 +101,7 @@ priv fn scalar(t: uq.yaml.Tree, src: [u8], n: uq.yaml.Node, mut out: std.bytes.B
     else { push_text(mut out, t, src, n.text) }
 }
 
-/// The type of a value with a custom tag: yq reads the value as yaml again and takes the tag it gets there.
+/// The type of a value with a custom tag: the value is read as yaml again and gets the tag it has there.
 priv fn guess_tag(v: [u8]) -> u16 fails { uq.Unsupported } {
     if is_word(v) { return uq.yaml.resolve(v) }
     if v.starts_with(b"\xff\xfe") || v.starts_with(b"\xfe\xff") {
@@ -130,7 +130,7 @@ priv fn is_word(b: [u8]) -> bool {
     true
 }
 
-/// yq's `isTruthyNode` for `!!bool`. Go also folds the long s.
+/// Is a `!!bool` true? The long s counts as an s.
 priv fn is_yes(b: [u8]) -> bool {
     same_word(b, "true") || same_word(b, "y") || same_word(b, "yes") || same_word(b, "on")
         || (b.len == 4 && same_word(b[0..2], "ye") && b[2..4].eq("ſ"))
@@ -155,7 +155,7 @@ priv fn is_plain_int(b: [u8]) -> bool {
     true
 }
 
-/// yq's `jsonFloatLiteral`: keeps what JSON can read, but a float always has a point or an exponent.
+/// Keeps what JSON can read, but a float always has a point or an exponent.
 priv fn float(v: [u8], mut out: std.bytes.Bytes) fails { uq.Bad } {
     let .Some(x) = uq.go_parse_float(v) else { fail bad_value(v, "float") }
     if x.abs().to_bits() >= std.f64.INF { fail bad_value(v, "float") }

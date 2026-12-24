@@ -1,4 +1,4 @@
-/// Sets of characters for regular expressions, ported from Go 1.27 (regexp/syntax, unicode).
+/// Sets of characters for regular expressions.
 namespace uq
 
 @derive(Copy, Eq)

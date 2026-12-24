@@ -1,6 +1,6 @@
 namespace uq
 
-/// exit code for anything yq can do and uq can't yet
+/// exit code for what uq can't do yet
 pub const UNSUPPORTED: u8 = 3
 
 /// Output is written out when there is this much of it.
@@ -24,7 +24,7 @@ priv fn flush(mut p: Printer) needs { std.sys.Stdio } fails { std.sys.IoError } 
     if p.out.len() > 0 { std.sys.Stdio.write_out(p.out.view_of())?; p.out.clear() }
 }
 
-/// yq's `-P`
+/// The expression for `-P`: no styles, but strings like `yes` keep their quotes.
 priv const PRETTY: str = "(... | (select(tag != \"!!str\"), select(tag == \"!!str\") | select(test(\"(?i)^(y|yes|n|no|on|off)$$\") | not))  ) style=\"\""
 
 priv struct Work {
@@ -80,7 +80,7 @@ priv fn results(mut w: Work, roots: Vec<u32>, o: Opts) needs { World, Posix } fa
         if o.split == "" { w.p.node(mut w.e, id, o)?; continue }
         let name: str = split_name(mut w.e, id, w.split, w.written, o.output)?
         try { w.p.node(mut w.e, id, o)? } catch {
-            // yq has made the file by then
+            // the file is made even so
             Bad { msg } => { put_split(name, "", o.write_anywhere)?; fail Bad { msg: msg } }
             _ => ?
         }
@@ -98,7 +98,7 @@ priv fn results(mut w: Work, roots: Vec<u32>, o: Opts) needs { World, Posix } fa
 /// Where the front matter ends: at a line that starts with `---`, but not the first one.
 priv fn front_end(b: [u8]) -> u64 {
     let at: u64 = 0
-    // yq leaves out a last line of less than 3 bytes
+    // a last line of less than 3 bytes is left out
     while at + 3 <= b.len {
         if at > 0 && std.bytes.starts_with(b[at..b.len], "---") { break }
         at = std.num.min(std.bytes.find_byte(b, at, b.len, '\n') + 1, b.len)
@@ -109,7 +109,7 @@ priv fn front_end(b: [u8]) -> u64 {
 /// Runs the expression for every document of one file, `eval-all` only reads them.
 priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
     needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported, std.sys.IoError } {
-    // yq reads one lua file and nothing after it
+    // only the first lua file is read
     if o.input == Format.Lua && index > 0 { return }
     if index == 0 { w.keep.take_cr(mut data) }
     if o.front != "" && index == 0 {
@@ -154,7 +154,7 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
             .Ini if at.doc == 0 => .Some(ini.read(w.e.src.view_of(), from, o.ini, mut w.e.t)?)
             _ => if at.doc > 0 { .None } else { w.e.read(o.input, all, true)? }
         }
-        // only comments: yq prints them with an empty node
+        // only comments: they are printed with an empty node
         let empty: bool = root is .None
         if empty && at.doc == 0 && !o.header && is_yaml { lead.text.push_bytes(w.e.src.view_range(from, end)) }
         if empty && (at.doc > 0 || lead.text.len() == 0) { break }
@@ -197,7 +197,7 @@ priv fn all(mut w: Work, o: Opts) needs { World, Posix, std.sys.Stdio } fails { 
 
 /// Without `-C` only a terminal gets colors, and never a file.
 priv fn wants_colors(o: Opts) -> bool needs { std.sys.Env, std.sys.Stdio } {
-    // yq's library for hcl looks at the terminal itself
+    // colors in hcl depend on the terminal too
     let no_terminal: bool = std.sys.Env.var_non_empty("NO_COLOR") is .Some(_) || std.sys.Env.var("TERM") == .Some("dumb")
         || !std.sys.Stdio.is_tty(1)
     if o.output == Format.Hcl && no_terminal { return false }

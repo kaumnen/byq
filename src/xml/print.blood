@@ -1,7 +1,7 @@
-/// `Tree` to XML. Ported from yq's encoder_xml.go and Go 1.27's encoding/xml.
+/// `Tree` to XML.
 namespace uq.xml
 
-/// yq writes blocks of this size
+/// output is written in blocks of this size
 priv const BLOCK: u64 = 4096
 
 /// Go's `printer`, for one result.
@@ -33,7 +33,7 @@ priv struct Frame {
 @derive(Copy, Eq)
 priv enum Which { Head, Line, Both, Foot }
 
-/// Prints one node, `lead` is what yq cut off before the document. When it fails a part of it may be in `out`.
+/// Prints one node, `lead` is what comes before the document. When it fails a part of it may be in `out`.
 pub fn emit(t: uq.yaml.Tree, src: [u8], id: u32, lead: [u8], p: Prefs, indent: u32, mut out: std.bytes.Bytes)
     fails { uq.Bad, uq.Unsupported } {
     let w: Writer = Writer { indent: indent.to_u64(), from: out.len(), names: Names.new() }
@@ -65,7 +65,6 @@ priv fn is_declaration(key: [u8], p: Prefs) -> bool {
     std.bytes.starts_with(key, p.proc) && key[p.proc.len..key.len].eq("xml")
 }
 
-/// yq's `encodeTopLevelMap`
 priv fn Writer.document(mut w: Writer, t: uq.yaml.Tree, src: [u8], id: u32, p: Prefs, mut out: std.bytes.Bytes)
     fails { uq.Bad, uq.Unsupported } {
     notes(t, src, id, .Both, mut out)?
@@ -171,7 +170,7 @@ priv fn shown(t: uq.yaml.Tree, src: [u8], n: uq.yaml.Node) -> [u8] {
     if null { "" } else { b }
 }
 
-/// yq's `isAttribute`
+/// Is this key an attribute?
 @inline
 priv fn is_attribute(key: [u8], p: Prefs) -> bool {
     std.bytes.starts_with(key, p.attribute) && !key.eq(p.content) && !key.eq(p.directive)
@@ -319,7 +318,6 @@ priv fn push_note(mut to: std.bytes.Bytes, b: [u8]) {
     if i < b.len { to.push_bytes(b[i + 1..b.len]) }
 }
 
-/// yq's `encodeComment`
 priv fn put_comment(b: [u8], mut out: std.bytes.Bytes) fails { uq.Bad } {
     if b.len == 0 { return }
     let c: std.bytes.Bytes = std.bytes.Bytes.new()

@@ -34,7 +34,7 @@ test "types that json does not have" {
         == ">[true,false,null,\"2001-01-01\",\"aGk=\",\"1\"]\n"
     assert json_of("[!x 1, !x 1.0, !x 'a: b', !x '&a', !x '# 1', !x '!!bool on', !x '']", 0)
         == ">[1,1.0,\"a: b\",null,null,true,\"\"]\n"
-    // yq looks at the tag again and it is not `!!bool`
+    // the text is read again and its tag is not `!!bool`
     assert json_of("!x false", 0) == ">true\n"
     assert json_of("!x '1 # x'", 0) == ">bad"
 }

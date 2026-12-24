@@ -1,4 +1,4 @@
-/// `Tree` to TOML. Ported from yq's encoder_toml.go.
+/// `Tree` to TOML.
 namespace uq.toml
 
 priv struct Printer {
@@ -36,7 +36,7 @@ priv fn tag_of(t: uq.yaml.Tree, src: [u8], n: uq.yaml.Node) -> u16 {
     if n.tag == uq.yaml.TAG_AUTO { uq.yaml.resolve(t.bytes(src, n.text)) } else { n.tag }
 }
 
-/// TOML has no null, yq leaves out keys that have it.
+/// TOML has no null, keys that have it are left out.
 priv fn is_null(t: uq.yaml.Tree, src: [u8], id: u32) -> bool {
     let n: uq.yaml.Node = t.nodes[id]
     n.kind is .Scalar && tag_of(t, src, n) == uq.yaml.TAG_NULL
@@ -75,7 +75,7 @@ priv fn Printer.root(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut ou
     }
 }
 
-/// A map or a list of maps below headers. yq does not always leave a line free before a list.
+/// A map or a list of maps below headers. There is not always a free line before a list.
 priv fn Printer.child(mut p: Printer, t: uq.yaml.Tree, src: [u8], key: u32, spaced: bool, mut out: std.bytes.Bytes)
     fails { uq.Unsupported } {
     p.deeper()?

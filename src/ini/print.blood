@@ -1,4 +1,4 @@
-/// `Tree` to ini. Ported from yq's encoder_ini.go and version 1.67.0 of go-ini/ini.
+/// `Tree` to ini.
 namespace uq.ini
 
 /// Prints one node, aliases have to be gone. Comments, lists and all below the second level are lost.

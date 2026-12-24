@@ -1,4 +1,4 @@
-/// Scalars, anchors, tags and directives, ported from go-yaml v4.0.0 (scanner.go).
+/// Scalars, anchors, tags and directives.
 namespace uq.yaml
 
 priv fn Parser.push_text(mut p: Parser, kind: Tk, style: u8, start: Mark, end: Mark, text: Text, more: Text) {
@@ -347,7 +347,7 @@ priv fn Parser.scan_block_breaks(mut p: Parser, src: [u8], mut indent: i32, star
     if indent == 0 { indent = std.num.max(std.num.max(most, p.indent + 1), 1) }
 }
 
-/// Printable ASCII but no blank and no flow indicator. In go-yaml a byte order mark at the start of
+/// Printable ASCII but no blank and no flow indicator. A byte order mark at the start of
 /// the read buffer turns all of them off.
 priv fn Parser.is_name(p: Parser, src: [u8], i: u64) -> bool {
     let c: u8 = at(src, i)

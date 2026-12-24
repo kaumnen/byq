@@ -44,7 +44,7 @@ priv fn stat(path: str) -> std.sys.CStat needs { std.sys.Fs, std.os.Libc } fails
 priv fn fill(fd: std.os.Fd, data: [u8], like: std.sys.CStat) needs { std.sys.Fs, Posix } fails { std.sys.IoError } {
     std.sys.set_file_mode(fd, std.sys.stat_mode(like).to_u32() & 0o7777)?
     if std.os.target() is .Linux {
-        // only root may give files away, yq doesn't mind either
+        // only root may give files away, so this can fail
         let _: i32 = Posix.fchown(fd.borrow().raw_fd(), std.sys.stat_uid(like), std.sys.stat_gid(like)) ?? 0
     }
     std.sys.Fs.write_all(fd, data)?

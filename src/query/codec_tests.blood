@@ -152,7 +152,7 @@ test "lua input" {
     }
 }
 
-/// gopher-lua stores the last 50 items again after a key, and `x` is in the register of the first one by then.
+/// Lua stores the last 50 items again after a key, and `x` is in the register of the first one by then.
 test "lua with 50 items and a key" {
     provide { Sealed } {
         let o: Opts = Opts { input: .Lua }
@@ -176,7 +176,7 @@ test "hcl output" {
     }
 }
 
-/// yq puts them there in any order.
+/// They can come in any order.
 test "hcl comments for keys with the same name" {
     provide { Sealed } {
         let o: Opts = Opts { output: .Hcl, unwrap: false }

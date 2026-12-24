@@ -225,7 +225,7 @@ priv fn lex_argument(s: [u8], mut at: u64, mut x: Exp, mut t: yaml.Tree) -> bool
     true
 }
 
-/// `(ne|nu|ff| |,)+\)`. Only options that stand alone count: yq takes `nenu` and ignores it.
+/// `(ne|nu|ff| |,)+\)`. Only options that stand alone count: `nenu` is allowed and ignored.
 priv fn lex_envsubst(s: [u8], mut at: u64, mut x: Exp) -> bool {
     let from: u64 = at
     while at < s.len && s[at] != ')' {

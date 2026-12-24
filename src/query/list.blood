@@ -165,7 +165,7 @@ priv fn op_limit(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad
         let mark: u64 = e.pool.len()
         let reading: Ctx = e.one(c.reading(), id)
         let n: Ctx = run(mut e, reading, block.lhs)?
-        let most: i64 = if n.len == 1 { yq_int(e.value(e.at(n, 0))) ?? -1 } else { -1 }
+        let most: i64 = if n.len == 1 { parse_int(e.value(e.at(n, 0))) ?? -1 } else { -1 }
         if most < 0 { fail Bad { msg: "limit needs a number that is not negative" } }
         let one: Ctx = e.one(c, id)
         let r: Ctx = run(mut e, one, block.rhs)?
@@ -293,7 +293,7 @@ priv fn op_pick(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad,
                     let key: u32 = e.find_key(id, which[k])?
                     if key != 0 { let value: u32 = e.next(key); e.add_pair(mut w, key, value) }
                 } else {
-                    let .Some(n) = yq_int(e.value(which[k])) else {
+                    let .Some(n) = parse_int(e.value(which[k])) else {
                         fail Bad { msg: "cannot index array with ${std.text.from_utf8_lossy(e.value(which[k]))}" }
                     }
                     if n >= 0 && n < old.len().to_i64() { e.add_item(mut w, old[n.to_u64()]) }

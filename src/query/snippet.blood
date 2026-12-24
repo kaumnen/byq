@@ -44,12 +44,12 @@ priv fn Move.text(m: Move, x: yaml.Text) -> yaml.Text {
     yaml.Text { at: x.at + (if x.at & yaml.SIDE == 0 { m.src } else { m.side }), len: x.len }
 }
 
-/// The parser reads UTF-16 as yq does not.
+/// UTF-16 is not read here.
 priv fn check_utf16(b: [u8]) fails { Unsupported } {
     if b.starts_with(b"\xff\xfe") || b.starts_with(b"\xfe\xff") { fail Unsupported { what: "UTF-16 input" } }
 }
 
-/// yq's `parseSnippet`: the first document of `b`. Comments before it go to the node, a string is all of `b`.
+/// The first document of `b`. Comments before it go to the node, a string is all of `b`.
 /// `header` is `Opts.header`.
 pub fn read_snippet(b: [u8], header: bool, mut t: yaml.Tree) -> u32 fails { Bad, Unsupported } {
     if b.len == 0 { return t.add(yaml.Node { tag: yaml.TAG_NULL }) }
@@ -72,7 +72,7 @@ pub fn read_snippet(b: [u8], header: bool, mut t: yaml.Tree) -> u32 fails { Bad,
     id
 }
 
-/// The first document of `b` as yq reads its input: comments before it are kept apart. None when there is nothing.
+/// The first document of `b`, read like a file: comments before it are kept apart. None when there is nothing.
 /// `later` is for more input of `eval-all`, where they are not.
 pub fn Eval.read_yaml(mut e: Eval, b: [u8], later: bool) -> Option<u32> fails { Bad, Unsupported } {
     let t: yaml.Tree = yaml.Tree.new()
@@ -83,7 +83,7 @@ pub fn Eval.read_yaml(mut e: Eval, b: [u8], later: bool) -> Option<u32> fails { 
     .Some(id)
 }
 
-/// With `header` the comments before the document go to `lead`. When there are only comments yq has an empty node.
+/// With `header` the comments before the document go to `lead`. When there are only comments the node is empty.
 priv fn read_first(b: [u8], header: bool, later: bool, mut t: yaml.Tree, mut lead: std.bytes.Bytes) -> Option<u32>
     fails { Bad, Unsupported } {
     check_utf16(b)?

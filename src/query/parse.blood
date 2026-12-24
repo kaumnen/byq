@@ -1,4 +1,4 @@
-/// Turns tokens into a tree, by yq's `lexer.go`, `expression_postfix.go` and `expression_parser.go`.
+/// Turns tokens into a tree.
 namespace uq
 
 priv const SUGAR_ROOT: i64 = 0
@@ -40,7 +40,7 @@ priv fn exp_arity(op: Op) -> u8 {
     }
 }
 
-/// `.a` and `[0]` right behind it belong to it: yq's `CheckForPostTraverse`
+/// `.a` and `[0]` right behind it belong to it.
 priv fn exp_goes_on(k: LexToken) -> bool {
     match k.kind {
         .Close | .CloseList | .CloseObject => true
@@ -83,7 +83,7 @@ priv const DEEPEST: u32 = 2000
 pub fn parse_expression(src: [u8], mut t: yaml.Tree, mut exps: Vec<Exp>) -> u32 fails { Bad, Unsupported } {
     let tokens: Vec<LexToken> = lex_all(src, mut t)?
     let n: u64 = tokens.len()
-    // yq puts brackets around everything
+    // there are brackets around everything
     tokens.push(LexToken { kind: .Close })
     let b: ExpBuilder = ExpBuilder {}
     b.open.push(LexToken { kind: .Open })
@@ -121,7 +121,7 @@ priv fn exp_is_open_slice(tokens: Vec<LexToken>, i: u64) -> bool {
     tokens[i - 2].kind is .Operator | .CloseList | .CloseObject
 }
 
-/// What yq adds between two tokens.
+/// What is meant between two tokens without an operator.
 priv fn exp_follows(k: LexToken, next: LexToken) -> Option<Op> {
     let close: bool = next.kind == .CloseList
     if k.kind == .OpenList && close || k.kind == .OpenObject && next.kind == .CloseObject { return .Some(.Empty) }
@@ -132,7 +132,7 @@ priv fn exp_follows(k: LexToken, next: LexToken) -> Option<Op> {
     .None
 }
 
-/// The next token in yq's `ConvertToPostfix`.
+/// Takes the next token.
 priv fn exp_put(mut b: ExpBuilder, k: LexToken, mut t: yaml.Tree, mut exps: Vec<Exp>) fails { Bad, Unsupported } {
     match k.kind {
         .Open | .OpenList | .OpenDotList | .OpenObject => { b.open.push(k) }

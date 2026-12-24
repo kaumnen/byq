@@ -56,7 +56,7 @@ test "elements of a layout" {
     }
 }
 
-test "times yq reads and refuses" {
+test "times that are read and refused" {
     provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed } {
         assert time_reads(RFC3339, "2024-02-29")? == "2024-02-29T00:00:00Z"
         assert time_reads(RFC3339, "2023-02-29")? == "bad"

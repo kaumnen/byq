@@ -1,4 +1,4 @@
-/// The type of a plain scalar, by go-yaml's rules.
+/// The type of a plain scalar.
 namespace uq.yaml
 
 @inline(always)
@@ -145,7 +145,7 @@ priv fn short_num(b: [u8], mut at: u64) -> u64 {
 @inline
 priv fn has(b: [u8], at: u64, c: u8) -> bool { at < b.len && b[at] == c }
 
-/// The four layouts go-yaml gives to Go's `time.Parse`.
+/// The four layouts a timestamp can have.
 priv fn is_timestamp(b: [u8]) -> bool {
     for k in 0..4 { if !is_digit(b[k]) { return false } }
     let i: u64 = 5

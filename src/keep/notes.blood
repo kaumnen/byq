@@ -10,7 +10,7 @@ pub fn Keep.count_head(k: Keep, t: uq.yaml.Tree, s: [u8], x: Item) -> u64 {
     if inside > n { 0 } else { n - inside }
 }
 
-/// Are the comments above an entry further left? go-yaml gives it those above the `- ` it is behind.
+/// Are the comments above an entry further left? The parser gives it those above the `- ` it is behind.
 priv fn Keep.is_left(k: Keep, t: uq.yaml.Tree, s: [u8], x: Item, col: u64) -> bool {
     let n: u64 = k.count_head(t, s, x)
     let i: u64 = k.mark_at(x.at)
@@ -75,7 +75,7 @@ pub fn Keep.tail_end(k: Keep, t: uq.yaml.Tree, s: [u8], x: Item) -> u64 fails { 
     next_line(s, k.last_byte(s, x.stop, k.count_feet(t, s, x))?)
 }
 
-/// How many of the `n` comments from number `i` on start at `col` or further right. go-yaml gives an entry more than that.
+/// How many of the `n` comments from number `i` on start at `col` or further right. An entry gets more than that.
 pub fn Keep.count_inside(k: Keep, s: [u8], i: u64, n: u64, col: u64) -> u64 {
     for j in 0..n {
         if i + j >= k.marks.len() { return n }

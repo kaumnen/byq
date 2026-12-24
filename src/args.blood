@@ -1,4 +1,4 @@
-/// Reads the command line the way yq does.
+/// Reads the command line.
 namespace uq
 
 pub struct Opts {
@@ -173,7 +173,7 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "indent" => {
             r.o.reformat = true
             r.o.indent = parse_indent(v)?
-            // yq's yaml printer keeps it between 2 and 9
+            // yaml has no smaller or bigger indent
             r.o.look.indent = std.num.max(std.num.min(r.o.indent, 9), 2)
         }
         "tojson" => if parse_bool(name, v)? { r.output = "json" }
@@ -253,7 +253,7 @@ priv fn following(args: Vec<str>, arg: str, mut next: u64) -> str fails { Bad } 
 
 priv fn set_long(mut r: Raw, args: Vec<str>, arg: str, mut next: u64) fails { Bad, Unsupported } {
     let eq: u64 = arg.find("=") ?? arg.len()
-    // the camel case ones are from yq, scripts may have them
+    // scripts may have the camel case ones
     let name: str = match part(arg, 2, eq) {
         "prettyPrint" => "pretty-print"
         "unwrapScalar" => "unwrap-scalar"
@@ -269,7 +269,7 @@ priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind != std.sys.FileKind.Dir } catch { std.sys.IoError { .. } => false }
 }
 
-/// yq reads a pipe or a file on stdin without being told to, but not a terminal or `/dev/null`.
+/// A pipe or a file on stdin is read without being told to, but not a terminal or `/dev/null`.
 priv fn is_piped() -> bool needs { std.sys.Fs } {
     let .Some(s) = std.sys.Stdio.stdin_stat() else { return false }
     s.mode & 0o170000 != 0o020000

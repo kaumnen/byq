@@ -1,4 +1,4 @@
-/// Text that is not UTF-8. Ported from golang.org/x/text v0.45.0 (encoding/htmlindex, encoding/charmap).
+/// Text that is not UTF-8.
 namespace uq.xml
 
 priv const UTF8_NAMES: str = "unicode-1-1-utf-8 unicode11utf8 unicode20utf8 utf-8 utf8 x-unicode20utf8"

@@ -1,4 +1,4 @@
-/// Properties files. Ported from yq and github.com/magiconair/properties.
+/// Properties files.
 namespace uq
 
 @derive(Copy)
@@ -25,7 +25,7 @@ priv fn Props.at(mut p: Props, key: [u8], mut t: yaml.Tree) -> u64 {
     i
 }
 
-// Values that refer to others: `${key}`. yq fails when they can't be resolved, and then prints them as they are.
+// Values that refer to others: `${key}`. When they can't be resolved, they are printed as they are.
 
 priv const MAX_REFS: u64 = 64
 priv const MAX_REF_WORK: i64 = 64 << 20
@@ -95,7 +95,7 @@ pub fn Eval.write_props(mut e: Eval, id: u32, quote: bool, mut out: std.bytes.By
     }
 }
 
-/// yq's `mapKeysToStrings`, this stays in the document.
+/// This stays in the document.
 pub fn Eval.keys_to_text(mut e: Eval, id: u32) fails { Unsupported } {
     let is_key: bool = e.kind(id) is .Map
     let k: u32 = e.first(id)
@@ -317,7 +317,7 @@ priv fn Eval.assign_prop(mut e: Eval, root: u32, x: Prop, brackets: bool) fails 
             let head: yaml.Text = e.t.keep(b.view_of())
             e.t.set_extra(key, yaml.Extra { head: head })
         }
-        // yq drops the property when its comment has no place
+        // without a place for its comment the property is dropped
         try { e.assign_at(root, steps, key, WITH_KEYS | NO_VALUES)? } catch {
             Bad { .. } => return
             _ => ?

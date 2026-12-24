@@ -1,4 +1,4 @@
-/// TOML to `Tree`. Ported from yq's decoder_toml.go, takes what version 2.4.3 of pelletier/go-toml takes.
+/// TOML to `Tree`.
 namespace uq.toml
 
 /// Reads the one document that a file has.
@@ -21,11 +21,11 @@ pub struct Reader {
     priv arrays: u64 = 0
     /// maps that a dotted key made, they lose their text when a table takes them
     priv made: Vec<u32> = []
-    /// "null", what yq leaves in such a map
+    /// "null", the text of such a map
     priv null: uq.yaml.Text = uq.yaml.Text {}
-    /// yq's empty tag, for dates
+    /// the empty tag, for dates
     priv no_tag: u16 = 0
-    /// some key means more to yq than its name, or is there twice
+    /// some key is a pattern or an index, or is there twice
     priv odd: bool = false
     /// that key is in the value that was read
     priv tangled: bool = false

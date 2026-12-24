@@ -1,7 +1,7 @@
 /// Operators that make and change nodes: `[..]`, `{..}`, `=`, `|=`, `*`, and those that pair up two lists.
 namespace uq
 
-/// Runs both sides and calls `calc` for every pair of results. yq's `crossFunction`
+/// Runs both sides and calls `calc` for every pair of results.
 priv fn op_cross(mut e: Eval, c: Ctx, x: Exp, when_empty: bool) -> Ctx needs { World } fails { Bad, Unsupported } {
     let out: Vec<u32> = []
     if e.is_together(c) { cross_all(mut e, c, x, when_empty, mut out)?; return e.list(c, out) }
@@ -142,7 +142,7 @@ priv fn op_collect(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { B
     e.list(c, out)
 }
 
-/// `[.a, .b]` of a list that is already there. yq's `collectTogether` with `.`
+/// `[.a, .b]` of a list that is already there.
 pub fn Eval.collect(mut e: Eval, c: Ctx) -> u32 {
     let new: u32 = e.t.add(yaml.Node { kind: .Seq, tag: yaml.TAG_SEQ })
     let w: Tail = Tail { parent: new }
@@ -271,7 +271,7 @@ priv fn op_assign_to(mut e: Eval, c: Ctx, x: Exp, op: Op) -> Ctx needs { World }
 
 // `*`
 
-/// yq's `multiply`
+/// `*`: merges maps and lists, multiplies the rest.
 pub fn Eval.multiply(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> u32
     needs { World } fails { Bad, Unsupported } {
     if e.is_null(r) { return e.twin(l) }
@@ -308,11 +308,11 @@ priv fn Eval.multiply_own(mut e: Eval, c: Ctx, l: u32, r: u32, flags: u32) -> u3
     l
 }
 
-/// Merges `r` into every node of `to`, then its children into theirs. yq's `mergeObjects`
+/// Merges `r` into every node of `to`, then its children into theirs.
 priv fn Eval.merge(mut e: Eval, to: Ctx, r: u32, flags: u32) needs { World } fails { Bad, Unsupported } {
     let kind: yaml.Kind = e.kind(r)
     let deep: bool = flags & DEEP_ARRAYS != 0
-    // yq makes a list out of it
+    // this would have to become a list
     if e.is_null(r) && e.first(r) != 0 && (kind is .Map || deep) { fail Unsupported { what: "merging a map tagged as null" } }
     for i in 0..to.len {
         let id: u32 = e.pool[to.at + i]
@@ -327,7 +327,7 @@ priv fn Eval.merge(mut e: Eval, to: Ctx, r: u32, flags: u32) needs { World } fai
         else { e.update(id, r, flags)? }
     }
     if e.first(r) == 0 || (kind is .Seq && !deep) { return }
-    // yq puts what is in the key into the value
+    // what is in the key would end up in the value
     if e.t.nodes[r].key == yaml.IS_KEY { fail Unsupported { what: "merging a map with a map or list as key" } }
     let how: u32 = flags & (NO_ALIAS | EXACT | NO_CREATE | OPTIONAL)
     let mark: u64 = e.pool.len()

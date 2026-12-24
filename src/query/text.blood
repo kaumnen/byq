@@ -12,7 +12,7 @@ priv fn run_text(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad
     }
 }
 
-/// yq's `encodeToYamlString`: what would be printed, without line breaks at the end
+/// What would be printed, without line breaks at the end.
 pub fn Eval.as_yaml(mut e: Eval, id: u32) -> std.bytes.Bytes fails { Bad } {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     e.write_yaml(id, e.opts.how(), mut out)?

@@ -161,7 +161,7 @@ priv fn Reader.inline_table(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> u3
             r.path.truncate(r.path.len() - 1)
             value = inner
         }
-        // here yq doesn't look if the key is there
+        // the key may be there already
         if r.keys.find(t, src, map, r.path[from]).key != 0 { r.odd = true; r.tangled = true }
         r.keys.add(mut t, src, map, last, r.path[from], value)
         last = value

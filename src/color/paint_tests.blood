@@ -15,7 +15,7 @@ test "a color for each kind of token" {
     assert painted("") == "\n"
 }
 
-test "only numbers that goccy can read" {
+test "what counts as a number" {
     assert painted("- 1.5\n- 1_0\n- 017\n- 08\n- 1e3\n- 18446744073709551616\n")
         == "-<95> 1.5</>\n<95></>-<95> 1_0</>\n<95></>- 017\n-<32> 08</>\n<32></>-<32> 1e3</>\n<32></>-<32> 18446744073709551616</>\n"
 }
@@ -30,7 +30,7 @@ test "a quote after an empty block scalar is a plain scalar" {
     assert painted("a: |\n\n\"b\": 1\n") == "<36>a</>: |\n<32></><36></>\n<36>\"b\"</>:<95> 1</>\n"
 }
 
-test "text that goccy loses or prints twice" {
+test "text that gets lost or is there twice" {
     assert painted("a: \"x\\x41y\"\n") == "<36>a</>:<32> \"x\\y\"</>\n"
     assert painted("k: \"a\tb\" # c\n") == "<36>k</>:<32> \"a\tb\"</><90># c</>\n<90></>\n"
     assert painted("- !!map\n  a: b\n") == "- !!map\n<36></>\n<36>  a</>:<32> b</>\n"

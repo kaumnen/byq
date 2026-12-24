@@ -34,7 +34,7 @@ priv fn Eval.attr(mut e: Eval, id: u32, x: Exp) -> yaml.Text {
     match x.op {
         .Tag => e.tag_text(id)
         .Anchor => e.t.extra(id).anchor
-        // of any node, as in yq
+        // of any node
         .Alias => e.t.nodes[id].text
         .FileName => {
             let o: yaml.Origin = e.home(id)
@@ -78,7 +78,7 @@ priv fn style_of(name: [u8]) -> u8 fails { Bad } {
 priv fn op_assign_attr(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
     let text: yaml.Text = yaml.Text {}
     let l: Ctx = c
-    // for comments yq looks at the left side first
+    // for comments the left side runs first
     if x.op == Op.AssignComment { l = run(mut e, c.writing(), x.lhs)? }
     if !x.update {
         let r: Ctx = run(mut e, c.reading(), x.rhs)?
@@ -170,7 +170,7 @@ priv fn without_pound(b: [u8]) -> std.bytes.Bytes {
     out
 }
 
-/// The lines with `---` and `%YAML`. yq's `structuralLeadingContent`
+/// The lines with `---` and `%YAML`.
 priv fn marks_of(b: [u8]) -> std.bytes.Bytes {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     let at: u64 = 0
@@ -237,7 +237,7 @@ pub fn Eval.has_alias(e: Eval, id: u32) -> bool {
     false
 }
 
-/// Puts what aliases and merge keys stand for in their place. yq's `explodeNode`
+/// Puts what aliases and merge keys stand for in their place.
 pub fn Eval.explode(mut e: Eval, id: u32) fails { Bad, Unsupported } {
     // a map can hold an alias to itself, that has no end
     if e.depth >= MAX_DEPTH { fail Unsupported { what: "nodes this deep" } }
@@ -292,7 +292,7 @@ priv fn Eval.explode_one(mut e: Eval, id: u32) fails { Bad, Unsupported } {
     }
 }
 
-/// yq's `fixedReconstructAliasedMap`: keys that are there win
+/// Keys that are there win.
 priv fn Eval.expand_merge(mut e: Eval, map: u32) fails { Bad, Unsupported } {
     let old: Vec<u32> = e.children(map)
     let new: Vec<u32> = []
@@ -337,7 +337,7 @@ priv fn Eval.has_key(e: Eval, list: Vec<u32>, n: u64, key: u32) -> bool {
     false
 }
 
-/// yq's `reconstructAliasedMap`: the last one wins
+/// The last one wins.
 priv fn Eval.expand_merge_old(mut e: Eval, map: u32) fails { Bad, Unsupported } {
     let old: Vec<u32> = e.children(map)
     let new: Vec<u32> = []
@@ -348,7 +348,7 @@ priv fn Eval.expand_merge_old(mut e: Eval, map: u32) fails { Bad, Unsupported } 
         if e.kind(v) is .Seq {
             let items: Vec<u32> = e.children(v)
             let j: u64 = items.len()
-            // yq uses the index in this list where it should be the one in the map
+            // the index in this list, not the one in the map
             while j > 0 { j -= 1; e.apply_alias(old, items[j], j, mut new)? }
         } else { e.apply_alias(old, v, i * 2, mut new)? }
     }

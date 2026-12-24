@@ -1,4 +1,4 @@
-/// Kyaml: yaml with brackets, commas and quotes everywhere. Ported from yq.
+/// Kyaml: yaml with brackets, commas and quotes everywhere.
 namespace uq
 
 pub fn Eval.write_kyaml(e: Eval, id: u32, how: How, mut out: std.bytes.Bytes) {

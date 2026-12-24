@@ -1,4 +1,4 @@
-/// Regular expressions that find and replace the same as Go's `regexp`. Ported from Go 1.27 (regexp, regexp/syntax).
+/// Regular expressions that find and replace the same as Go's `regexp`.
 /// Runs all alternatives side by side, so it takes linear time.
 namespace uq
 

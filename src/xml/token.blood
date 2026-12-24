@@ -1,4 +1,4 @@
-/// Splits XML into tokens. Ported from Go 1.27's encoding/xml, takes and rejects the same.
+/// Splits XML into tokens.
 namespace uq.xml
 
 @derive(Copy, Eq)

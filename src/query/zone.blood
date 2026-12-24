@@ -1,4 +1,4 @@
-/// Time zones, read from the system's zoneinfo files the way Go does it. Ported from Go 1.27.5, see LICENSE-go.
+/// Time zones, read from the system's zoneinfo files.
 namespace uq
 
 /// indexes in `Zones`
@@ -11,7 +11,7 @@ priv const ZONE_DIRS: [str; 4] = [
     "/usr/share/zoneinfo/", "/usr/share/lib/zoneinfo/", "/usr/lib/locale/TZ/", "/etc/zoneinfo",
 ]
 
-/// where the Go that built yq was installed, it looks for its own zones there
+/// the last place to look, there when Go is installed on a GitHub machine
 priv const GO_ROOT: str = "/opt/hostedtoolcache/go/1.27.5/x64"
 
 /// Go reads no zone files over 10 MB

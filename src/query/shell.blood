@@ -1,4 +1,4 @@
-/// Variables for a shell: `a_b='x y'`. Ported from yq.
+/// Variables for a shell: `a_b='x y'`.
 namespace uq
 
 /// `unwrap` leaves out quotes that a shell does not need.

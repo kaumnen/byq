@@ -1,4 +1,4 @@
-/// Colors for printed TOML. Ported from `colorizeToml` in yq's encoder_toml.go, it looks at single characters.
+/// Colors for printed TOML, it looks at single characters.
 namespace uq.toml
 
 priv const GREY: str = "\x1b[90m"

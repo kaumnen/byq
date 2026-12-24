@@ -1,4 +1,4 @@
-/// What yq's `CandidateNode` can do.
+/// What nodes can do: children, copies, paths, comparing.
 namespace uq
 
 @inline
@@ -11,7 +11,7 @@ pub fn Eval.value(e: Eval, id: u32) -> [u8] from { e } { e.text(e.t.nodes[id].te
 @inline
 pub fn Eval.kind(e: Eval, id: u32) -> yaml.Kind { e.t.nodes[id].kind }
 
-/// The tag, worked out for a plain scalar. 0 is yq's empty tag.
+/// The tag, worked out for a plain scalar. 0 is the empty tag.
 @inline
 pub fn Eval.tag(e: Eval, id: u32) -> u16 {
     let n: yaml.Node = e.t.nodes[id]
@@ -120,13 +120,13 @@ pub fn Eval.link_item(mut e: Eval, mut w: Tail, id: u32) {
     e.link(mut w, id)
 }
 
-/// yq's `AddChild`
+/// Puts a copy of `id` at the end of a list.
 pub fn Eval.add_item(mut e: Eval, mut w: Tail, id: u32) {
     let c: u32 = e.copy_deep(id)
     e.link_item(mut w, c)
 }
 
-/// yq's `AddKeyValueChild`, gives the new value.
+/// Puts copies of both at the end of a map, gives the new value.
 pub fn Eval.add_pair(mut e: Eval, mut w: Tail, key: u32, value: u32) -> u32 {
     let k: u32 = e.copy_deep(key)
     let v: u32 = e.copy_deep(value)
@@ -145,7 +145,7 @@ pub fn Eval.link_pair(mut e: Eval, mut w: Tail, key: u32, value: u32) {
     e.link(mut w, value)
 }
 
-/// yq's `AddChildren` with the children of `from`
+/// Adds the children of `from`.
 pub fn Eval.add_all(mut e: Eval, mut w: Tail, from: u32) {
     let k: u32 = e.first(from)
     if !(e.kind(w.parent) is .Map) {
@@ -162,14 +162,14 @@ pub fn Eval.add_all(mut e: Eval, mut w: Tail, from: u32) {
 
 // Copies.
 
-/// yq's `Copy`
+/// A copy of `id` and all below it, with a key of its own.
 pub fn Eval.twin(mut e: Eval, id: u32) -> u32 {
     let c: u32 = e.copy_deep(id)
     e.copy_key(c)
     c
 }
 
-/// yq's `CopyWithoutContent`
+/// A copy of `id` without its children.
 pub fn Eval.copy_bare(mut e: Eval, id: u32) -> u32 {
     let c: u32 = e.dup(id)
     e.copy_key(c)
@@ -207,14 +207,14 @@ priv fn Eval.dup(mut e: Eval, id: u32) -> u32 {
     e.t.add(n)
 }
 
-/// yq's `CreateReplacement`: a new node at the place of `owner`
+/// A new node at the place of `owner`.
 pub fn Eval.replacement(mut e: Eval, owner: u32, kind: yaml.Kind, tag: u16, text: yaml.Text) -> u32 {
     let o: yaml.Node = e.t.nodes[owner]
     let key: u32 = if o.key == yaml.IS_KEY { owner } else { o.key }
     e.t.add(yaml.Node { kind: kind, tag: tag, text: text, parent: o.parent, key: key })
 }
 
-/// yq's `CopyAsReplacement`: a copy of `id` at the place of `owner`
+/// A copy of `id` at the place of `owner`.
 pub fn Eval.copy_to(mut e: Eval, owner: u32, id: u32) -> u32 {
     let c: u32 = e.copy_deep(id)
     let o: yaml.Node = e.t.nodes[owner]
@@ -302,11 +302,11 @@ pub fn Eval.step(e: Eval, id: u32) -> Option<Step> {
     if n.key & yaml.AT_INDEX != 0 { return .Some(Step { is_int: true, num: index_of(n.key).to_i64() }) }
     let text: yaml.Text = e.t.nodes[n.key].text
     if e.tag(n.key) == yaml.TAG_STR { return .Some(Step { text: text }) }
-    if yq_int(e.text(text)) is .Some(v) { .Some(Step { text: text, is_int: true, num: v }) }
+    if parse_int(e.text(text)) is .Some(v) { .Some(Step { text: text, is_int: true, num: v }) }
     else { .Some(Step { text: text }) }
 }
 
-/// yq's `GetPath`
+/// The keys and indexes that lead to `id`.
 pub fn Eval.path(e: Eval, id: u32) -> Vec<Step> {
     let out: Vec<Step> = []
     let up: u32 = id
@@ -318,13 +318,13 @@ pub fn Eval.path(e: Eval, id: u32) -> Vec<Step> {
     out
 }
 
-/// yq's `parseInt`
-pub fn yq_int(b: [u8]) -> Option<i64> { if go_parse_int(b) is .Some(n) { .Some(n.value) } else { .None } }
+/// Like `go_parse_int`, but only the number.
+pub fn parse_int(b: [u8]) -> Option<i64> { if go_parse_int(b) is .Some(n) { .Some(n.value) } else { .None } }
 
 // Changes.
 
-/// Lets another list have `id` too, as yq's `-` does. A node here is in one list only, so this makes a copy.
-/// Neither can change after that: yq would show the change in both places.
+/// Lets another list have `id` too. A node is in one list only, so this makes a copy.
+/// Neither can change after that, the other one would have to change with it.
 pub fn Eval.share(mut e: Eval, id: u32) -> u32 {
     let from: u64 = e.t.nodes.len()
     let copy: u32 = e.twin(id)
@@ -358,7 +358,7 @@ pub fn Eval.touch(e: Eval, id: u32) fails { Unsupported } {
     if id.to_u64() < e.shared.len() && e.shared[id] { fail Unsupported { what: "changing a value that another place shares" } }
 }
 
-/// yq's `UpdateFrom`: `id` gets content, value, tag and what else `from` has. `flags` as for `=`.
+/// `id` gets content, value, tag and what else `from` has. `flags` as for `=`.
 pub fn Eval.update(mut e: Eval, id: u32, from: u32, flags: u32) fails { Unsupported } {
     if id == from { return }
     e.touch(id)?
@@ -374,7 +374,7 @@ pub fn Eval.update(mut e: Eval, id: u32, from: u32, flags: u32) fails { Unsuppor
     e.update_attributes(id, from, flags)?
 }
 
-/// yq's `UpdateAttributesFrom`: tag, style, comments, anchor, but no content and value
+/// `id` gets tag, style, comments and anchor of `from`, but no content and value.
 pub fn Eval.update_attributes(mut e: Eval, id: u32, from: u32, flags: u32) fails { Unsupported } {
     e.touch(id)?
     let other: yaml.Node = e.t.nodes[from]
@@ -399,7 +399,7 @@ pub fn Eval.update_attributes(mut e: Eval, id: u32, from: u32, flags: u32) fails
     e.t.set_extra(id, x)
 }
 
-/// yq's `recursiveNodeEqual`
+/// Are both equal, with all below them?
 pub fn Eval.same(e: Eval, a: u32, b: u32) -> bool fails { Unsupported } {
     let x: yaml.Node = e.t.nodes[a]
     let y: yaml.Node = e.t.nodes[b]
@@ -429,7 +429,7 @@ pub fn Eval.same(e: Eval, a: u32, b: u32) -> bool fails { Unsupported } {
     true
 }
 
-/// yq's `findKeyInMap`: the key in `map` that equals node `key`, 0 when there is none
+/// The key in `map` that equals node `key`, 0 when there is none.
 pub fn Eval.find_key(e: Eval, map: u32, key: u32) -> u32 fails { Unsupported } {
     let k: u32 = e.first(map)
     while k != 0 {

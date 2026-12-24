@@ -182,7 +182,7 @@ priv fn lex_multiply(s: [u8], mut at: u64) -> LexToken {
             'n' => { flags |= ONLY_NULL }
             'd' => { flags |= DEEP_ARRAYS }
             'c' => { flags |= CLOBBER_TAGS }
-            // yq takes this one too, and it means nothing
+            // allowed, and means nothing
             '|' => {}
             _ => { break }
         }
@@ -320,7 +320,7 @@ priv fn lex_string(s: [u8], mut at: u64, mut t: yaml.Tree) -> LexToken fails { B
     LexToken { exp: Exp { op: .Interpolate, text: text } }
 }
 
-/// yq's `processEscapeCharacters`: an escape it does not know stays as it is, and so does `\\(`.
+/// An escape it does not know stays as it is, and so does `\\(`.
 priv fn lex_unescape(b: [u8], mut t: yaml.Tree) -> yaml.Text fails { Unsupported } {
     // Go would put U+FFFD there
     if !b.is_valid_utf8() { fail Unsupported { what: "strings that are not UTF-8" } }

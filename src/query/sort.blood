@@ -49,7 +49,7 @@ priv fn Sort.less(s: Sort, mut e: Eval, c: Ctx, i: u64, j: u64) -> bool needs { 
     a.len < b.len
 }
 
-/// yq's order of two nodes: null, false, true, the rest
+/// The order of two nodes: null, false, true, the rest.
 priv fn Eval.order(mut e: Eval, c: Ctx, l: u32, r: u32) -> i32 needs { World } fails { Unsupported } {
     let a: u16 = e.guess(l)?
     let b: u16 = e.guess(r)?
@@ -78,7 +78,6 @@ priv fn Eval.order(mut e: Eval, c: Ctx, l: u32, r: u32) -> i32 needs { World } f
         if go_parse_float(e.value(l)) is .Some(x) { if go_parse_float(e.value(r)) is .Some(y) {
             return if x == y { 0 } else if x < y { -1 } else { 1 }
         } }
-        // yq crashes
         fail Unsupported { what: "sorting these numbers" }
     }
     text_order(e.value(l), e.value(r))
@@ -173,7 +172,7 @@ pub fn Eval.sort_keys(mut e: Eval, map: u32) fails { Unsupported } {
     while i < keys.len() {
         let end: u64 = i + 1
         while end < keys.len() && e.value(keys[end]).eq(e.value(keys[i])) { end += 1 }
-        // of the same key yq takes the last one, as many times as it is there
+        // of the same key the last one is taken, as many times as it is there
         let k: u32 = keys[end - 1]
         let v: u32 = e.next(k)
         for _ in i + 1..end {

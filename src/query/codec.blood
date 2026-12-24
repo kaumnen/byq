@@ -140,20 +140,20 @@ priv fn Eval.decode(mut e: Eval, id: u32, x: Exp, first: bool) -> u32 needs { Wo
     new
 }
 
-// yq remembers what it decoded in a variable: `.a |= (from_yaml | .b = 1 | to_yaml)` ends in a line break
+// What was decoded is remembered in a variable: `.a |= (from_yaml | .b = 1 | to_yaml)` ends in a line break
 // only when `.a` did. Variables come and go in odd ways there, so here is what is known about them.
 
 @derive(Copy)
 pub struct Decoded {
     priv key: yaml.Text
     priv node: u32
-    /// false when yq may not see this one
+    /// false when it is not certain that this one is seen
     priv sure: bool
 }
 
 @derive(Copy, Eq)
 pub enum Vars {
-    /// yq drops new variables
+    /// new variables are dropped
     None
     /// new variables are there for all who share them
     Ours
@@ -190,14 +190,14 @@ priv fn Eval.is_fresh(e: Eval, c: Ctx, x: Exp) -> bool {
     }
 }
 
-/// Forgets variables from inside of `x`, those after `mark`, as far as yq does.
+/// Forgets variables from inside of `x`, those after `mark`.
 pub fn Eval.leave_scope(mut e: Eval, c: Ctx, x: Exp, mark: u64) {
     if e.scope.vars == Vars.None || e.is_fresh(c, x) { e.decoded.truncate(mark); return }
     if e.scope.shared { return }
     for i in mark..e.decoded.len() { e.decoded[i].sure = false }
 }
 
-/// yq's `GetKey`
+/// The name for the place of a node, a key and its value have different ones.
 priv fn Eval.place_name(mut e: Eval, id: u32) -> yaml.Text {
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     let key: u32 = e.t.nodes[id].key

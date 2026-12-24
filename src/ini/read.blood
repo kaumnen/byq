@@ -1,4 +1,4 @@
-/// Ini to `Tree`. Ported from yq's decoder_ini.go and version 1.67.0 of go-ini/ini.
+/// Ini to `Tree`.
 namespace uq.ini
 
 pub struct Options {
@@ -35,7 +35,7 @@ pub fn read(src: [u8], from: u64, o: Options, mut t: uq.yaml.Tree) -> u32 fails 
     root
 }
 
-/// Bytes of a byte order mark. go-ini then goes on as if all of them meant UTF-8.
+/// Bytes of a byte order mark. What follows is read as UTF-8 after any of them.
 priv fn mark_len(b: [u8]) -> u64 {
     if b.starts_with(b"\xef\xbb\xbf") { return 3 }
     if b.starts_with(b"\xfe\xff") || b.starts_with(b"\xff\xfe") { 2 } else { 0 }

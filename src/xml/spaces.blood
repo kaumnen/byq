@@ -1,4 +1,4 @@
-/// Namespaces and matching end tags. Ported from Go 1.27's encoding/xml, its `Decoder.Token`.
+/// Namespaces and matching end tags.
 namespace uq.xml
 
 /// `xmlns:prefix="url"`, without a prefix for `xmlns="url"`

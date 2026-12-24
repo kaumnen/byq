@@ -1,4 +1,4 @@
-/// Colors for yaml and json, the way yq has goccy/go-yaml print them. Ported from its printer.go and token.go.
+/// Colors for yaml and json.
 namespace uq.color
 
 /// What the color of a token depends on.
@@ -80,7 +80,7 @@ priv fn color_of(before: Kind, kind: Kind, next: Kind) -> str {
     }
 }
 
-/// goccy's `token.New`
+/// What a plain scalar is, by its text.
 priv fn plain_kind(v: [u8]) -> Kind {
     let c: u8 = v[0]
     if (c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' { return number_kind(v) }

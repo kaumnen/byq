@@ -1,4 +1,4 @@
-/// JSON to `Tree`. Ported from yq's decoder_json.go and candidate_node_json.go, takes what goccy/go-json takes.
+/// JSON to `Tree`.
 namespace uq.json
 
 /// An array or object that is not finished.
@@ -21,7 +21,7 @@ pub struct Reader {
 pub fn Reader.new(from: u64) -> Reader { Reader { at: from, open: [] } }
 
 /// The root of the next document, `.None` at the end of the input.
-/// Fails only after the documents before the mistake, like yq: `1 x` gives a document first.
+/// Fails only after the documents before the mistake: `1 x` gives a document first.
 pub fn Reader.next(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> Option<u32> fails { uq.Bad } {
     r.at = skip_space(src, r.at)
     if r.at == src.len { return .None }
@@ -239,7 +239,7 @@ priv fn Reader.number(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> uq.yaml.
     let c: u8 = byte_at(src, i)
     if c != '.' && c != 'e' && c != 'E' && i - digits <= 15 {
         r.at = i
-        // yq prints `-0` as `0`
+        // `-0` is `0`
         return uq.yaml.Node { text: range(if src[digits] == '0' { digits } else { from }, i), tag: uq.yaml.TAG_INT }
     }
     if c == '.' {

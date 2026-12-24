@@ -1,4 +1,4 @@
-/// Lua tables. Ported from yq.
+/// Lua tables.
 namespace uq
 
 pub fn Eval.write_lua(e: Eval, id: u32, mut out: std.bytes.Bytes) fails { Bad } {
@@ -36,7 +36,7 @@ priv fn Eval.lua_node(e: Eval, id: u32, depth: u64, mut out: std.bytes.Bytes) fa
         yaml.TAG_BOOL => change_case(b, false, mut out)
         yaml.TAG_INT => {
             if !std.bytes.starts_with(b, "0o") { return change_case(b, false, mut out) }
-            let .Some(n) = yq_int(b) else { fail Bad { msg: "invalid number ${std.text.from_utf8_lossy(b)}" } }
+            let .Some(n) = parse_int(b) else { fail Bad { msg: "invalid number ${std.text.from_utf8_lossy(b)}" } }
             out.push_i64(n)
         }
         yaml.TAG_FLOAT => {
@@ -109,7 +109,7 @@ priv fn Eval.lua_note(e: Eval, id: u32, start: str, mut out: std.bytes.Bytes) ->
     true
 }
 
-/// An empty name is fine for yq.
+/// An empty name is fine.
 priv fn is_lua_name(b: [u8]) -> bool {
     if b.len > 0 && b[0] >= '0' && b[0] <= '9' { return false }
     for i in 0..b.len { if !is_letter_or_digit(b[i]) && b[i] != '_' { return false } }

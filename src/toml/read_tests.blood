@@ -43,7 +43,7 @@ test "toml tables that are there twice" {
     }
 }
 
-test "toml keys that are patterns or indexes to yq" {
+test "toml keys that are patterns or indexes" {
     provide { Sealed } {
         assert from_toml("ab = 1\nac = 2\nb = 3\n\"a*\" = 4\n") == "ab: 4\nac: 4\nb: 3\n"
         assert from_toml("a = [1]\na.2 = 3\n") == "a:\n  - 1\n  - null\n  - 3\n"

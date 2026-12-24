@@ -86,10 +86,10 @@ priv fn Eval.key_node(mut e: Eval, id: u32) -> u32 fails { Unsupported } {
     if n.key == yaml.IS_KEY || n.key == 0 { return 0 }
     if n.key & yaml.AT_INDEX == 0 { return n.key }
     let text: yaml.Text = e.int_text(index_of(n.key).to_i64())
-    // yq says yes to `is_key` for an index that was read from a file
+    // `is_key` is true for an index that was read from a file
     let key: u32 = if n.key & NEW_INDEX == NEW_INDEX { 0 } else { yaml.IS_KEY }
     let new: u32 = e.t.add(yaml.Node { tag: yaml.TAG_INT, text: text, parent: n.parent, key: key })
-    // yq would change the index
+    // a change would have to reach the index too
     e.freeze(new)
     new
 }
@@ -165,7 +165,7 @@ priv fn plain_int(b: [u8]) -> i64 fails { Bad } {
         if b[i] >= '0' && b[i] <= '9' { continue }
         if i > 0 || (b[i] != '-' && b[i] != '+') { fail Bad { msg: "invalid number" } }
     }
-    if yq_int(b) is .Some(n) { n } else { fail Bad { msg: "invalid number" } }
+    if parse_int(b) is .Some(n) { n } else { fail Bad { msg: "invalid number" } }
 }
 
 priv fn op_eval(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
@@ -194,7 +194,7 @@ pub fn Eval.delete(mut e: Eval, c: Ctx, gone: Ctx) -> Ctx fails { Bad, Unsupport
         let id: u32 = e.pool[gone.at + i]
         let parent: u32 = e.t.nodes[id].parent
         if parent == 0 {
-            // a whole document, yq is done after that
+            // a whole document, nothing after it is deleted
             let left: Vec<u32> = []
             for k in 0..c.len { let other: u32 = e.pool[c.at + k]; if other != id { left.push(other) } }
             return e.list(c, left)
@@ -217,7 +217,7 @@ priv fn Eval.delete_key(mut e: Eval, map: u32, s: Step) fails { Unsupported } {
     while k != 0 {
         let v: u32 = e.next(k)
         let next: u32 = e.next(v)
-        // yq compares numbers with text here, so keys that are numbers stay
+        // numbers are compared with text here, so keys that are numbers stay
         if s.is_int || !e.value(k).eq(e.text(s.text)) { e.link(mut w, k); e.link(mut w, v) }
         k = next
     }
@@ -257,7 +257,6 @@ priv fn canonical_index(b: [u8]) -> i64 {
 }
 
 /// A collection that is empty now goes behind its key, and gets the comment from there.
-/// yq's `normaliseEmptyCollectionMapKeyComment`
 pub fn Eval.move_key_comment(mut e: Eval, id: u32) {
     if e.first(id) != 0 || e.t.extra(id).line.len != 0 { return }
     let key: u32 = e.t.nodes[id].key
@@ -292,7 +291,7 @@ priv fn Eval.steps_of(e: Eval, name: str, id: u32) -> Vec<Step> fails { Bad } {
         let text: yaml.Text = e.t.nodes[k].text
         if tag == yaml.TAG_STR { out.push(Step { text: text }) }
         else if tag == yaml.TAG_INT {
-            let .Some(n) = yq_int(e.text(text)) else { fail Bad { msg: "$name can't read a number in the path" } }
+            let .Some(n) = parse_int(e.text(text)) else { fail Bad { msg: "$name can't read a number in the path" } }
             out.push(Step { is_int: true, num: n })
         } else {
             fail Bad { msg: "a path has only strings and numbers, not ${e.tag_name(k)}" }

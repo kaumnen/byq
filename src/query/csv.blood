@@ -1,4 +1,4 @@
-/// Csv and tsv. Ported from yq and Go's `encoding/csv`.
+/// Csv and tsv.
 namespace uq
 
 /// Go fails with other separators, but only when there is a row.
@@ -14,7 +14,7 @@ pub fn Eval.write_csv(e: Eval, id: u32, comma: u8, mut out: std.bytes.Bytes) fai
         if !is_comma(comma) { return }
         let k: u32 = e.first(first)
         while k != 0 {
-            // yq prints nothing then, and calls it a success
+            // prints nothing then, and that is no error
             if !(e.kind(k) is .Scalar) { return }
             names.push(k)
             k = e.next(e.next(k))
@@ -153,7 +153,7 @@ priv fn CsvReader.quoted(mut r: CsvReader, src: [u8], mut t: yaml.Tree) fails { 
     }
 }
 
-/// Length of the byte order mark, yq reads what comes after it as UTF-8 in any case.
+/// Length of the byte order mark, what comes after it is read as UTF-8 in any case.
 priv fn mark_len(b: [u8]) -> u64 {
     if std.bytes.starts_with(b, b"\x00\x00\xfe\xff") || std.bytes.starts_with(b, b"\xff\xfe\x00\x00") { 4 }
     else if std.bytes.starts_with(b, b"\xef\xbb\xbf") { 3 }
@@ -184,7 +184,7 @@ pub fn Eval.read_csv(mut e: Eval, x: yaml.Text, src: [u8], comma: u8, parse: boo
     .Some(list)
 }
 
-/// A cell is yaml if it can be. yq's `parseSnippet`
+/// A cell is yaml if it can be.
 priv fn Eval.csv_cell(mut e: Eval, x: yaml.Text, parse: bool) -> u32 fails { Unsupported } {
     if x.len == 0 { return e.t.add(yaml.Node { tag: yaml.TAG_NULL }) }
     if is_word(e.text(x)) && !yaml.is_old_value(e.text(x)) { return e.t.add(yaml.Node { text: x }) }

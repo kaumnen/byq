@@ -1,4 +1,4 @@
-/// Text to `Tree`, one document at a time. Ported from go-yaml v4.0.0 (parser.go, composer.go).
+/// Text to `Tree`, one document at a time.
 namespace uq.yaml
 
 @derive(Copy, Eq)
@@ -48,7 +48,7 @@ pub fn Parser.new(from: u64, line: u64) -> Parser {
 /// Were there any so far? Aliases in later documents can use them.
 pub fn Parser.has_anchors(p: Parser) -> bool { p.anchors.len() > 0 }
 
-/// For input that yq doesn't check for leading comments first.
+/// For input that is not checked for leading comments first.
 pub fn Parser.whole(from: u64) -> Parser {
     let p: Parser = Parser.new(from, 1)
     p.whole = true
@@ -278,7 +278,7 @@ priv fn Parser.close(mut p: Parser, mut t: Tree, line: Text, foot: Text) {
         e.foot = last
         t.set_extra(f.node, e)
     }
-    // yq never looks into a map or list with this tag, unless it is the root
+    // nothing looks into a map or list with this tag, unless it is the root
     if t.nodes[f.node].tag == TAG_NULL && i > 0 {
         t.nodes[f.node].kind = .Scalar
         t.nodes[f.node].child = 0
