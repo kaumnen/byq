@@ -98,7 +98,7 @@ claude mcp add uq -- uq mcp
 | [dasel](https://github.com/TomWright/dasel)&nbsp;3.12.1 | 1.1&nbsp;GB | 12&nbsp;MB | | | TOML, XML, CSV, INI, HCL |
 | [yq](https://github.com/mikefarah/yq)&nbsp;4.55.1 | 1.0&nbsp;GB | 15&nbsp;MB | ✓ | ✓ | TOML, XML, CSV, TSV, INI, Lua, properties, HCL |
 
-The chart and the memory are for [GitHub's OpenAPI description](https://github.com/github/rest-api-description), 11 MB of YAML. The memory is for changing one value in it. On small files every tool takes a few milliseconds. `python3 tests/bench.py ./uq` measures all of this on your machine.
+The chart and the memory are for [GitHub's OpenAPI description](https://github.com/github/rest-api-description), 11 MB of YAML. The memory is for changing one value in it. `python3 tests/bench.py ./uq` measures all of this on your machine.
 
 ## GitHub Actions
 
