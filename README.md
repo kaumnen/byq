@@ -37,15 +37,20 @@ sudo curl -fsSL -o /usr/local/bin/uq https://github.com/kaumnen/uq/releases/late
 sudo chmod +x /usr/local/bin/uq
 ```
 
-On Windows, in PowerShell:
+On Windows with [Scoop](https://scoop.sh):
+
+```
+scoop bucket add kaumnen https://github.com/kaumnen/homebrew-tap
+scoop install kaumnen/uq
+```
+
+`uq_windows_amd64.exe` in the [releases](https://github.com/kaumnen/uq/releases) isn't signed, so Windows may warn about it when it comes from a browser. In PowerShell it comes without that:
 
 ```
 curl.exe -fsSL -o uq.exe https://github.com/kaumnen/uq/releases/latest/download/uq_windows_amd64.exe
 ```
 
-Then move `uq.exe` to a folder that is in your `PATH`.
-
-To remove it, run `brew uninstall uq` or delete the file.
+To remove it, run `brew uninstall uq` or `scoop uninstall uq`, or delete the file.
 
 ## Usage
 

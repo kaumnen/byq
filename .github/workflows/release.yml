@@ -74,6 +74,9 @@ jobs:
       - run: release/pack.sh uq${{ matrix.exe }} ${{ matrix.name }}
       - name: try the action
         run: release/try-action.sh
+      - name: install with scoop
+        if: matrix.exe
+        run: release/try-scoop.sh
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.name }}
@@ -95,12 +98,13 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: checksums and formula
+      - name: checksums, formula and scoop manifest
         run: |
           release/licenses.sh > dist/LICENSES.txt
           (cd dist && sha256sum uq_* > checksums.txt && cat checksums.txt)
           version=${GITHUB_REF_NAME#v}
           release/formula.sh "$version" dist/checksums.txt | tee uq.rb
+          release/scoop.sh "$version" dist/checksums.txt | tee uq.json
       - name: install with homebrew
         run: |
           eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
@@ -137,11 +141,14 @@ jobs:
           # git push may not move a tag when workflows changed, the api may
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$major" -f sha="$GITHUB_SHA" -F force=true --jq .object.sha ||
             gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$major" -f sha="$GITHUB_SHA" --jq .object.sha
-      - name: update the homebrew tap
+      - name: update homebrew and scoop
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ secrets.RELEASER_TOKEN }}
         run: |
-          sha=$(gh api repos/kaumnen/homebrew-tap/contents/uq.rb --jq .sha 2>/dev/null) || sha=
-          gh api -X PUT repos/kaumnen/homebrew-tap/contents/uq.rb -f message="uq $GITHUB_REF_NAME" \
-            -f content="$(base64 -w0 uq.rb)" ${sha:+-f sha="$sha"} --jq .commit.html_url
+          # the tap is a scoop bucket too
+          for file in uq.rb bucket/uq.json; do
+            sha=$(gh api repos/kaumnen/homebrew-tap/contents/$file --jq .sha 2>/dev/null) || sha=
+            gh api -X PUT repos/kaumnen/homebrew-tap/contents/$file -f message="uq $GITHUB_REF_NAME" \
+              -f content="$(base64 -w0 "${file##*/}")" ${sha:+-f sha="$sha"} --jq .commit.html_url
+          done
