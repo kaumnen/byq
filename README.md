@@ -73,7 +73,7 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 claude mcp add uq -- uq mcp
 ```
 
-[More about it](https://uq.kaumnen.com/docs/mcp/)
+[More about it](docs/mcp.md)
 
 ## Comparison
 
