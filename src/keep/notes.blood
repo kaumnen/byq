@@ -1,0 +1,188 @@
+/// Comments around entries, and what belongs to them.
+namespace uq.keep
+
+/// comment lines above an entry
+pub fn Keep.count_head(k: Keep, t: uq.yaml.Tree, s: [u8], x: Item) -> u64 {
+    let n: u64 = count_lines(t.bytes(s, k.extra(x.id()).head))
+    if x.key != 0 { return n }
+    // some may be behind the `-`
+    let inside: u64 = k.mark_at(k.node(x.val).pos.to_u64()) - k.mark_at(x.at)
+    if inside > n { 0 } else { n - inside }
+}
+
+/// Start of the first line of an entry, comments included.
+pub fn Keep.head_start(k: Keep, t: uq.yaml.Tree, s: [u8], x: Item) -> u64 fails { NoWay } {
+    let n: u64 = k.count_head(t, s, x)
+    if n == 0 { return line_start(s, x.at) }
+    let i: u64 = k.mark_at(x.at)
+    if n > i { fail NoWay {} }
+    let at: u64 = k.marks[i - n].at.to_u64()
+    if !starts_line(s, at) { fail NoWay {} }
+    line_start(s, at)
+}
+
+/// Lines of the comments below the last entries in a map or list.
+pub fn Keep.inner_feet(k: Keep, t: uq.yaml.Tree, s: [u8], id: u32) -> u64 {
+    let n: u64 = 0
+    let at: u32 = id
+    while is_block(k.node(at)) {
+        let map: bool = k.node(at).kind is .Map
+        let key: u32 = 0
+        let c: u32 = k.node(at).child
+        while c != 0 {
+            key = c
+            if map { c = k.node(c).next }
+            at = c
+            c = k.node(c).next
+        }
+        if map { n += count_lines(t.bytes(s, k.extra(key).foot)) }
+        n += count_lines(t.bytes(s, k.extra(at).foot))
+    }
+    n
+}
+
+/// The number of the first comment on the lines below `stop`.
+pub fn Keep.mark_below(k: Keep, s: [u8], stop: u64) -> u64 {
+    let i: u64 = k.mark_at(stop)
+    if i < k.marks.len() && k.marks[i].at.to_u64() < line_end(s, stop) { i + 1 } else { i }
+}
+
+/// End of the comment `n` lines below `stop`, with 0 of the one behind it.
+pub fn Keep.last_byte(k: Keep, s: [u8], stop: u64, n: u64) -> u64 fails { NoWay } {
+    let i: u64 = k.mark_below(s, stop) + n
+    if i > k.marks.len() { fail NoWay {} }
+    if i > 0 { std.num.max(stop, mark_end(k.marks[i - 1])) } else { stop }
+}
+
+/// The line after an entry and the comments that belong to it.
+pub fn Keep.tail_end(k: Keep, t: uq.yaml.Tree, s: [u8], x: Item) -> u64 fails { NoWay } {
+    let n: u64 = k.inner_feet(t, s, x.val) + count_lines(t.bytes(s, k.extra(x.val).foot))
+    if x.key != 0 { n += count_lines(t.bytes(s, k.extra(x.key).foot)) }
+    next_line(s, k.last_byte(s, x.stop, n)?)
+}
+
+/// Is there an empty line between all entries?
+pub fn Keep.is_airy(k: Keep, t: uq.yaml.Tree, s: [u8], items: Vec<Item>) -> bool fails { NoWay } {
+    for i in 1..items.len() {
+        let from: u64 = k.tail_end(t, s, items[i - 1])?
+        if !has_empty_line(s, from, k.head_start(t, s, items[i])?) { return false }
+    }
+    items.len() > 1
+}
+
+/// Comments of a key and its value, or of an item.
+@derive(Copy)
+priv struct Notes {
+    priv head: uq.yaml.Text = uq.yaml.Text {}
+    priv line: uq.yaml.Text = uq.yaml.Text {}
+    priv foot: uq.yaml.Text = uq.yaml.Text {}
+    /// above a value that is on a line of its own
+    priv inner: uq.yaml.Text = uq.yaml.Text {}
+}
+
+priv fn join_notes(key: Option<uq.yaml.Extra>, val: uq.yaml.Extra) -> Notes fails { NoWay } {
+    let .Some(x) = key else { return Notes { head: val.head, line: val.line, foot: val.foot } }
+    if x.foot.len > 0 && val.foot.len > 0 { fail NoWay {} }
+    Notes {
+        head: x.head
+        line: if val.line.len > 0 { val.line } else { x.line }
+        foot: if x.foot.len > 0 { x.foot } else { val.foot }
+        inner: val.head
+    }
+}
+
+/// Changes the comments of an entry.
+pub fn Keep.entry_notes(mut k: Keep, t: uq.yaml.Tree, s: [u8], x: Item, f: Fresh, flow: bool) fails { NoWay } {
+    if (x.key == 0 || k.same_notes(t, s, x.key, f.key)) && k.same_notes(t, s, x.val, f.val) { return }
+    if flow { fail NoWay {} }
+    let a: Notes = join_notes(if x.key != 0 { .Some(k.extra(x.key)) } else { .None }, k.extra(x.val))?
+    let b: Notes = join_notes(if f.key != 0 { .Some(t.extra(f.key)) } else { .None }, t.extra(f.val))?
+    if f.key != 0 && t.extra(f.key).line.len > 0 && t.extra(f.val).line.len > 0 {
+        // there is room for one of them, the new one
+        let old: uq.yaml.Text = t.extra(f.key).line
+        if is_same_note(t, s, a.line, b.line) { old = b.line; b.line = t.extra(f.key).line }
+        k.come = take(k.come, sum_notes(t.bytes(s, old)))
+    }
+    let col: u64 = x.at - line_start(s, x.at)
+    if !is_same_note(t, s, a.inner, b.inner) { fail NoWay {} }
+    if !is_same_note(t, s, a.head, b.head) {
+        if !starts_line(s, x.at) { fail NoWay {} }
+        let lines: std.bytes.Bytes = note_lines(t.bytes(s, b.head), col)
+        let text: uq.yaml.Text = k.put(lines.view_of())
+        k.replace(s, k.head_start(t, s, x)?, line_start(s, x.at), text, VALUE)
+    }
+    if !is_same_note(t, s, a.line, b.line) { k.line_note(t, s, x, t.bytes(s, b.line), is_block(t.nodes[f.val]))? }
+    if !is_same_note(t, s, a.foot, b.foot) {
+        let n: u64 = count_lines(t.bytes(s, a.foot))
+        let all: u64 = k.mark_below(s, x.stop) + k.inner_feet(t, s, x.val)
+        let lines: std.bytes.Bytes = note_lines(t.bytes(s, b.foot), col)
+        if n > 0 {
+            if all + n > k.marks.len() { fail NoWay {} }
+            let from: u64 = line_start(s, k.marks[all].at.to_u64())
+            let text: uq.yaml.Text = k.put(lines.view_of())
+            k.replace(s, from, next_line(s, mark_end(k.marks[all + n - 1])), text, VALUE)
+        } else {
+            let at: u64 = k.tail_end(t, s, x)?
+            // without an empty line it is the comment of what follows
+            if at < s.len && skip_blanks(s, at) < line_end(s, at) { lines.push_byte('\n') }
+            k.insert_lines(s, at, lines.view_of())
+        }
+    }
+}
+
+priv fn is_same_note(t: uq.yaml.Tree, s: [u8], a: uq.yaml.Text, b: uq.yaml.Text) -> bool {
+    a == b || sum_notes(t.bytes(s, a)) == sum_notes(t.bytes(s, b))
+}
+
+/// The comment behind an entry, for a block behind its first line.
+pub fn Keep.line_note(mut k: Keep, t: uq.yaml.Tree, s: [u8], x: Item, b: [u8], block: bool) fails { NoWay } {
+    let v: uq.yaml.Node = k.node(x.val)
+    if is_block(v) && !block {
+        // all lines of the old value are gone
+        if b.len == 0 { return }
+        let lines: std.bytes.Bytes = note_lines(b, 1)
+        if std.bytes.find_byte(b, 0, b.len, '\n') < b.len { fail NoWay {} }
+        let at: u64 = k.last_byte(s, x.stop, k.inner_feet(t, s, x.val))?
+        let text: uq.yaml.Text = k.put(lines.view_range(0, lines.len() - 1))
+        k.replace(s, at, at, text, NOTE)
+        return
+    }
+    let from: u64 = if is_block(v) || v.kind is .Scalar && v.style & (uq.yaml.LITERAL | uq.yaml.FOLDED) != 0 { x.sign + 1 } else { x.stop }
+    let end: u64 = line_end(s, from)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if b.len > 0 {
+        if std.bytes.find_byte(b, 0, b.len, '\n') < b.len { fail NoWay {} }
+        if b[0] != '#' { out.push_str("# ") }
+        out.push_bytes(b)
+    }
+    if k.mark_in(from, end) is .Some(m) {
+        if b.len == 0 { k.edits.push(Edit { at: trim_left(s, m.at.to_u64()), end: mark_end(m), text: uq.yaml.Text {}, rank: NOTE }); return }
+        let text: uq.yaml.Text = k.put(out.view_of())
+        k.replace(s, m.at.to_u64(), mark_end(m), text, NOTE)
+        return
+    }
+    let spaced: std.bytes.Bytes = std.bytes.Bytes.new()
+    spaced.push_byte(' ')
+    spaced.push_bytes(out.view_of())
+    let at: u64 = trim_left(s, end)
+    let text: uq.yaml.Text = k.put(spaced.view_of())
+    k.replace(s, at, at, text, NOTE)
+}
+
+/// A comment on lines of its own.
+priv fn note_lines(b: [u8], col: u64) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < b.len {
+        let to: u64 = std.bytes.find_byte(b, at, b.len, '\n')
+        let line: [u8] = b[at..to]
+        if uq.trim(line).len > 0 {
+            for _ in 0..col { out.push_byte(' ') }
+            if line[0] != '#' { out.push_str("# ") }
+            out.push_bytes(line)
+        }
+        out.push_byte('\n')
+        at = to + 1
+    }
+    out
+}

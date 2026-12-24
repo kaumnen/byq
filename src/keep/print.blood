@@ -1,0 +1,130 @@
+/// Prints single entries the way the file around them looks.
+namespace uq.keep
+
+/// Indentation of the file, by what most of it has.
+pub fn Keep.style(mut k: Keep, s: [u8]) -> uq.yaml.Look {
+    if k.looked { return k.look }
+    k.looked = true
+    let steps: [u32; 10] = [0; 10]
+    let lists: i64 = 0
+    let seen: u64 = 0
+    for i in 0..k.b.nodes.len() {
+        let n: uq.yaml.Node = k.b.nodes[i]
+        if !is_block(n) || n.parent <= k.b.nodes_from && n.parent != k.b.root { continue }
+        let up: uq.yaml.Node = k.node(n.parent)
+        if !(up.kind is .Map) || !is_block(up) || n.key == uq.yaml.IS_KEY { continue }
+        let list: bool = n.kind is .Seq
+        let at: u64 = if list { skip_props(s, n.pos.to_u64()) } else { k.node(n.child).pos.to_u64() }
+        let outer: u64 = k.node(up.child).pos.to_u64()
+        let a: u64 = at - line_start(s, at)
+        let b: u64 = outer - line_start(s, outer)
+        if list { lists += if a > b { 1 } else { -1 } }
+        if a > b && a - b < 10 { steps[a - b] += 1 }
+        seen += 1
+        if seen > 2000 { break }
+    }
+    let best: u64 = 2
+    for i in 0..10 { if steps[i] > steps[best] { best = i } }
+    k.look = uq.yaml.Look { indent: best.to_u32(), compact: lists < 0 }
+    k.look
+}
+
+/// Adds `col` spaces to every line of `b` that is not empty, `first` says whether to the first one too.
+priv fn shift(b: [u8], col: u64, first: bool) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(b.len + 64)
+    let at: u64 = 0
+    while at < b.len {
+        let to: u64 = std.num.min(std.bytes.find_byte(b, at, b.len, '\n') + 1, b.len)
+        if (first || at > 0) && b[at] != '\n' { for _ in 0..col { out.push_byte(' ') } }
+        out.push_bytes(b[at..to])
+        at = to
+    }
+    out
+}
+
+priv fn print(t: uq.yaml.Tree, s: [u8], id: u32, look: uq.yaml.Look) -> std.bytes.Bytes fails { NoWay } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    try { uq.yaml.emit(t, s, id, look, mut out)? } catch { uq.Bad { .. } => fail NoWay {} }
+    if !out.view_of().ends_with("\n") { fail NoWay {} }
+    out
+}
+
+/// A map or list with one entry.
+priv fn wrap(mut t: uq.yaml.Tree, f: Fresh, style: u8) -> u32 {
+    let val: u32 = t.add(uq.yaml.Node { next: 0, ..t.nodes[f.val] })
+    if f.key == 0 { return t.add(uq.yaml.Node { kind: .Seq, tag: uq.yaml.TAG_SEQ, child: val, style: style }) }
+    let key: u32 = t.add(uq.yaml.Node { next: val, ..t.nodes[f.key] })
+    t.add(uq.yaml.Node { kind: .Map, tag: uq.yaml.TAG_MAP, child: key, style: style })
+}
+
+/// `id` without its comments
+priv fn bare(mut t: uq.yaml.Tree, id: u32) -> u32 {
+    let anchor: uq.yaml.Text = t.extra(id).anchor
+    let new: u32 = t.add(uq.yaml.Node { next: 0, extra: 0, ..t.nodes[id] })
+    t.set_extra(new, uq.yaml.Extra { anchor: anchor })
+    new
+}
+
+/// All lines of an entry.
+pub fn Keep.print_entry(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], f: Fresh, col: u64) -> std.bytes.Bytes fails { NoWay } {
+    let look: uq.yaml.Look = k.style(s)
+    let id: u32 = wrap(mut t, f, 0)
+    let out: std.bytes.Bytes = print(t, s, id, look)?
+    shift(out.view_of(), col, true)
+}
+
+/// What comes behind the `:` or `-` of an entry, without its last line break.
+pub fn Keep.print_value(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], new: u32, x: Item) -> std.bytes.Bytes fails { NoWay } {
+    let look: uq.yaml.Look = k.style(s)
+    let col: u64 = x.at - line_start(s, x.at)
+    let f: Fresh = Fresh { val: bare(mut t, new) }
+    if x.key != 0 {
+        let name: uq.yaml.Text = t.keep("k")
+        f.key = t.add(uq.yaml.Node { text: name })
+        let a: uq.yaml.Node = k.node(x.val)
+        if a.kind is .Scalar && a.style & (uq.yaml.LITERAL | uq.yaml.FOLDED) != 0 && !is_list(t.nodes[new]) {
+            // text stays where it was
+            let at: u64 = next_line(s, x.sign)
+            while at < x.stop && skip_blanks(s, at) >= line_end(s, at) { at = next_line(s, at) }
+            let by: u64 = skip_blanks(s, at) - at
+            if by > col && by - col < 10 { look.indent = (by - col).to_u32() }
+        }
+    }
+    let id: u32 = wrap(mut t, f, 0)
+    let out: std.bytes.Bytes = print(t, s, id, look)?
+    let b: [u8] = out.view_of()
+    let from: u64 = if x.key != 0 { 2 } else { 1 }
+    shift(b[from..b.len - 1], col, false)
+}
+
+pub fn Keep.print_key(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], key: u32, flow: bool) -> uq.yaml.Text fails { NoWay } {
+    let name: uq.yaml.Text = t.keep("x")
+    let val: u32 = t.add(uq.yaml.Node { text: name })
+    let f: Fresh = Fresh { key: bare(mut t, key), val: val }
+    let id: u32 = wrap(mut t, f, if flow { uq.yaml.FLOW } else { 0 })
+    let out: std.bytes.Bytes = print(t, s, id, uq.yaml.Look {})?
+    let b: [u8] = out.view_of()
+    let from: u64 = if flow { 1 } else { 0 }
+    let to: u64 = b.len - (if flow { 5 } else { 4 })
+    if to <= from || b[from] == '?' || !b[to..b.len].starts_with(": x") || std.bytes.find_byte(b, 0, to, '\n') < to { fail NoWay {} }
+    k.put(b[from..to])
+}
+
+/// A single value without its comments.
+pub fn Keep.print_leaf(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], id: u32) -> uq.yaml.Text fails { NoWay } {
+    let new: u32 = bare(mut t, id)
+    let out: std.bytes.Bytes = print(t, s, new, uq.yaml.Look {})?
+    k.put(out.view_range(0, out.len() - 1))
+}
+
+/// An entry between brackets.
+pub fn Keep.print_flow(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], f: Fresh) -> std.bytes.Bytes fails { NoWay } {
+    let id: u32 = wrap(mut t, f, uq.yaml.FLOW)
+    let out: std.bytes.Bytes = print(t, s, id, uq.yaml.Look {})?
+    let b: [u8] = out.view_of()
+    let to: u64 = b.len - 2
+    if std.bytes.find_byte(b, 0, to, '\n') < to { fail NoWay {} }
+    let r: std.bytes.Bytes = std.bytes.Bytes.new()
+    r.push_bytes(b[1..to])
+    r
+}

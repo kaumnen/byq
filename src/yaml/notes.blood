@@ -33,6 +33,7 @@ priv fn Parser.take_note_line(mut p: Parser, src: [u8]) fails { uq.Bad } {
         p.wide += extra
         p.newlines = 0
     }
+    if p.spans { p.marks.push(Text { at: from.to_u32(), len: (p.pos - from).to_u32() }) }
     p.add_range(src, from, p.pos)
 }
 

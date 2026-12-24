@@ -1,0 +1,360 @@
+/// Edits that leave the rest of a file as it is.
+///
+/// The tree from before the expression is compared with the one after it, and every difference becomes a small change of
+/// the text. At the end the new text is read again: when it is not what the expression made, the file is printed as a
+/// whole instead.
+namespace uq.keep
+
+/// There is no small edit for this.
+@derive(Copy)
+pub struct NoWay {}
+
+/// `at..end` becomes `text`
+@derive(Copy)
+priv struct Edit {
+    priv at: u64
+    priv end: u64
+    priv text: uq.yaml.Text
+    /// what comes first at the same place
+    priv rank: u8
+}
+
+// Ranks. New lines go before everything on the line they push down.
+priv const NEW: u8 = 0
+priv const VALUE: u8 = 1
+priv const NOTE: u8 = 2
+priv const BELOW: u8 = 3
+/// a new line after a last line without a line break
+priv const LAST: u8 = 4
+
+/// A document as it was read.
+pub struct Before {
+    priv nodes: Vec<uq.yaml.Node> = []
+    priv extras: Vec<uq.yaml.Extra> = []
+    /// the first node and extra in the lists above
+    priv nodes_from: u32 = 0
+    priv extras_from: u32 = 0
+    priv ends: Vec<u32> = []
+    priv root: u32 = 0
+    /// where its `---` is
+    priv at: u32 = uq.yaml.NO_POS
+}
+
+pub struct Keep {
+    /// false when the file has to be printed as a whole
+    pub on: bool = false
+    pub docs: Vec<Before> = []
+    /// every comment line of the file
+    priv marks: Vec<uq.yaml.Text> = []
+    /// where the first document starts
+    priv start: u64 = 0
+    priv b: Before = Before {}
+    priv edits: Vec<Edit> = []
+    /// text of the edits
+    priv text: std.bytes.Bytes
+    priv look: uq.yaml.Look = uq.yaml.Look {}
+    priv looked: bool = false
+    /// lines end with `\r\n`
+    priv crlf: bool = false
+    /// the expression removed all comments
+    priv strip: bool = false
+    priv depth: u32 = 0
+    /// what the documents have to be when they are read again
+    priv sums: Vec<u64> = []
+    /// where the documents start, and which ones the expression left out
+    priv starts: Vec<u32> = []
+    priv out: Vec<bool> = []
+    /// all comments there are now
+    priv notes: u64 = 0
+    /// what the expression did to them, the parser doesn't find a place for every comment
+    priv gone: u64 = 0
+    priv come: u64 = 0
+}
+
+pub fn Keep.new(on: bool) -> Keep { Keep { on: on, text: std.bytes.Bytes.new() } }
+
+/// Remembers the document that `p` just read. `from` is how big the tree was before.
+pub fn Keep.remember(mut k: Keep, mut p: uq.yaml.Parser, t: uq.yaml.Tree, root: u32, extras_from: u64) {
+    let from: u64 = p.ends_from.to_u64()
+    let b: Before = Before { nodes_from: p.ends_from, extras_from: extras_from.to_u32(), root: root, at: p.doc_at }
+    b.nodes = t.nodes.view_of()[from..t.nodes.len()].to_vec()
+    b.extras = t.extras.view_of()[extras_from..t.extras.len()].to_vec()
+    b.ends = std.mem.take(mut p.ends)
+    k.docs.push(move b)
+    let marks: Vec<uq.yaml.Text> = std.mem.take(mut p.marks)
+    k.marks.append_move(move marks)
+}
+
+/// Goes to document `i`.
+priv fn Keep.open(mut k: Keep, t: uq.yaml.Tree, s: [u8], i: u64, out: bool) {
+    k.b = std.mem.replace(mut k.docs[i], Before {})
+    if i == 0 {
+        let nl: u64 = std.bytes.find_byte(s, 0, s.len, '\n')
+        k.crlf = nl < s.len && nl > 0 && s[nl - 1] == '\r'
+        k.start = std.num.min(k.node(k.b.root).pos.to_u64(), s.len)
+        k.gone = lead_notes(s[0..k.start])
+    }
+    for x in k.b.extras { for c in [x.head, x.line, x.foot] { k.gone = add(k.gone, sum_notes(t.bytes(s, c))) } }
+    k.starts.push(if i == 0 { 0 } else { k.b.at })
+    k.out.push(out)
+}
+
+/// Leaves out document `i`.
+pub fn Keep.drop(mut k: Keep, t: uq.yaml.Tree, s: [u8], i: u64) { if k.on { k.open(t, s, i, true) } }
+
+/// Turns the difference between document `i` and `root` into edits.
+pub fn Keep.compare(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], i: u64, root: u32, lead: uq.yaml.Text) {
+    if !k.on { return }
+    k.open(t, s, i, false)
+    let sum: Sum = Sum { notes: lead_notes(t.bytes(s, lead)) }
+    if !sum.add(t, s, root, 0) { k.on = false; return }
+    k.sums.push(sum.nodes)
+    k.come = add(k.come, sum.notes)
+    k.strip = sum.notes == 0
+    try { k.root(mut t, s, root)? } catch { NoWay {} => { k.on = false } }
+}
+
+pub fn Keep.root(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], id: u32) fails { NoWay } {
+    let old: u32 = k.b.root
+    let a: uq.yaml.Node = k.node(old)
+    let b: uq.yaml.Node = t.nodes[id]
+    if !k.strip && !(k.same_notes(t, s, old, id)) { fail NoWay {} }
+    let list: bool = is_list(a)
+    if !list && !is_list(b) {
+        if k.same_leaf(t, s, old, id) { return }
+        let text: uq.yaml.Text = k.print_leaf(mut t, s, id)?
+        if a.pos == k.end(old).to_u32() { fail NoWay {} }
+        k.replace(s, a.pos.to_u64(), k.end(old), text, VALUE)
+        return
+    }
+    if !list || a.kind != b.kind || a.child == 0 || b.child == 0 || !k.same_props(t, s, old, id) { fail NoWay {} }
+    if a.style & uq.yaml.FLOW != b.style & uq.yaml.FLOW { fail NoWay {} }
+    if a.style & uq.yaml.FLOW != 0 { k.flow(mut t, s, old, id)? } else { k.block(mut t, s, old, id)? }
+}
+
+/// The new text, or `.None` when it is not what the expression made.
+pub fn Keep.finish(mut k: Keep, s: [u8], header: bool) -> Option<std.bytes.Bytes> {
+    if k.sums.len() == 0 { return .None }
+    try { k.drop_docs(s)? } catch { NoWay {} => return .None }
+    if k.come == 0 { k.strip_notes(s) } else {
+        k.notes = add(lead_notes(s[0..k.start]), mark_notes(s, k.marks))
+        k.notes = add(take(k.notes, k.gone), k.come)
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len + k.text.len())
+    try { k.apply(s, 0, s.len, 0, mut out)? } catch { NoWay {} => return .None }
+    if k.is_right(out.view_of(), header) { return .Some(move out) }
+    if s.len == 0 || s[s.len - 1] == '\n' { return .None }
+    // a text block at the end needs it
+    out.push_byte('\n')
+    if k.is_right(out.view_of(), header) { .Some(move out) } else { .None }
+}
+
+/// Removes the documents that are left out.
+priv fn Keep.drop_docs(mut k: Keep, s: [u8]) fails { NoWay } {
+    let first: bool = true
+    for i in 0..k.out.len() {
+        if !k.out[i] {
+            // the first document needs no `---`
+            let at: u64 = k.starts[i].to_u64()
+            if first && i > 0 && !s.starts_with("---") && uq.trim(s[at..line_end(s, at)]).eq("---") { k.remove(at, next_line(s, at)) }
+            first = false
+            continue
+        }
+        let to: u64 = if i + 1 < k.starts.len() { k.starts[i + 1].to_u64() } else { s.len }
+        if k.starts[i] == uq.yaml.NO_POS || to > s.len { fail NoWay {} }
+        k.remove(k.starts[i].to_u64(), to)
+    }
+}
+
+/// Writes `from..to` with the edits from number `first` on, and forgets these.
+pub fn Keep.apply(mut k: Keep, s: [u8], from: u64, to: u64, first: u64, mut out: std.bytes.Bytes) fails { NoWay } {
+    let all: Vec<Edit> = k.edits.view_of()[first..k.edits.len()].to_vec()
+    k.edits.truncate(first)
+    all.sort_by({ (a: Edit, b: Edit) -> std.Ordering => if a.at == b.at { a.rank.cmp(b.rank) } else { a.at.cmp(b.at) } })
+    let at: u64 = from
+    for i in 0..all.len() {
+        let e: Edit = all[i]
+        if e.at < at {
+            // two that remove something may overlap
+            if e.text.len > 0 { fail NoWay {} }
+            at = std.num.max(at, e.end)
+            continue
+        }
+        if e.end > to { fail NoWay {} }
+        out.push_bytes(s[at..e.at])
+        out.push_bytes(k.bytes(e.text))
+        at = e.end
+    }
+    out.push_bytes(s[at..std.num.max(at, to)])
+}
+
+// What is where in the old document.
+
+pub fn Keep.node(k: Keep, id: u32) -> uq.yaml.Node { k.b.nodes[id - k.b.nodes_from] }
+
+pub fn Keep.extra(k: Keep, id: u32) -> uq.yaml.Extra {
+    let i: u32 = k.node(id).extra
+    if i == 0 { uq.yaml.Extra {} } else { k.b.extras[i - k.b.extras_from] }
+}
+
+pub fn Keep.end(k: Keep, id: u32) -> u64 { k.b.ends[id - k.b.nodes_from].to_u64() }
+
+pub fn Keep.bytes(k: Keep, x: uq.yaml.Text) -> [u8] from { k } { k.text.view_range(x.at.to_u64(), (x.at + x.len).to_u64()) }
+
+priv fn is_list(n: uq.yaml.Node) -> bool { n.kind is .Map || n.kind is .Seq }
+
+/// a map or list over several lines
+priv fn is_block(n: uq.yaml.Node) -> bool { is_list(n) && n.child != 0 && n.style & uq.yaml.FLOW == 0 }
+
+/// The number of the first comment that starts at or after `at`.
+pub fn Keep.mark_at(k: Keep, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = k.marks.len()
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        if k.marks[mid].at.to_u64() < at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The comment in `from..to`, if there is one.
+pub fn Keep.mark_in(k: Keep, from: u64, to: u64) -> Option<uq.yaml.Text> {
+    let i: u64 = k.mark_at(from)
+    if i < k.marks.len() && k.marks[i].at.to_u64() < to { .Some(k.marks[i]) } else { .None }
+}
+
+priv fn mark_end(x: uq.yaml.Text) -> u64 { (x.at + x.len).to_u64() }
+
+// Lines.
+
+priv fn blank(c: u8) -> bool { c == ' ' || c == '\t' }
+
+/// the first byte of the line `at` is in
+priv fn line_start(s: [u8], at: u64) -> u64 {
+    let i: u64 = at
+    while i > 0 && s[i - 1] != '\n' { i -= 1 }
+    i
+}
+
+/// where the line ends, without its line break
+priv fn line_end(s: [u8], at: u64) -> u64 {
+    let i: u64 = std.bytes.find_byte(s, at, s.len, '\n')
+    if i > at && i <= s.len && s[i - 1] == '\r' { i - 1 } else { i }
+}
+
+priv fn next_line(s: [u8], at: u64) -> u64 { std.num.min(std.bytes.find_byte(s, at, s.len, '\n') + 1, s.len) }
+
+priv fn skip_blanks(s: [u8], at: u64) -> u64 {
+    let i: u64 = at
+    while i < s.len && blank(s[i]) { i += 1 }
+    i
+}
+
+/// back over blanks
+priv fn trim_left(s: [u8], at: u64) -> u64 {
+    let i: u64 = at
+    while i > 0 && blank(s[i - 1]) { i -= 1 }
+    i
+}
+
+/// only blanks before it on its line
+priv fn starts_line(s: [u8], at: u64) -> bool {
+    let i: u64 = trim_left(s, at)
+    i == 0 || s[i - 1] == '\n'
+}
+
+/// Steps over blanks, line breaks and comments.
+priv fn skip_gap(s: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < s.len {
+        if blank(s[i]) || s[i] == '\n' || s[i] == '\r' { i += 1 }
+        else if s[i] == '#' && (i == 0 || blank(s[i - 1]) || s[i - 1] == '\n') { i = std.bytes.find_byte(s, i, s.len, '\n') }
+        else { break }
+    }
+    i
+}
+
+/// Behind the tag and anchor at `from`.
+priv fn skip_props(s: [u8], from: u64) -> u64 {
+    let i: u64 = from
+    while i < s.len && (s[i] == '&' || s[i] == '!') {
+        while i < s.len && !blank(s[i]) && s[i] != '\n' && s[i] != '\r' { i += 1 }
+        i = skip_gap(s, i)
+    }
+    i
+}
+
+/// Is there an empty line in `from..to`? `from` starts a line.
+priv fn has_empty_line(s: [u8], from: u64, to: u64) -> bool {
+    let at: u64 = from
+    while at < to {
+        if skip_blanks(s, at) >= line_end(s, at) { return true }
+        at = next_line(s, at)
+    }
+    false
+}
+
+/// How many lines of `b` are not empty.
+priv fn count_lines(b: [u8]) -> u64 {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < b.len {
+        let to: u64 = std.bytes.find_byte(b, at, b.len, '\n')
+        if uq.trim(b[at..to]).len > 0 { n += 1 }
+        at = to + 1
+    }
+    n
+}
+
+// Edits.
+
+/// Text for an edit, with the line breaks of the file.
+pub fn Keep.put(mut k: Keep, b: [u8]) -> uq.yaml.Text {
+    let at: u32 = k.text.len().to_u32()
+    if !k.crlf { k.text.push_bytes(b) } else {
+        for i in 0..b.len {
+            if b[i] == '\n' && (i == 0 || b[i - 1] != '\r') { k.text.push_byte('\r') }
+            k.text.push_byte(b[i])
+        }
+    }
+    uq.yaml.Text { at: at, len: k.text.len().to_u32() - at }
+}
+
+pub fn Keep.replace(mut k: Keep, s: [u8], at: u64, end: u64, text: uq.yaml.Text, rank: u8) {
+    if k.bytes(text).eq(s[at..end]) { return }
+    k.edits.push(Edit { at: at, end: end, text: text, rank: rank })
+}
+
+pub fn Keep.remove(mut k: Keep, at: u64, end: u64) {
+    if end > at { k.edits.push(Edit { at: at, end: end, text: uq.yaml.Text {}, rank: BELOW }) }
+}
+
+/// Adds whole lines at the start of a line, or at the end of a file without a last line break.
+pub fn Keep.insert_lines(mut k: Keep, s: [u8], at: u64, b: [u8]) {
+    if at == 0 || s[at - 1] == '\n' {
+        let text: uq.yaml.Text = k.put(b)
+        k.edits.push(Edit { at: at, end: at, text: text, rank: NEW })
+        return
+    }
+    let all: std.bytes.Bytes = std.bytes.Bytes.new()
+    all.push_byte('\n')
+    all.push_bytes(if b.ends_with("\n") { b[0..b.len - 1] } else { b })
+    let text: uq.yaml.Text = k.put(all.view_of())
+    k.edits.push(Edit { at: at, end: at, text: text, rank: LAST })
+}
+
+/// Removes every comment.
+pub fn Keep.strip_notes(mut k: Keep, s: [u8]) {
+    let at: u64 = 0
+    while at < k.start {
+        let next: u64 = next_line(s, at)
+        let i: u64 = skip_blanks(s, at)
+        if i < s.len && s[i] == '#' { k.remove(at, next) }
+        at = next
+    }
+    for i in 0..k.marks.len() {
+        let m: uq.yaml.Text = k.marks[i]
+        let at: u64 = m.at.to_u64()
+        if starts_line(s, at) { k.remove(line_start(s, at), next_line(s, at)) } else { k.remove(trim_left(s, at), mark_end(m)) }
+    }
+}

@@ -1,0 +1,131 @@
+/// Checks that the new text of a file is what the expression made.
+namespace uq.keep
+
+/// Two trees with the same sums have the same data and the same comments.
+@derive(Copy)
+pub struct Sum {
+    priv nodes: u64 = 0
+    /// all comment lines, in any order
+    priv notes: u64 = 0
+}
+
+/// deeper than this nobody writes by hand
+priv const DEEPEST: u32 = 500
+
+@overflow(wrap)
+priv fn add(a: u64, b: u64) -> u64 { a + b }
+
+@overflow(wrap)
+priv fn take(a: u64, b: u64) -> u64 { a - b }
+
+@overflow(wrap)
+pub fn Sum.mix(mut m: Sum, x: u64) {
+    let h: u64 = (m.nodes ^ x) * 0x9e37_79b9_7f4a_7c15u64
+    m.nodes = h ^ (h >> 32)
+}
+
+pub fn Sum.word(mut m: Sum, b: [u8]) { m.mix(std.hash.xxh64(b, 1)) }
+
+/// False when it is nested too deep.
+pub fn Sum.add(mut m: Sum, t: uq.yaml.Tree, s: [u8], id: u32, depth: u32) -> bool {
+    if depth > DEEPEST { return false }
+    let n: uq.yaml.Node = t.nodes[id]
+    if n.extra != 0 {
+        let x: uq.yaml.Extra = t.extra(id)
+        if x.anchor.len > 0 { m.mix(2); m.word(t.bytes(s, x.anchor)) }
+        for c in [x.head, x.line, x.foot] { m.notes = add(m.notes, sum_notes(t.bytes(s, c))) }
+    }
+    if !is_list(n) {
+        let v: [u8] = t.bytes(s, n.text)
+        if n.kind is .Alias { m.mix(3) } else { m.mix(if has_tag(n, v) { 4 } else { 5 }); m.tag(t, s, real_tag(n, v)) }
+        m.word(v)
+        return true
+    }
+    m.mix(if n.kind is .Map { 6 } else { 7 })
+    // a new one may have no tag yet
+    m.tag(t, s, if n.tag != uq.yaml.TAG_AUTO { n.tag } else if n.kind is .Map { uq.yaml.TAG_MAP } else { uq.yaml.TAG_SEQ })
+    let c: u32 = n.child
+    while c != 0 {
+        if !m.add(t, s, c, depth + 1) { return false }
+        c = t.nodes[c].next
+    }
+    m.mix(8)
+    true
+}
+
+pub fn Sum.tag(mut m: Sum, t: uq.yaml.Tree, s: [u8], tag: u16) {
+    if tag < uq.yaml.TAG_OTHER { m.mix(tag.to_u64()) } else { m.word(t.bytes(s, t.tags[tag - uq.yaml.TAG_OTHER])) }
+}
+
+/// Is the tag of a scalar printed?
+priv fn has_tag(n: uq.yaml.Node, v: [u8]) -> bool {
+    if n.style & uq.yaml.TAGGED != 0 || n.tag >= uq.yaml.TAG_BINARY && n.tag != uq.yaml.TAG_MERGE { return true }
+    let plain: bool = n.tag == uq.yaml.TAG_NULL || n.tag == uq.yaml.TAG_BOOL || n.tag == uq.yaml.TAG_TIMESTAMP || n.tag == uq.yaml.TAG_MERGE
+    plain && uq.yaml.resolve(v) != n.tag
+}
+
+/// The tag that a scalar has once it is printed and read again.
+priv fn real_tag(n: uq.yaml.Node, v: [u8]) -> u16 {
+    if n.tag != uq.yaml.TAG_AUTO && has_tag(n, v) || n.tag == uq.yaml.TAG_STR { return n.tag }
+    if n.style & uq.yaml.QUOTED != 0 && n.style & uq.yaml.TAGGED == 0 { uq.yaml.TAG_STR } else { uq.yaml.resolve(v) }
+}
+
+/// The lines of a comment without `#` and blanks around them.
+priv fn sum_notes(b: [u8]) -> u64 {
+    let sum: u64 = 0
+    let at: u64 = 0
+    while at < b.len {
+        let to: u64 = std.bytes.find_byte(b, at, b.len, '\n')
+        let line: [u8] = uq.trim(b[at..to])
+        let i: u64 = 0
+        while i < line.len && (line[i] == '#' || blank(line[i])) { i += 1 }
+        if line.len > 0 { sum = add(sum, std.hash.xxh64(line[i..line.len], 2) | 1) }
+        at = to + 1
+    }
+    sum
+}
+
+/// The comments in what yq cuts off before the first document.
+priv fn lead_notes(b: [u8]) -> u64 {
+    let sum: u64 = 0
+    let at: u64 = 0
+    while at < b.len {
+        let to: u64 = std.bytes.find_byte(b, at, b.len, '\n')
+        let i: u64 = skip_blanks(b, at)
+        if i < to && b[i] == '#' { sum = add(sum, sum_notes(b[at..to])) }
+        at = to + 1
+    }
+    sum
+}
+
+priv fn mark_notes(b: [u8], marks: Vec<uq.yaml.Text>) -> u64 {
+    let sum: u64 = 0
+    for i in 0..marks.len() { sum = add(sum, sum_notes(b[marks[i].at.to_u64()..mark_end(marks[i])])) }
+    sum
+}
+
+/// Reads `b` and compares.
+pub fn Keep.is_right(k: Keep, b: [u8], header: bool) -> bool {
+    let notes: u64 = 0
+    let parser: uq.yaml.Parser = uq.yaml.Parser.whole(0)
+    if header {
+        let lead: uq.Lead = uq.read_lead(b)
+        notes = lead_notes(lead.text.view_of())
+        parser = uq.yaml.Parser.new(lead.from, lead.line)
+    }
+    parser.spans = true
+    let t: uq.yaml.Tree = uq.yaml.Tree.new()
+    let none: uq.yaml.Size = t.size()
+    let docs: u64 = 0
+    try {
+        loop {
+            if !parser.has_anchors() { t.cut(none) }
+            let .Some(root) = parser.next(b, mut t)? else { break }
+            let sum: Sum = Sum {}
+            if docs == k.sums.len() || !sum.add(t, b, root, 0) || sum.nodes != k.sums[docs] { return false }
+            docs += 1
+        }
+    } catch { uq.Bad { .. } | uq.Unsupported { .. } => return false }
+    notes = add(notes, mark_notes(b, parser.marks))
+    docs == k.sums.len() && notes == k.notes
+}

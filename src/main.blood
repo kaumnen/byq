@@ -37,13 +37,40 @@ priv struct Work {
     priv written: u64 = 0
     /// what is below the front matter, goes after the first results
     priv rest: Vec<u8> = []
+    /// the same for `keep`
+    priv below: Vec<u8> = []
     /// `eval-all`: the documents so far
     priv roots: Vec<u32> = []
+    /// how long the first file is
+    priv first: u64 = 0
+    /// `-i`: the edits
+    priv keep: keep.Keep = keep.Keep.new(false)
+}
+
+/// Can `-i` change only parts of the file?
+priv fn wants_edits(o: Opts) -> bool {
+    o.in_place && !o.reformat && !o.pretty && o.input == Format.Yaml && o.output == Format.Yaml && !o.null_input
+        && !o.nul && !o.no_doc && !o.colors && o.unwrap && (o.together || o.files.len() == 1)
+}
+
+/// Every document has to have one result.
+priv fn compare(mut w: Work, r: Ctx) {
+    if !w.keep.on { return }
+    let n: u64 = w.keep.docs.len()
+    let from: u64 = if w.e.opts.together || n == 0 { 0 } else { n - 1 }
+    if r.len == 0 && n > 0 && !w.e.opts.together { w.keep.drop(w.e.t, w.e.src.view_of(), n - 1); return }
+    if n == 0 || r.len.to_u64() != n - from { w.keep.on = false; return }
+    for i in from..n {
+        let id: u32 = w.e.pool[r.at + (i - from).to_u32()]
+        let lead: yaml.Text = w.e.origin(id).lead
+        w.keep.compare(mut w.e.t, w.e.src.view_of(), i, id, lead)
+    }
 }
 
 priv fn results(mut w: Work, roots: Vec<u32>, o: Opts) needs { World, Posix } fails { Bad, Unsupported } {
     let c: Ctx = w.e.list(Ctx {}, roots)
     let r: Ctx = run(mut w.e, c, w.exp)?
+    compare(mut w, r)
     if o.output != Format.Yaml {
         // the others have no aliases
         for i in 0..r.len { let id: u32 = w.e.pool[r.at + i]; if w.e.has_alias(id) { w.e.explode(id)? } }
@@ -87,12 +114,13 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
     if o.front != "" && index == 0 {
         if std.bytes.starts_with(data.view_of(), b"\xef\xbb\xbf") { data = data.view_range(3, data.len()).to_vec() }
         let end: u64 = front_end(data.view_of())
-        if o.front == "process" { w.rest = data.view_range(end, data.len()).to_vec() }
+        if o.front == "process" { w.rest = data.view_range(end, data.len()).to_vec(); w.below = w.rest.clone() }
         data.truncate(end)
     }
     let from: u64 = 0
     if o.together && index > 0 { from = w.e.src.len(); w.e.src.append_move(move data) } else { w.e.src = move data }
     let end: u64 = w.e.src.len()
+    if index == 0 { w.first = end }
     if end >= 1 << 31 { fail Unsupported { what: "input over 2 GB" } }
     let b: [u8] = w.e.src.view_range(from, end)
     let all: yaml.Text = yaml.Text { at: from.to_u32(), len: (end - from).to_u32() }
@@ -105,6 +133,7 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
     let bare: bool = later || !is_yaml || !o.header
     let lead: Lead = if bare { Lead { text: std.bytes.Bytes.new() } } else { read_lead(b) }
     let parser: yaml.Parser = if later || !o.header { yaml.Parser.whole(from) } else { yaml.Parser.new(lead.from, lead.line) }
+    parser.spans = w.keep.on && index == 0
     let reader: json.Reader = json.Reader.new(from)
     let tables: toml.Reader = toml.Reader.new(from)
     let at: yaml.Origin = yaml.Origin {
@@ -115,6 +144,7 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
     }
     loop {
         if !o.together { w.e.clear(parser.has_anchors()) }
+        let extras: u64 = w.e.t.extras.len()
         let root: Option<u32> = match o.input {
             .Yaml => parser.next(w.e.src.view_of(), mut w.e.t)?
             .Json => reader.next(w.e.src.view_of(), mut w.e.t)?
@@ -127,6 +157,7 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
         let empty: bool = root is .None
         if empty && at.doc == 0 && !o.header && is_yaml { lead.text.push_bytes(w.e.src.view_range(from, end)) }
         if empty && (at.doc > 0 || lead.text.len() == 0) { break }
+        if parser.spans { if root is .Some(r) { w.keep.remember(mut parser, w.e.t, r, extras) } else { w.keep.on = false } }
         let id: u32 = root ?? w.e.t.add(yaml.Node { tag: yaml.TAG_NULL })
         at.lead = if lead.text.len() > 0 { w.e.t.keep(lead.text.view_of()) } else { yaml.Text {} }
         w.e.set_origin(id, at)
@@ -176,7 +207,7 @@ priv fn wants_colors(o: Opts) -> bool needs { std.sys.Env, std.sys.Stdio } {
 priv fn start() needs { World, std.sys.Stdio, Posix, std.os.Libc } fails { Bad, Unsupported, std.sys.IoError } {
     let o: Opts = parse_args(std.os.args())?
     if o.help || o.version { std.sys.Stdio.write_out(if o.help { HELP } else { VERSION })?; return }
-    let w: Work = Work { e: Eval.new(), p: Printer.new() }
+    let w: Work = Work { e: Eval.new(), p: Printer.new(), keep: keep.Keep.new(wants_edits(o)) }
     w.e.merge_to_spec = o.merge_to_spec
     w.e.opts = o.clone()
     if o.split != "" { w.split = w.e.parse(o.split)? }
@@ -190,7 +221,11 @@ priv fn start() needs { World, std.sys.Stdio, Posix, std.os.Libc } fails { Bad, 
     }
     if !o.in_place { flush(mut w.p)? }
     if o.exit_status && !w.p.matched { fail Bad { msg: "no matches found" } }
-    if o.in_place { save(o.files[0], w.p.out.view_of())? }
+    if !o.in_place { return }
+    let text: Option<std.bytes.Bytes> = if w.keep.on { w.keep.finish(w.e.src.view_range(0, w.first), o.header) } else { .None }
+    let all: std.bytes.Bytes = std.bytes.Bytes.new()
+    if text is .Some(b) { all.push_bytes(b.view_of()); all.push_bytes(w.below.view_of()) } else { std.mem.swap(mut all, mut w.p.out) }
+    save(o.files[0], all.view_of())?
 }
 
 pub fn main() -> u8 needs { World, std.sys.Stdio, std.os.Libc } {

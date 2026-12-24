@@ -61,6 +61,7 @@ pub fn Parser.next(mut p: Parser, src: [u8], mut t: Tree) -> Option<u32> fails {
     if !p.begun { p.begin(src)? }
     p.tidy(src)
     p.root = 0
+    if p.spans { p.ends.clear(); p.ends_from = t.nodes.len().to_u32() }
     let head: Text = Text {}
     loop {
         match p.state {
@@ -137,6 +138,29 @@ priv fn keep_text(mut to: std.bytes.Bytes, old: std.bytes.Bytes, x: Text) -> Tex
 
 // Nodes.
 
+priv fn Parser.set_end(mut p: Parser, id: u32, end: u32) {
+    let i: u64 = (id - p.ends_from).to_u64()
+    if p.ends.len() <= i { p.ends.reserve(i + 1 - p.ends.len()); while p.ends.len() <= i { p.ends.push(0) } }
+    p.ends[i] = end
+}
+
+/// The end of a text block without the empty lines after it, unless they belong to it.
+priv fn block_end(src: [u8], start: u32, end: u32) -> u32 {
+    let at: u64 = start.to_u64()
+    let to: u64 = std.num.min(end.to_u64(), src.len)
+    while at < to && src[at] != '|' && src[at] != '>' { at += 1 }
+    let all: bool = false
+    for i in at + 1..std.num.min(at + 3, to) { if src[i] == '+' { all = true } }
+    loop {
+        let stop: u64 = to
+        if stop > at && src[stop - 1] == '\n' { stop -= 1; if stop > at && src[stop - 1] == '\r' { stop -= 1 } }
+        let from: u64 = stop
+        while from > at && is_blank(src[from - 1]) { from -= 1 }
+        if all || from == at || src[from - 1] != '\n' { return stop.to_u32() }
+        to = from
+    }
+}
+
 /// `x` as text of the tree
 @inline
 priv fn Parser.own(p: Parser, mut t: Tree, x: Text) -> Text {
@@ -172,6 +196,7 @@ pub fn Parser.add(mut p: Parser, src: [u8], mut t: Tree, n: Node, anchor: Text, 
 /// An empty scalar, it leaves the comments to others.
 priv fn Parser.empty(mut p: Parser, mut t: Tree, pos: u32) {
     let id: u32 = t.add(Node { pos: pos })
+    if p.spans { p.set_end(id, pos) }
     p.hook(mut t, id)
     p.done(mut t, id)
 }
@@ -241,6 +266,7 @@ priv fn Parser.close(mut p: Parser, mut t: Tree, line: Text, foot: Text) {
     let i: u64 = p.frames.len() - 1
     let f: Frame = p.frames[i]
     p.frames.truncate(i)
+    if p.spans && f.last != 0 { let end: u32 = p.ends[(f.last - p.ends_from).to_u64()]; p.set_end(f.node, end) }
     let last: Text = foot
     if f.map && f.block && foot.len > 0 && f.key != 0 {
         set_foot(mut t, f.key, foot)
@@ -266,7 +292,9 @@ priv fn Parser.close_noted(mut p: Parser, mut t: Tree) {
     let line: Text = p.own(mut t, p.line_note)
     let foot: Text = p.own(mut t, p.foot_note)
     p.clear_notes()
+    let f: Frame = p.frames[p.frames.len() - 1]
     p.close(mut t, line, foot)
+    if p.spans && !f.block { p.set_end(f.node, p.tokens[p.head].end) }
 }
 
 /// Puts the comments of the document around those of its root.
@@ -298,8 +326,10 @@ priv fn Parser.start_doc(mut p: Parser, src: [u8], implicit: bool, mut head: Tex
         p.states.push(.DocEnd)
         p.state = .BlockNode
         head = p.split_head(src)
+        p.doc_at = NO_POS
         return true
     }
+    p.doc_at = p.here()
     let version: bool = false
     while k == Tk.Version || k == Tk.TagDirective {
         let tok: Token = p.tokens[p.head]
@@ -370,12 +400,14 @@ priv fn Parser.find_directive(p: Parser, src: [u8], handle: [u8]) -> Option<Dire
 priv fn Parser.node(mut p: Parser, src: [u8], mut t: Tree, block: bool, indentless: bool) fails { uq.Bad, uq.Unsupported } {
     let k: Tk = p.peek(src)?
     let x: Props = Props { start: p.tokens[p.head].start }
+    let props_end: u32 = 0
     if k == Tk.Alias { p.alias(src, mut t)?; return }
     if k == Tk.Anchor || k == Tk.Tag {
         for _ in 0..2 {
             if k == Tk.Anchor && x.anchor.len == 0 { x.anchor = p.tokens[p.head].text }
             else if k == Tk.Tag && x.tag == 0 { p.read_tag(src, mut t, mut x)? }
             else { break }
+            props_end = p.tokens[p.head].end
             p.drop_token()
             k = p.peek(src)?
         }
@@ -393,6 +425,7 @@ priv fn Parser.node(mut p: Parser, src: [u8], mut t: Tree, block: bool, indentle
             style: tok.style | (if x.tagged { TAGGED } else { 0u8 }) | (if plain { PLAIN } else { 0u8 })
         }
         let id: u32 = p.add(src, mut t, n, x.anchor, true)
+        if p.spans { p.set_end(id, if tok.style & (LITERAL | FOLDED) != 0 { block_end(src, tok.start.pos, tok.end) } else { tok.end }) }
         p.done(mut t, id)
         p.drop_token()
         return
@@ -408,6 +441,7 @@ priv fn Parser.node(mut p: Parser, src: [u8], mut t: Tree, block: bool, indentle
         p.stem_note = Text {}
         let style: u8 = if x.tagged { TAGGED } else { 0 }
         let id: u32 = p.add(src, mut t, Node { pos: x.start.pos, tag: x.tag, style: style }, x.anchor, false)
+        if p.spans { p.set_end(id, props_end) }
         p.stem_note = stem
         p.done(mut t, id)
         return
@@ -434,6 +468,7 @@ priv fn Parser.alias(mut p: Parser, src: [u8], mut t: Tree) fails { uq.Bad, uq.U
     if target == 0 { fail uq.Unsupported { what: "aliases to something in a list or map tagged as null" } }
     p.pop_state()
     let id: u32 = p.add(src, mut t, Node { kind: .Alias, text: tok.text, child: target, pos: tok.start.pos }, Text {}, true)
+    if p.spans { p.set_end(id, tok.end) }
     p.done(mut t, id)
     p.drop_token()
 }

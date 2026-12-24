@@ -12,6 +12,8 @@ pub struct Opts {
     pub exit_status: bool = false
     /// write to the first file, not to stdout
     pub in_place: bool = false
+    /// `-i` prints the whole file again
+    pub reformat: bool = false
     pub unwrap: bool = true
     pub output: Format = .Yaml
     pub input: Format = .Yaml
@@ -92,7 +94,7 @@ priv fn takes(name: str) -> Option<Takes> {
         | "ini-preserve-quotes" | "properties-array-brackets" | "security-force-never-escape-shell-output"
         | "string-interpolation" | "header-preprocess" | "yaml-fix-merge-anchor-to-spec"
         | "security-disable-env-ops" | "security-disable-file-ops" | "security-enable-system-operator"
-        | "security-allow-write-any-path" => .Some(.Flag)
+        | "security-allow-write-any-path" | "reformat" => .Some(.Flag)
         "output-format" | "input-format" | "indent" | "front-matter" | "split-exp" | "split-exp-file" | "from-file"
         | "expression" | "xml-attribute-prefix" | "xml-content-name" | "xml-proc-inst-prefix" | "xml-directive-name"
         | "csv-separator" | "lua-prefix" | "lua-suffix" | "ini-key-value-delimiters" | "properties-separator"
@@ -167,7 +169,9 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
     match name {
         "output-format" => { r.output = v.clone() }
         "input-format" => { r.input = v.clone() }
+        "reformat" => { r.o.reformat = parse_bool(name, v)? }
         "indent" => {
+            r.o.reformat = true
             r.o.indent = parse_indent(v)?
             // yq's yaml printer keeps it between 2 and 9
             r.o.look.indent = std.num.max(std.num.min(r.o.indent, 9), 2)
@@ -188,7 +192,7 @@ priv fn set(mut r: Raw, name: str, v: str) fails { Bad, Unsupported } {
         "inplace" => { r.o.in_place = parse_bool(name, v)? }
         "exit-status" => { r.o.exit_status = parse_bool(name, v)? }
         "unwrap-scalar" => { r.unwrap = .Some(parse_bool(name, v)?) }
-        "yaml-compact-seq-indent" => { r.o.look.compact = parse_bool(name, v)? }
+        "yaml-compact-seq-indent" => { r.o.look.compact = parse_bool(name, v)?; r.o.reformat = true }
         "colors" => { r.o.colors = parse_bool(name, v)? }
         "no-colors" => { r.o.no_colors = parse_bool(name, v)? }
         "verbose" => { let _: bool = parse_bool(name, v)? }

@@ -1,0 +1,395 @@
+/// Compares two trees and collects edits.
+namespace uq.keep
+
+/// An entry of a map or list as it is in the file.
+@derive(Copy)
+pub struct Item {
+    /// 0 in a list
+    priv key: u32 = 0
+    priv val: u32 = 0
+    /// where the key or the `-` is, in brackets the key or value
+    priv at: u64 = 0
+    /// the `:` or `-`, 0 when there is none
+    priv sign: u64 = 0
+    /// behind the last byte
+    priv stop: u64 = 0
+}
+
+/// An entry of the new map or list.
+@derive(Copy)
+pub struct Fresh {
+    priv key: u32 = 0
+    priv val: u32 = 0
+    /// the old entry it comes from
+    priv from: Option<u64> = .None
+}
+
+pub fn Fresh.id(f: Fresh) -> u32 { if f.key != 0 { f.key } else { f.val } }
+
+pub fn Item.id(x: Item) -> u32 { if x.key != 0 { x.key } else { x.val } }
+
+// Is it the same?
+
+/// All but children and comments.
+pub fn Keep.same_leaf(k: Keep, t: uq.yaml.Tree, s: [u8], old: u32, new: u32) -> bool {
+    let a: uq.yaml.Node = k.node(old)
+    let b: uq.yaml.Node = t.nodes[new]
+    if a.kind != b.kind || !same_text(t, s, a.text, b.text) || !k.same_anchor(t, s, old, new) { return false }
+    if a.kind is .Alias { return true }
+    let other: u8 = a.style ^ b.style
+    // a new value takes the quotes that are there
+    if other & uq.yaml.TAGGED != 0 || other & uq.yaml.QUOTED != 0 && b.pos < uq.yaml.FAR_POS { return false }
+    a.tag == b.tag || real_tag(a, t.bytes(s, a.text)) == real_tag(b, t.bytes(s, b.text))
+}
+
+priv fn same_text(t: uq.yaml.Tree, s: [u8], a: uq.yaml.Text, b: uq.yaml.Text) -> bool {
+    a == b || a.len == b.len && t.bytes(s, a).eq(t.bytes(s, b))
+}
+
+pub fn Keep.same_anchor(k: Keep, t: uq.yaml.Tree, s: [u8], old: u32, new: u32) -> bool {
+    if k.node(old).extra == 0 && t.nodes[new].extra == 0 { return true }
+    same_text(t, s, k.extra(old).anchor, t.extra(new).anchor)
+}
+
+/// Tag and anchor of a map or list.
+pub fn Keep.same_props(k: Keep, t: uq.yaml.Tree, s: [u8], old: u32, new: u32) -> bool {
+    let a: uq.yaml.Node = k.node(old)
+    let b: uq.yaml.Node = t.nodes[new]
+    a.tag == b.tag && a.style & uq.yaml.TAGGED == b.style & uq.yaml.TAGGED && k.same_anchor(t, s, old, new)
+}
+
+pub fn Keep.same_notes(k: Keep, t: uq.yaml.Tree, s: [u8], old: u32, new: u32) -> bool {
+    if k.node(old).extra == 0 && t.nodes[new].extra == 0 { return true }
+    let a: uq.yaml.Extra = k.extra(old)
+    let b: uq.yaml.Extra = t.extra(new)
+    same_text(t, s, a.head, b.head) && same_text(t, s, a.line, b.line) && same_text(t, s, a.foot, b.foot)
+}
+
+// Where the entries are.
+
+pub fn Keep.items(k: Keep, s: [u8], id: u32) -> Vec<Item> fails { NoWay } {
+    let n: uq.yaml.Node = k.node(id)
+    let out: Vec<Item> = []
+    let c: u32 = n.child
+    let map: bool = n.kind is .Map
+    let flow: bool = n.style & uq.yaml.FLOW != 0
+    let from: u64 = if map && !flow { 0 } else { skip_props(s, n.pos.to_u64()) }
+    if flow {
+        if from >= s.len || s[from] != (if map { '{' } else { '[' }) { fail NoWay {} }
+        from += 1
+    }
+    while c != 0 {
+        let x: Item = Item { val: c, at: k.node(c).pos.to_u64() }
+        if map { x.key = c; x.val = k.node(c).next }
+        if x.val == 0 { fail NoWay {} }
+        let v: uq.yaml.Node = k.node(x.val)
+        x.stop = k.end(x.val)
+        if flow {
+            // nothing but a comma in between, `?` is not
+            let gap: u64 = skip_gap(s, from)
+            if out.len() > 0 {
+                if gap >= s.len || s[gap] != ',' { fail NoWay {} }
+                gap = skip_gap(s, gap + 1)
+            }
+            if gap != x.at { fail NoWay {} }
+            if map {
+                let colon: u64 = skip_gap(s, k.end(x.key))
+                if colon < s.len && s[colon] == ':' && colon < std.num.max(x.stop, colon + 1) { x.sign = colon }
+                if v.pos.to_u64() == x.stop { x.stop = if x.sign != 0 { colon + 1 } else { k.end(x.key) } }
+                else if x.sign == 0 { fail NoWay {} }
+            }
+        } else {
+            x.sign = if map { skip_blanks(s, k.end(x.key)) } else { skip_gap(s, from) }
+            if x.sign >= s.len || s[x.sign] != (if map { ':' } else { '-' }) { fail NoWay {} }
+            if !map { x.at = x.sign }
+            x.stop = std.num.max(x.stop, x.sign + 1)
+        }
+        from = x.stop
+        out.push(x)
+        c = k.node(x.val).next
+    }
+    out
+}
+
+/// Finds the old entry for every new one.
+pub fn Keep.pair_up(k: Keep, t: uq.yaml.Tree, s: [u8], items: Vec<Item>, id: u32) -> Vec<Fresh> fails { NoWay } {
+    let out: Vec<Fresh> = []
+    let c: u32 = t.nodes[id].child
+    let map: bool = t.nodes[id].kind is .Map
+    let used: Vec<bool> = []
+    for _ in 0..items.len() { used.push(false) }
+    let left: u64 = 0
+    while c != 0 {
+        let f: Fresh = Fresh { val: c }
+        if map { f.key = c; f.val = t.nodes[c].next }
+        if f.val == 0 { fail NoWay {} }
+        // a node knows where it was
+        if k.find(items, t.nodes[c].pos) is .Some(i) {
+            if !used[i] && (!map || same_text(t, s, k.node(items[i].key).text, t.nodes[c].text)) { f.from = .Some(i); used[i] = true }
+        }
+        if f.from is .None { left += 1 }
+        out.push(f)
+        c = t.nodes[f.val].next
+    }
+    if left == 0 { return out }
+    if map { k.pair_by_name(t, s, items, mut out, mut used) } else { pair_in_order(mut out, mut used) }
+    out
+}
+
+pub fn Keep.find(k: Keep, items: Vec<Item>, pos: u32) -> Option<u64> {
+    let lo: u64 = 0
+    let hi: u64 = items.len()
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        let at: u32 = k.node(items[mid].id()).pos
+        if at == pos { return .Some(mid) }
+        if at < pos { lo = mid + 1 } else { hi = mid }
+    }
+    .None
+}
+
+pub fn Keep.pair_by_name(k: Keep, t: uq.yaml.Tree, s: [u8], items: Vec<Item>, mut out: Vec<Fresh>, mut used: Vec<bool>) {
+    let names: Map<u64, u64> = Map.new()
+    for i in 0..items.len() { if !used[i] { names.insert(std.hash.xxh64(t.bytes(s, k.node(items[i].key).text), 0), i) } }
+    for i in 0..out.len() {
+        if out[i].from is .Some(_) { continue }
+        let name: [u8] = t.bytes(s, t.nodes[out[i].key].text)
+        if names.lookup(std.hash.xxh64(name, 0)) is .Some(j) {
+            if !used[j] && t.bytes(s, k.node(items[j].key).text).eq(name) { out[i].from = .Some(j); used[j] = true }
+        }
+    }
+    // a key with a new name
+    for i in 0..out.len() {
+        if out[i].from is .Some(_) { continue }
+        if k.find(items, t.nodes[out[i].key].pos) is .Some(j) { if !used[j] { out[i].from = .Some(j); used[j] = true } }
+    }
+}
+
+/// New items take the place of those that are gone from there.
+priv fn pair_in_order(mut out: Vec<Fresh>, mut used: Vec<bool>) {
+    let next: u64 = 0
+    for i in 0..out.len() {
+        if out[i].from is .Some(j) { next = std.num.max(next, j + 1); continue }
+        if next < used.len() && !used[next] { out[i].from = .Some(next); used[next] = true; next += 1 }
+    }
+}
+
+// Block collections.
+
+pub fn Keep.block(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], old: u32, new: u32) fails { NoWay } {
+    k.depth += 1
+    let r: bool = try { k.block_entries(mut t, s, old, new)?; true } catch { NoWay {} => false }
+    k.depth -= 1
+    if !r { fail NoWay {} }
+}
+
+pub fn Keep.block_entries(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], old: u32, new: u32) fails { NoWay } {
+    if k.depth > DEEPEST { fail NoWay {} }
+    if k.is_untouched(t, s, old, new, 0) { return }
+    let items: Vec<Item> = k.items(s, old)?
+    let fresh: Vec<Fresh> = k.pair_up(t, s, items, new)?
+    let col: u64 = items[0].at - line_start(s, items[0].at)
+    let kept: Vec<bool> = []
+    for _ in 0..items.len() { kept.push(false) }
+    let sorted: bool = true
+    let last: i64 = -1
+    for i in 0..fresh.len() {
+        let .Some(j) = fresh[i].from else { continue }
+        kept[j] = true
+        if j.to_i64() < last { sorted = false }
+        last = j.to_i64()
+    }
+    // nothing is left of it
+    if last < 0 { fail NoWay {} }
+    if !sorted { k.reorder(mut t, s, items, fresh, col)?; return }
+    k.drop_items(t, s, items, kept)?
+    let airy: bool = false
+    if fresh.len() > last_count(kept) { airy = k.is_airy(t, s, items)? }
+    let after: Option<u64> = .None
+    for i in 0..fresh.len() {
+        if fresh[i].from is .Some(j) {
+            k.entry(mut t, s, items, j, fresh[i], false)?
+            after = .Some(j)
+            continue
+        }
+        let text: std.bytes.Bytes = k.print_entry(mut t, s, fresh[i], col)?
+        if after is .Some(j) {
+            let at: u64 = k.tail_end(t, s, items[j])?
+            if airy { let more: std.bytes.Bytes = std.bytes.Bytes.new(); more.push_byte('\n'); more.push_bytes(text); text = move more }
+            k.insert_lines(s, at, text.view_of())
+        } else if starts_line(s, items[0].at) {
+            if airy { text.push_byte('\n') }
+            k.insert_lines(s, k.head_start(t, s, items[0])?, text.view_of())
+        } else {
+            // the first entry is behind a `- `
+            if k.count_head(t, s, items[0]) > 0 || skip_blanks(text.view_of(), 0) < col || text.view_of()[col] == '#' { fail NoWay {} }
+            for _ in 0..col { text.push_byte(' ') }
+            let put: uq.yaml.Text = k.put(text.view_range(col, text.len()))
+            k.edits.push(Edit { at: items[0].at, end: items[0].at, text: put, rank: NEW })
+        }
+    }
+}
+
+priv fn last_count(kept: Vec<bool>) -> u64 {
+    let n: u64 = 0
+    for i in 0..kept.len() { if kept[i] { n += 1 } }
+    n
+}
+
+/// The quick look: nothing changed in here.
+pub fn Keep.is_untouched(k: Keep, t: uq.yaml.Tree, s: [u8], old: u32, new: u32, depth: u32) -> bool {
+    if depth > DEEPEST || !(k.strip || k.same_notes(t, s, old, new)) { return false }
+    let a: uq.yaml.Node = k.node(old)
+    let b: uq.yaml.Node = t.nodes[new]
+    if a.kind != b.kind { return false }
+    if !is_list(a) { return k.same_leaf(t, s, old, new) }
+    if a.style & uq.yaml.FLOW != b.style & uq.yaml.FLOW || !k.same_props(t, s, old, new) { return false }
+    let x: u32 = a.child
+    let y: u32 = b.child
+    while x != 0 && y != 0 {
+        if !k.is_untouched(t, s, x, y, depth + 1) { return false }
+        x = k.node(x).next
+        y = t.nodes[y].next
+    }
+    x == y
+}
+
+/// Edits for an entry that was there before. When there are none that fit it is printed again, but only this entry.
+pub fn Keep.entry(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], items: Vec<Item>, i: u64, f: Fresh, flow: bool) fails { NoWay } {
+    let x: Item = items[i]
+    let mark: u64 = k.edits.len()
+    let come: u64 = k.come
+    let done: bool = try { k.value(mut t, s, x, f, flow)?; if !k.strip { k.entry_notes(t, s, x, f, flow)? }; true } catch { NoWay {} => false }
+    if done { return }
+    k.edits.truncate(mark)
+    k.come = come
+    if flow || !starts_line(s, x.at) { fail NoWay {} }
+    let from: u64 = k.head_start(t, s, x)?
+    let to: u64 = k.tail_end(t, s, x)?
+    let text: std.bytes.Bytes = k.print_entry(mut t, s, f, x.at - line_start(s, x.at))?
+    if to == 0 || s[to - 1] != '\n' { text.truncate(text.len() - 1) }
+    let put: uq.yaml.Text = k.put(text.view_of())
+    k.replace(s, from, to, put, VALUE)
+}
+
+pub fn Keep.value(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], x: Item, f: Fresh, flow: bool) fails { NoWay } {
+    if x.key != 0 && !k.same_leaf(t, s, x.key, f.key) {
+        if k.node(x.key).text.len == 0 || is_list(t.nodes[f.key]) || is_list(k.node(x.key)) { fail NoWay {} }
+        let name: uq.yaml.Text = k.print_key(mut t, s, f.key, flow)?
+        k.replace(s, k.node(x.key).pos.to_u64(), k.end(x.key), name, VALUE)
+    }
+    let a: uq.yaml.Node = k.node(x.val)
+    let b: uq.yaml.Node = t.nodes[f.val]
+    if is_list(a) && a.kind == b.kind && a.child != 0 && b.child != 0 && k.same_props(t, s, x.val, f.val) {
+        let was_flow: bool = a.style & uq.yaml.FLOW != 0
+        if was_flow && (flow || b.style & uq.yaml.FLOW != 0) {
+            let mark: u64 = k.edits.len()
+            let done: bool = try { k.flow(mut t, s, x.val, f.val)?; true } catch { NoWay {} => false }
+            if done { return }
+            k.edits.truncate(mark)
+        } else if !was_flow && b.style & uq.yaml.FLOW == 0 { k.block(mut t, s, x.val, f.val)?; return }
+    } else if !is_list(a) || a.child == 0 {
+        if k.same_leaf(t, s, x.val, f.val) && b.child == a.child { return }
+        if a.kind is .Alias && k.same_leaf(t, s, x.val, f.val) { return }
+        if is_list(a) && a.kind == b.kind && b.child == 0 && k.same_props(t, s, x.val, f.val) { return }
+    }
+    if x.key != 0 && is_block(a) && is_block(b) && a.kind == b.kind && skip_props(s, a.pos.to_u64()) == a.pos.to_u64() {
+        // a new tag or anchor
+        let all: std.bytes.Bytes = k.print_value(mut t, s, f.val, x)?
+        let text: uq.yaml.Text = k.put(all.view_range(0, std.bytes.find_byte(all.view_of(), 0, all.len(), '\n')))
+        k.replace(s, x.sign + 1, x.sign + 1, text, VALUE)
+        k.block(mut t, s, x.val, f.val)?
+        return
+    }
+    if flow { k.replace_flow(mut t, s, x, f.val)? } else { k.replace_block(mut t, s, x, f.val)? }
+}
+
+/// Puts another value behind a `:` or `-`.
+pub fn Keep.replace_block(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], x: Item, new: u32) fails { NoWay } {
+    let a: uq.yaml.Node = k.node(x.val)
+    let from: u64 = x.sign + 1
+    let map: bool = x.key != 0
+    let body: std.bytes.Bytes = k.print_value(mut t, s, new, x)?
+    let b: [u8] = body.view_of()
+    let nl: u64 = std.bytes.find_byte(b, 0, b.len, '\n')
+    if is_block(a) {
+        let to: u64 = k.last_byte(s, x.stop, k.inner_feet(t, s, x.val))?
+        if !k.strip && k.mark_in(from, line_end(s, from)) is .Some(_) { fail NoWay {} }
+        let text: uq.yaml.Text = k.put(b)
+        k.replace(s, from, to, text, VALUE)
+        return
+    }
+    let empty: bool = a.pos.to_u64() == k.end(x.val)
+    if map && is_block(t.nodes[new]) {
+        // the lines go below the comment that is there
+        let text: uq.yaml.Text = k.put(b[0..nl])
+        k.replace(s, from, x.stop, text, VALUE)
+        let end: u64 = line_end(s, x.stop)
+        let rest: uq.yaml.Text = k.put(b[nl..b.len])
+        k.replace(s, end, end, rest, BELOW)
+        return
+    }
+    if nl < b.len && k.mark_in(from, line_end(s, x.stop)) is .Some(_) { fail NoWay {} }
+    if !empty && b.len > 0 && b[0] == ' ' && a.pos.to_u64() > from && skip_blanks(s, from) == a.pos.to_u64() {
+        let text: uq.yaml.Text = k.put(b[1..b.len])
+        k.replace(s, a.pos.to_u64(), x.stop, text, VALUE)
+        return
+    }
+    let text: uq.yaml.Text = k.put(b)
+    k.replace(s, from, x.stop, text, VALUE)
+}
+
+/// Removes the entries that are not in `kept`.
+pub fn Keep.drop_items(mut k: Keep, t: uq.yaml.Tree, s: [u8], items: Vec<Item>, kept: Vec<bool>) fails { NoWay } {
+    let i: u64 = 0
+    while i < items.len() {
+        if kept[i] { i += 1; continue }
+        let j: u64 = i
+        while j + 1 < items.len() && !kept[j + 1] { j += 1 }
+        if j + 1 < items.len() {
+            if starts_line(s, items[i].at) { k.remove(k.head_start(t, s, items[i])?, k.head_start(t, s, items[j + 1])?) } else {
+                if k.head_start(t, s, items[j + 1])? != line_start(s, items[j + 1].at) { fail NoWay {} }
+                k.remove(items[i].at, items[j + 1].at)
+            }
+        } else { k.remove(k.tail_end(t, s, items[i - 1])?, k.tail_end(t, s, items[j])?) }
+        i = j + 1
+    }
+}
+
+/// Entries in another order: all lines are written again, each entry as it was.
+pub fn Keep.reorder(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], items: Vec<Item>, fresh: Vec<Fresh>, col: u64) fails { NoWay } {
+    let behind: bool = !starts_line(s, items[0].at)
+    let start: u64 = if behind { items[0].at } else { k.head_start(t, s, items[0])? }
+    let stop: u64 = k.tail_end(t, s, items[items.len() - 1])?
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..fresh.len() {
+        if i > 0 {
+            // empty lines stay where they were
+            if out.len() > 0 && out.byte(out.len() - 1) != '\n' { out.push_byte('\n') }
+            if i < items.len() {
+                let gap: u64 = k.tail_end(t, s, items[i - 1])?
+                if has_empty_line(s, gap, k.head_start(t, s, items[i])?) { out.push_byte('\n') }
+            }
+        }
+        if fresh[i].from is .Some(j) {
+            let mark: u64 = k.edits.len()
+            k.entry(mut t, s, items, j, fresh[i], false)?
+            let at: u64 = items[0].at
+            if j > 0 || !behind { at = k.head_start(t, s, items[j])? } else { for _ in 0..col { out.push_byte(' ') } }
+            k.apply(s, at, k.tail_end(t, s, items[j])?, mark, mut out)?
+        } else { let text: std.bytes.Bytes = k.print_entry(mut t, s, fresh[i], col)?; out.push_bytes(text.view_of()) }
+        if i == 0 && behind {
+            let b: [u8] = out.view_of()
+            if skip_blanks(b, 0) != col || b[col] == '#' { fail NoWay {} }
+            let rest: std.bytes.Bytes = std.bytes.Bytes.new()
+            rest.push_bytes(b[col..b.len])
+            out = move rest
+        }
+    }
+    let ends: bool = stop > 0 && s[stop - 1] == '\n'
+    let has: bool = out.len() > 0 && out.byte(out.len() - 1) == '\n'
+    if ends && !has { out.push_byte('\n') }
+    if !ends && has { out.truncate(out.len() - 1) }
+    let text: uq.yaml.Text = k.put(out.view_of())
+    k.replace(s, start, stop, text, VALUE)
+}

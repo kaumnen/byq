@@ -12,13 +12,14 @@ Usage:
 
 Examples:
   uq '.stuff' file.yml                          print the node \"stuff\"
-  uq -i '.stuff = \"foo\"' file.yml               change a file in place
+  uq -i '.stuff = \"foo\"' file.yml               change a file in place, the rest stays as it is
   uq -o json file.yml                           YAML to JSON
   cat file.yml | uq '.a.b'                      read from a pipe
   uq -n '.a.b = \"cat\"'                          make a new document
 
 Flags:
-  -i, --inplace                       write the result back to the first file
+  -i, --inplace                       write the result back to the first file, in YAML only what changed
+      --reformat                      with -i, print the whole file again, also what -P, -I and -c do
   -n, --null-input                    don't read any input
   -p, --input-format FORMAT           yaml, kyaml, json, xml, toml, ini, lua, props, csv, tsv, base64, base64url
                                       or uri, by default what the name of the first file says

@@ -100,6 +100,16 @@ pub struct Parser {
     priv root: u32 = 0
     priv directives: Vec<Directive> = []
     priv anchors: Map<str, u32>
+
+    /// fill `ends` and `marks`, for edits that keep the rest of the file
+    pub spans: bool = false
+    /// where the text of a node ends, for the nodes of this document from `ends_from` on
+    pub ends: Vec<u32> = []
+    pub ends_from: u32 = 0
+    /// where the `---` or directives of this document are, `NO_POS` when it has none
+    pub doc_at: u32 = NO_POS
+    /// the comments of this document, one for each line
+    pub marks: Vec<Text> = []
 }
 
 @cold
