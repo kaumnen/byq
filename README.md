@@ -59,10 +59,10 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 
 `uq --help` lists all flags. The docs have the rest:
 
-- [Expressions](docs/expressions.md): how to read, filter and change things
-- [Operators](docs/operators.md): everything an expression can use
-- [Formats](docs/formats.md): YAML, JSON, XML, TOML, INI, CSV and the others
-- [Recipes](docs/recipes.md): ready to copy
+- [Expressions](https://uq.kaumnen.com/docs/expressions/): how to read, filter and change things
+- [Operators](https://uq.kaumnen.com/docs/operators/): everything an expression can use
+- [Formats](https://uq.kaumnen.com/docs/formats/): YAML, JSON, XML, TOML, INI, CSV and the others
+- [Recipes](https://uq.kaumnen.com/docs/recipes/): ready to copy
 
 ## Comparison
 

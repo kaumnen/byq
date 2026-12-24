@@ -4,7 +4,7 @@ namespace uq
 pub const VERSION: str = "uq 0.1.1\n"
 
 pub const HELP: str = "uq reads, changes and converts YAML, JSON, XML, TOML, INI, Lua, properties, CSV and TSV.
-The docs are at https://github.com/kaumnen/uq/tree/main/docs
+The docs are at https://uq.kaumnen.com/docs/
 
 Usage:
   uq [flags] [expression] [file]...
