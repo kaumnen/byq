@@ -13,6 +13,10 @@ defaults:
   run:
     shell: bash
 
+# new tests only when started by hand, a push gets the same ones every time
+env:
+  SEED: ${{ github.event_name == 'workflow_dispatch' && github.run_number || 1 }}
+
 jobs:
   test:
     runs-on: ubuntu-26.04
@@ -39,7 +43,7 @@ jobs:
       - name: let terraform, jq, xmllint, lua, java and others read what it writes
         run: |
           sudo apt-get update -q && sudo apt-get install -yq libxml2-utils lua5.4
-          python3 tests/valid.py ./uq --all "$GITHUB_RUN_NUMBER"
+          python3 tests/valid.py ./uq --all "$SEED"
       - name: talk to uq mcp, by hand and with the official client
         run: |
           python3 tests/mcp.py ./uq
@@ -48,13 +52,13 @@ jobs:
         run: python3 tests/docs.py ./uq
       - name: check that -i changes only what it has to
         # started by hand it tries new edits
-        run: python3 tests/keep.py ./uq 60 ${{ github.event_name == 'workflow_dispatch' && github.run_number || 1 }}
+        run: python3 tests/keep.py ./uq 60 "$SEED"
       - name: compare on mutated yaml
-        run: python3 tests/fuzz.py ./uq 60 "$GITHUB_RUN_NUMBER"
+        run: python3 tests/fuzz.py ./uq 60 "$SEED"
       - name: compare on random expressions
-        run: python3 tests/fuzz_query.py ./uq 60 "$GITHUB_RUN_NUMBER"
+        run: python3 tests/fuzz_query.py ./uq 60 "$SEED"
       - name: compare on mutated files of other formats
-        run: python3 tests/fuzz_formats.py ./uq 60 "$GITHUB_RUN_NUMBER"
+        run: python3 tests/fuzz_formats.py ./uq 60 "$SEED"
       - name: read HCL and write it again
         run: python3 tests/hcl.py ./uq
       - name: put it where the action looks for it
@@ -90,9 +94,9 @@ jobs:
           python3 tests/run.py ./uq.exe
           python3 tests/files.py ./uq.exe
           python3 tests/keep.py ./uq.exe 20 1
-          python3 tests/fuzz.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"
-          python3 tests/fuzz_query.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"
-          python3 tests/fuzz_formats.py ./uq.exe 20 "$GITHUB_RUN_NUMBER"
+          python3 tests/fuzz.py ./uq.exe 20 "$SEED"
+          python3 tests/fuzz_query.py ./uq.exe 20 "$SEED"
+          python3 tests/fuzz_formats.py ./uq.exe 20 "$SEED"
       - name: it needs nothing that is not in windows
         run: |
           "$PROGRAMFILES/LLVM/bin/llvm-readobj" --coff-imports uq.exe | tee needs.txt

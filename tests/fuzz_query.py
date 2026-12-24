@@ -600,12 +600,14 @@ with open(os.path.join(os.path.dirname(HERE), "src", "query", "words.blood"), en
 WORD = re.compile("|".join([*WORDS, "if|then|elif|else|end|c", "(?i:true|false|null)"]))
 # yq writes a row with one empty cell as an empty line and can't read it again
 LOST_ROW = re.compile(r"(@[ct]sv\b|to_[ct]sv).*(@[ct]svd|from_[ct]sv)", re.S)
+# `[{}, {}] | .[] | key | [del(.)]` gives 0 for both in yq
+DELETED_KEY = re.compile(r"\bkey\b.*\bdel\(\s*\.\s*\)", re.S)
 
 
 def on_purpose(expr):
     """whether uq reads it differently from yq on purpose"""
     inner = [m[0][1:-1].replace('\\"', '"') for m in re.finditer(STRING, expr)] if "eval" in expr else []
-    if any(map(DIFFERENT.search, [expr, *inner])):
+    if any(map(DIFFERENT.search, [expr, *inner])) or DELETED_KEY.search(expr):
         return True
     # `keysdel` is not `keys` and `del`
     words = re.findall(r"(?<![\w.$@*+?-])[A-Za-z_]\w*", re.sub(STRING, '""', expr))

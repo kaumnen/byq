@@ -62,9 +62,9 @@ jobs:
           python3 tests/run.py ./uq
           python3 tests/files.py ./uq
           python3 tests/keep.py ./uq 20 1
-          python3 tests/fuzz.py ./uq 20 "$GITHUB_RUN_NUMBER"
-          python3 tests/fuzz_query.py ./uq 20 "$GITHUB_RUN_NUMBER"
-          python3 tests/fuzz_formats.py ./uq 20 "$GITHUB_RUN_NUMBER"
+          python3 tests/fuzz.py ./uq 20 1
+          python3 tests/fuzz_query.py ./uq 20 1
+          python3 tests/fuzz_formats.py ./uq 20 1
       - name: run it on an old processor
         if: matrix.old
         run: |
