@@ -124,7 +124,10 @@ priv fn print_keys(t: uq.yaml.Tree, src: [u8], map: u32, signs: Signs, mut out: 
         let name: [u8] = t.bytes(src, t.nodes[k].text)
         let value: [u8] = t.bytes(src, t.nodes[v].text)
         let x: uq.yaml.Extra = t.extra(k)
-        let note: std.bytes.Bytes = signs.behind(t, src, x.line, value_quote(value))
+        let quote: str = value_quote(value)
+        let note: std.bytes.Bytes = signs.behind(t, src, x.line, quote)
+        // else the next line would belong to the value
+        if quote == "" && note.len() == 0 && value.ends_with("\\") { quote = if has(value, '"') { "`" } else { "\"" } }
         if x.head.len > 0 {
             // else the first part would belong to the key before
             let b: [u8] = t.bytes(src, x.head)
@@ -136,7 +139,7 @@ priv fn print_keys(t: uq.yaml.Tree, src: [u8], map: u32, signs: Signs, mut out: 
         push_quoted(mut out, name, key_quote(name))
         while out.len() < from + width { out.push_byte(' ') }
         out.push_str(" = ")
-        push_quoted(mut out, value, value_quote(value))
+        push_quoted(mut out, value, quote)
         out.push_bytes(note.view_of())
         out.push_byte('\n')
         signs.push(t, src, x.foot, "", mut out)

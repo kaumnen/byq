@@ -6,6 +6,9 @@ test "prints ini" {
             "e = x\nf = 2\n\n[s]\na    = 1\nlong = \n\n[g]\n"
         assert converted(.Yaml, .Ini, "'a=b': 'c;d'\n'e`f': \"g\\nh\"\ni: ' j'\nk:\n") ==
             "`a=b`     = `c;d`\n\"\"\"e`f\"\"\" = \"\"\"g\nh\"\"\"\ni         = \" j\"\nk         = \n"
+        // without quotes the next line would be a part of the value
+        assert converted(.Yaml, .Ini, "a: 'C:\\b\\'\nb: '\"c\" \\'\n") == "a = \"C:\\b\\\"\nb = `\"c\" \\`\n"
+        assert converted(.Ini, .Ini, "[a]\nb = \"C:\\c\\\"\nd = 1\n") == "[a]\nb = \"C:\\c\\\"\nd = 1\n"
         assert converted(.Yaml, .Ini, "x") == "x\n"
         assert converted(.Yaml, .Ini, "[1]") == "bad"
         assert converted(.Yaml, .Ini, "'': 1") == "bad"
