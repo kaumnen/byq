@@ -146,6 +146,9 @@ select(has("K")) | yes
 
 # file, expression, result
 FILES = [
+    ("a:   1\nb: |\n    x", ".c = 1", "a:   1\nb: |-\n    x\nc: 1"),
+    ("a:\n    - b: >2 # c\n          x\n          y", '.a += {"b": 1}', "a:\n    - b: >2- # c\n          x\n          y\n    - b: 1"),
+    ("a: |\n    x\n---\nb:   |\n    x", ".c = 1", "a: |\n    x\nc: 1\n---\nb:   |-\n    x\nc: 1"),
     ("# x\nkind: A\na:   1\n---\n# y\nkind: B\nb:   2\n---\nkind: C\nc:   3\n", 'select(.kind != "B")', "# x\nkind: A\na:   1\n---\nkind: C\nc:   3\n"),
     ("# x\nkind: A\na:   1\n---\n# y\nkind: B\nb:   2\n---\nkind: C\nc:   3\n", 'select(.kind != "A")', "# y\nkind: B\nb:   2\n---\nkind: C\nc:   3\n"),
     ("---\nkind: A\na:   1\n---\nkind: B\nb:   2\n", 'select(.kind != "B")', "---\nkind: A\na:   1\n"),

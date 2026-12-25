@@ -209,12 +209,39 @@ pub fn Keep.finish(mut k: Keep, s: [u8], header: bool) -> Option<std.bytes.Bytes
         k.notes = add(take(k.notes, k.gone), k.come)
     }
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len + k.text.len())
+    let full: bool = s.len == 0 || s[s.len - 1] == '\n'
+    let open: u64 = if full { NOWHERE } else { k.open_block(s) }
+    let edits: Vec<Edit> = if open == NOWHERE { [] } else { k.edits.clone() }
     try { k.apply(s, 0, s.len, 0, mut out)? } catch { NoWay {} => return .None }
     if k.is_right(out.view_of(), header) { return .Some(move out) }
-    if s.len == 0 || s[s.len - 1] == '\n' { return .None }
+    if full { return .None }
     // a text block at the end needs it
     out.push_byte('\n')
+    if k.is_right(out.view_of(), header) { return .Some(move out) }
+    if open == NOWHERE { return .None }
+    // the text of one that was there has none, also with something below it
+    k.edits = move edits
+    let text: uq.yaml.Text = k.put("-")
+    k.edits.push(Edit { at: open, end: open, text: text, rank: VALUE })
+    out.clear()
+    try { k.apply(s, 0, s.len, 0, mut out)? } catch { NoWay {} => return .None }
     if k.is_right(out.view_of(), header) { .Some(move out) } else { .None }
+}
+
+/// Behind the `|` or `>` of the last text block, `NOWHERE` when there is none or it has a `-` or `+`.
+priv fn Keep.open_block(k: Keep, s: [u8]) -> u64 {
+    let at: u64 = NOWHERE
+    for i in 0..k.b.nodes.len() {
+        let n: uq.yaml.Node = k.b.nodes[i]
+        if n.pos >= uq.yaml.FAR_POS || is_list(n) || n.style & (uq.yaml.LITERAL | uq.yaml.FOLDED) == 0 { continue }
+        if at == NOWHERE || n.pos.to_u64() > at { at = n.pos.to_u64() }
+    }
+    if at == NOWHERE { return at }
+    at = skip_props(s, at)
+    if at >= s.len || s[at] != '|' && s[at] != '>' { return NOWHERE }
+    at += 1
+    while at < s.len && s[at] >= '1' && s[at] <= '9' { at += 1 }
+    if at < s.len && (s[at] == '-' || s[at] == '+') { NOWHERE } else { at }
 }
 
 /// Removes the documents that are left out.
