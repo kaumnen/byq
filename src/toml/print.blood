@@ -7,6 +7,8 @@ priv struct Printer {
     priv path: std.bytes.Bytes
     /// the next header gets an empty line before it
     priv gap: bool = false
+    /// single quotes where that is possible
+    priv single: bool = false
     priv depth: u32 = 0
 }
 
@@ -32,7 +34,7 @@ priv fn is_map(t: uq.yaml.Tree, id: u32) -> bool { t.nodes[id].kind is .Map }
 @inline
 priv fn is_inline(t: uq.yaml.Tree, id: u32) -> bool { t.nodes[id].style & uq.yaml.BLOCK == uq.yaml.INLINE }
 
-priv fn tag_of(t: uq.yaml.Tree, src: [u8], n: uq.yaml.Node) -> u16 {
+pub fn tag_of(t: uq.yaml.Tree, src: [u8], n: uq.yaml.Node) -> u16 {
     if n.tag == uq.yaml.TAG_AUTO { uq.yaml.resolve(t.bytes(src, n.text)) } else { n.tag }
 }
 
@@ -43,7 +45,7 @@ priv fn is_null(t: uq.yaml.Tree, src: [u8], id: u32) -> bool {
 }
 
 /// An array that has only maps. With `strict` none of them may be an inline table.
-priv fn has_tables(t: uq.yaml.Tree, id: u32, strict: bool) -> bool {
+pub fn has_tables(t: uq.yaml.Tree, id: u32, strict: bool) -> bool {
     let k: u32 = t.nodes[id].child
     if k == 0 || !(t.nodes[id].kind is .Seq) { return false }
     while k != 0 {
@@ -54,7 +56,7 @@ priv fn has_tables(t: uq.yaml.Tree, id: u32, strict: bool) -> bool {
 }
 
 /// Goes after its key and not below a header.
-priv fn is_plain(t: uq.yaml.Tree, id: u32) -> bool {
+pub fn is_plain(t: uq.yaml.Tree, id: u32) -> bool {
     if is_map(t, id) { is_inline(t, id) } else { !has_tables(t, id, true) }
 }
 
@@ -215,7 +217,8 @@ priv fn Printer.value(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut o
     if n.kind is .Scalar {
         let b: [u8] = t.bytes(src, n.text)
         let tag: u16 = tag_of(t, src, n)
-        if tag == uq.yaml.TAG_STR { p.quoter.push(mut out, b) }
+        if tag == uq.yaml.TAG_STR && p.single && fits_single(b) { out.push_byte('\''); out.push_bytes(b); out.push_byte('\'') }
+        else if tag == uq.yaml.TAG_STR { p.quoter.push(mut out, b) }
         else if tag == uq.yaml.TAG_NULL { out.push_str("\"\"") }
         else { out.push_bytes(b) }
         return
@@ -261,4 +264,50 @@ priv fn push_comment(t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Byt
         out.push_byte('\n')
         at = end + 1
     }
+}
+
+// Parts of a file.
+
+/// Any value in one line. With `single` text gets single quotes where that is possible.
+pub fn emit_value(t: uq.yaml.Tree, src: [u8], id: u32, single: bool, mut out: std.bytes.Bytes) fails { uq.Unsupported } {
+    let p: Printer = Printer { quoter: uq.Quoter.new(), path: std.bytes.Bytes.new(), single: single }
+    p.value(t, src, id, mut out)?
+}
+
+pub fn emit_key(b: [u8], mut out: std.bytes.Bytes) {
+    let q: uq.Quoter = uq.Quoter.new()
+    push_key(mut q, b, mut out)
+}
+
+/// A comment, every line of it gets a `#`.
+pub fn emit_comment(t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) { push_comment(t, src, id, mut out) }
+
+/// A map or a list of maps below headers that start with `path`.
+pub fn emit_table(t: uq.yaml.Tree, src: [u8], id: u32, path: [u8], mut out: std.bytes.Bytes) fails { uq.Unsupported } {
+    let p: Printer = Printer { quoter: uq.Quoter.new(), path: std.bytes.Bytes.new() }
+    p.path.push_bytes(path)
+    if is_map(t, id) { return p.table(t, src, id, mut out)? }
+    let k: u32 = t.nodes[id].child
+    while k != 0 {
+        if out.len() > 0 { out.push_byte('\n') }
+        emit_item(t, src, k, path, mut out)?
+        k = t.nodes[k].next
+    }
+}
+
+/// One item of such a list.
+pub fn emit_item(t: uq.yaml.Tree, src: [u8], id: u32, path: [u8], mut out: std.bytes.Bytes) fails { uq.Unsupported } {
+    let p: Printer = Printer { quoter: uq.Quoter.new(), path: std.bytes.Bytes.new() }
+    p.path.push_bytes(path)
+    push_comment(t, src, id, mut out)
+    out.push_str("[[")
+    out.push_bytes(path)
+    out.push_str("]]\n")
+    p.body(t, src, id, mut out)?
+}
+
+/// Can `b` be in single quotes?
+priv fn fits_single(b: [u8]) -> bool {
+    for c in b { if c == '\'' || c == 0x7f || (c < 0x20 && c != '\t') { return false } }
+    true
 }

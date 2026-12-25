@@ -1,0 +1,43 @@
+namespace uq
+
+/// `file` with the data of `want` and all else as it is, "no way" when that is not possible.
+priv fn toml_edited(file: str, want: str) -> str needs { World } {
+    let old: Eval = Eval.new()
+    let new: Eval = Eval.new()
+    let back: Eval = Eval.new()
+    try {
+        let a: u32 = read_toml(mut old, file)?
+        let b: u32 = read_toml(mut new, want)?
+        // nothing in `new` is a node of `old`
+        let far: u32 = new.t.nodes.len().to_u32()
+        let x: keep.Toml = keep.Toml.new(std.bytes.of_str(file), std.mem.replace(mut old.t, yaml.Tree.new()), a, far
+            std.mem.replace(mut new.t, yaml.Tree.new()), std.mem.take(mut new.src), b, "")
+        let out: str = std.text.from_utf8_lossy(x.edited()?.view_of())
+        let c: u32 = read_toml(mut back, out)?
+        if x.is_right(out, back.t, c) { out } else { "wrong" }
+    } catch {
+        Bad { .. } => "bad"
+        Unsupported { .. } => "bad"
+        keep.NoWay {} => "no way"
+    }
+}
+
+test "toml edits keep the rest" {
+    provide { Sealed } {
+        assert toml_edited("a  =  1 # b\nc=[ 1,2 ]\n", "a = 2 # b\nc = [1, 2, 3]\n") == "a  =  2 # b\nc=[ 1,2,3 ]\n"
+        assert toml_edited("a = 'x'\n", "a = \"y\"\n") == "a = 'y'\n"
+        assert toml_edited("a = 'x'\n", "a = \"it's\"\n") == "a = \"it's\"\n"
+        assert toml_edited("a = [\n  1, # b\n  2,\n]\n", "a = [\n  # b\n  2,\n]\n") == "a = [\n  2,\n]\n"
+        assert toml_edited("[a]\nb  = 1\n\n[c]\nd = 1\n", "[a]\nb = 1\ne = 2\n[c]\nd = 1\n") == "[a]\nb  = 1\ne  = 2\n\n[c]\nd = 1\n"
+        assert toml_edited("[a]\nb  = 1\n\n[c]\nd = 1\n", "[c]\nd = 1\n") == "[c]\nd = 1\n"
+        assert toml_edited("a  = 1\r\nb = 2", "a = 1\nb = 3\n") == "a  = 1\r\nb = 3"
+    }
+}
+
+test "toml files with keys that are there twice are printed as a whole" {
+    provide { Sealed } {
+        assert toml_edited("a = 1\na = 2\n", "a = 3\n") == "no way"
+        assert toml_edited("[a]\nb = 1\n[a]\nc = 2\n", "[a]\nb = 2\n") == "no way"
+        assert toml_edited("a = 1\n[a.b]\nc = 2\n", "a = 3\n") == "no way"
+    }
+}

@@ -1,0 +1,417 @@
+/// Edits in the values of TOML files: arrays, inline tables and text.
+namespace uq.keep
+
+/// An item of an array or a pair of an inline table as it is in the file.
+@derive(Copy)
+priv struct Cell {
+    priv at: u64
+    priv end: u64
+    /// the value, `at` is where its key starts
+    priv val: u32
+    /// the comma behind it or 0, and what comes after both
+    priv comma: u64
+    priv after: u64
+    /// nothing else but a comment is on its lines
+    priv alone: bool
+}
+
+/// What a new item is made of.
+priv struct Piece {
+    /// comment lines
+    priv above: std.bytes.Bytes
+    priv text: std.bytes.Bytes
+    /// the comment behind it
+    priv note: std.bytes.Bytes
+}
+
+priv fn toml_has_break(s: [u8], from: u64, to: u64) -> bool { from < to && std.bytes.find_byte(s, from, to, '\n') < to }
+
+/// Edits for a value, or all of it again when there are none that fit.
+pub fn TomlEdits.value(mut d: TomlEdits, x: Toml, id: u32, old: u32, new: u32) fails { NoWay } {
+    let notes: bool = !d.strip && is_list(x.old.nodes[old])
+    if toml_alike(x.old, x.s, old, x.new, x.src, new, notes, 0) { return }
+    let v: uq.yaml.Node = x.lay.nodes[id]
+    let from: u64 = v.pos.to_u64()
+    let to: u64 = x.spans.ends[id.to_u64()]
+    if is_list(v) && v.kind == x.old.nodes[old].kind && v.kind == x.new.nodes[new].kind {
+        let mark: (u64, u64, u64, u32) = (d.k.edits.len(), d.cuts.len(), d.notes, d.depth)
+        let done: bool = try { d.cells(x, id, old, new)?; true } catch { NoWay {} => false }
+        if done { return }
+        d.k.edits.truncate(mark.0)
+        d.cuts.truncate(mark.1)
+        d.notes = mark.2
+        d.depth = mark.3
+    }
+    d.notes = take(d.notes, x.marks(from, to))
+    let line: u64 = std.num.max(line_start(x.s, from), x.start)
+    let text: std.bytes.Bytes = d.value_text(x, new, id, x.is_single(id) ?? false, x.s.view_of()[line..skip_blanks(x.s, line)])?
+    let put: uq.yaml.Text = d.k.put(text.view_of())
+    d.k.replace(x.s, from, to, put, VALUE)
+}
+
+/// Does the first text in a value have single quotes? `.None` when there is no text in it.
+pub fn Toml.is_single(x: Toml, id: u32) -> Option<bool> {
+    let n: uq.yaml.Node = x.lay.nodes[id]
+    if !is_list(n) { return if n.tag == uq.yaml.TAG_STR { .Some(x.s[n.pos.to_u64()] == '\'') } else { .None } }
+    let c: u32 = n.child
+    while c != 0 {
+        let v: u32 = if n.kind is .Map { x.lay.nodes[c].next } else { c }
+        if x.is_single(v) is .Some(is) { return .Some(is) }
+        c = x.lay.nodes[v].next
+    }
+    .None
+}
+
+// Writing values.
+
+/// A value as text, written like the one in the file with number `like` when that is not 0.
+pub fn TomlEdits.value_text(mut d: TomlEdits, x: Toml, id: u32, like: u32, single: bool, indent: [u8]) -> std.bytes.Bytes fails { NoWay } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let n: uq.yaml.Node = x.new.nodes[id]
+    let from: u64 = if like == 0 { 0 } else { x.lay.nodes[like].pos.to_u64() }
+    let was: [u8] = x.s.view_of()[from..(if like == 0 { from } else { x.spans.ends[like.to_u64()] })]
+    if n.kind is .Seq && n.child != 0 {
+        let long: bool = was.len > 0 && was[0] == '[' && toml_has_break(was, 0, was.len)
+        let c: u32 = n.child
+        while c != 0 && !long { long = !d.strip && x.new.extra(c).head.len > 0; c = x.new.nodes[c].next }
+        if long { return d.long_array(x, id, like, single, indent)? }
+    }
+    if !is_list(n) && was.len >= 6 && uq.toml.tag_of(x.new, x.src, n) == uq.yaml.TAG_STR {
+        if (was[0] == '"' || was[0] == '\'') && was[1] == was[0] && was[2] == was[0] {
+            if d.long_text(x.new.bytes(x.src, n.text), was) is .Some(b) { return b }
+        }
+    }
+    emit_new(x, id, single, mut out)?
+    out
+}
+
+priv fn emit_new(x: Toml, id: u32, single: bool, mut out: std.bytes.Bytes) fails { NoWay } {
+    try { uq.toml.emit_value(x.new, x.src, id, single, mut out)? } catch { uq.Unsupported { .. } => fail NoWay {} }
+}
+
+/// Text over several lines with the quotes of `was`, if they can hold it.
+priv fn TomlEdits.long_text(d: TomlEdits, b: [u8], was: [u8]) -> Option<std.bytes.Bytes> {
+    if std.bytes.find_byte(b, 0, b.len, '\n') == b.len { return .None }
+    let quote: u8 = was[0]
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for _ in 0u32..3 { out.push_byte(quote) }
+    // a line break right behind the quotes is not part of the text
+    if was[3] == '\n' || was[3] == '\r' || b[0] == '\n' || b[0] == '\r' { out.push_byte('\n') }
+    let quotes: u64 = 0
+    for i in 0..b.len {
+        let c: u8 = b[i]
+        let lone: bool = c == '\n' && d.k.crlf && (i == 0 || b[i - 1] != '\r') || c == '\r' && (i + 1 == b.len || b[i + 1] != '\n')
+        if lone || c == 0x7f || c < 0x20 && c != '\n' && c != '\r' && c != '\t' { return .None }
+        quotes = if c == quote { quotes + 1 } else { 0 }
+        if c == quote && (quotes == 3 || i + 1 == b.len) || c == '\\' && quote == '"' {
+            if quote == '\'' { return .None }
+            out.push_byte('\\')
+            quotes = 0
+        }
+        out.push_byte(c)
+    }
+    for _ in 0u32..3 { out.push_byte(quote) }
+    .Some(out)
+}
+
+/// An array with every item on a line of its own.
+priv fn TomlEdits.long_array(mut d: TomlEdits, x: Toml, id: u32, like: u32, single: bool, indent: [u8]) -> std.bytes.Bytes fails { NoWay } {
+    let s: [u8] = x.s
+    let step: std.bytes.Bytes = std.bytes.Bytes.new()
+    step.push_bytes(indent)
+    step.push_str("  ")
+    let c: u32 = if like == 0 || !(x.lay.nodes[like].kind is .Seq) { 0 } else { x.lay.nodes[like].child }
+    if c != 0 && starts_line(s, x.lay.nodes[c].pos.to_u64()) {
+        let at: u64 = x.lay.nodes[c].pos.to_u64()
+        step.clear()
+        step.push_bytes(s[line_start(s, at)..at])
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("[\n")
+    let k: u32 = x.new.nodes[id].child
+    while k != 0 {
+        if !d.strip {
+            let head: std.bytes.Bytes = toml_note_lines(x.new, x.src, k, step.view_of())
+            d.notes = add(d.notes, sum_notes(head.view_of()))
+            out.push_bytes(head.view_of())
+        }
+        out.push_bytes(step.view_of())
+        emit_new(x, k, single, mut out)?
+        out.push_str(",\n")
+        k = x.new.nodes[k].next
+    }
+    out.push_bytes(indent)
+    out.push_byte(']')
+    out
+}
+
+// Between brackets.
+
+priv fn Toml.cells(x: Toml, id: u32) -> Vec<Cell> fails { NoWay } {
+    let s: [u8] = x.s
+    let n: uq.yaml.Node = x.lay.nodes[id]
+    let map: bool = n.kind is .Map
+    let out: Vec<Cell> = []
+    let c: u32 = n.child
+    while c != 0 {
+        let v: u32 = if map { x.lay.nodes[c].next } else { c }
+        // a pair with a dotted key has no entry
+        let at: u64 = if !map { x.lay.nodes[v].pos.to_u64() } else {
+            let e: uq.toml.Entry = x.spans.inner.lookup(v) ?? fail NoWay {}
+            e.at
+        }
+        let end: u64 = x.spans.ends[v.to_u64()]
+        let i: u64 = end
+        loop {
+            while blank(s[i]) || s[i] == '\n' || s[i] == '\r' { i += 1 }
+            if s[i] != '#' { break }
+            i = line_end(s, i)
+        }
+        let comma: u64 = if s[i] == ',' { i } else { 0 }
+        if comma != 0 && toml_has_break(s, end, comma) { fail NoWay {} }
+        let after: u64 = if comma != 0 { comma + 1 } else { end }
+        let rest: u64 = skip_blanks(s, after)
+        let alone: bool = starts_line(s, at) && (rest >= line_end(s, after) || s[rest] == '#')
+        out.push(Cell { at: at, end: end, val: v, comma: comma, after: after, alone: alone })
+        c = x.lay.nodes[v].next
+    }
+    out
+}
+
+/// The first comment line right above a cell.
+priv fn Toml.cell_head(x: Toml, id: u32, cells: Vec<Cell>, i: u64) -> u64 {
+    let low: u64 = if i == 0 { x.lay.nodes[id].pos.to_u64() } else { cells[i - 1].after }
+    note_start(x.s, line_start(x.s, cells[i].at), next_line(x.s, low))
+}
+
+priv fn TomlEdits.cells(mut d: TomlEdits, x: Toml, id: u32, old: u32, new: u32) fails { NoWay } {
+    d.depth += 1
+    if d.depth > DEEPEST { fail NoWay {} }
+    let map: bool = x.lay.nodes[id].kind is .Map
+    let cells: Vec<Cell> = x.cells(id)?
+    let a: Vec<Kid> = toml_kids(x.old, x.s, old)
+    let b: Vec<Kid> = toml_kids(x.new, x.src, new)
+    if a.len() != cells.len() { fail NoWay {} }
+    if a.len() == 0 { d.fill(x, id, b)?; d.depth -= 1; return }
+    if b.len() == 0 && d.clear(x, id, cells) { d.depth -= 1; return }
+    let from: Vec<u64> = if map { x.pair_keys(a, b) } else { x.pair_items(a, b)? }
+    let ids: Vec<u64> = []
+    let olds: Vec<u64> = []
+    for i in 0..b.len() { if from[i] != NOWHERE { ids.push(i); olds.push(from[i]) } }
+    let same: Vec<bool> = rising(olds)
+    let still: Vec<bool> = std.Vec.filled(b.len(), false)
+    let gone: Vec<bool> = std.Vec.filled(a.len(), true)
+    for k in 0..ids.len() { if same[k] { still[ids[k]] = true; gone[olds[k]] = false } }
+    // nothing is left to go by
+    if b.len() > 0 && !still.contains(true) { fail NoWay {} }
+    // all but the last one need a comma
+    let trail: bool = cells[cells.len() - 1].comma != 0
+    let after: u64 = NOWHERE
+    let i: u64 = 0
+    while i < b.len() {
+        if still[i] {
+            let j: u64 = from[i]
+            d.cell(x, id, cells, j, a[j], b[i])?
+            let c: Cell = cells[j]
+            let wants: bool = trail || i + 1 < b.len()
+            if wants && c.comma == 0 { let put: uq.yaml.Text = d.k.put(","); d.k.edits.push(Edit { at: c.end, end: c.end, text: put, rank: NEW }) }
+            if !wants && c.comma != 0 { d.k.remove(c.comma, c.comma + 1) }
+            after = j
+            i += 1
+            continue
+        }
+        let pieces: Vec<Piece> = []
+        while i < b.len() && !still[i] {
+            pieces.push(if from[i] != NOWHERE { d.moved_piece(x, id, cells, from[i], a[from[i]], b[i])? } else { d.new_piece(x, id, cells, b[i])? })
+            i += 1
+        }
+        d.add_pieces(x, id, cells, after, if i < b.len() { from[i] } else { NOWHERE }, pieces, trail)?
+    }
+    d.drop_cells(x, id, cells, gone)?
+    d.depth -= 1
+}
+
+/// Edits for an item that stays.
+priv fn TomlEdits.cell(mut d: TomlEdits, x: Toml, id: u32, cells: Vec<Cell>, i: u64, old: Kid, new: Kid) fails { NoWay } {
+    let c: Cell = cells[i]
+    if new.key != 0 {
+        let name: [u8] = x.new.bytes(x.src, x.new.nodes[new.key].text)
+        if !name.eq(x.old.bytes(x.s, x.old.nodes[old.key].text)) {
+            let out: std.bytes.Bytes = std.bytes.Bytes.new()
+            uq.toml.emit_key(name, mut out)
+            let e: uq.toml.Entry = x.spans.inner.lookup(c.val) ?? fail NoWay {}
+            let put: uq.yaml.Text = d.k.put(out.view_of())
+            d.k.replace(x.s, e.at, x.spans.names[e.from].end, put, VALUE)
+        }
+    } else if !d.strip && !x.old.bytes(x.s, x.old.extra(old.val).head).eq(x.new.bytes(x.src, x.new.extra(new.val).head)) {
+        d.cell_note(x, if i == 0 { x.lay.nodes[id].pos.to_u64() } else { cells[i - 1].after }, c, old.val, new.val)?
+    }
+    d.value(x, c.val, old.val, new.val)?
+}
+
+/// The comment of an item: the first one between `from` and it, also when that is behind the item before it.
+priv fn TomlEdits.cell_note(mut d: TomlEdits, x: Toml, from: u64, c: Cell, old: u32, new: u32) fails { NoWay } {
+    let line: u64 = line_start(x.s, c.at)
+    let text: std.bytes.Bytes = toml_note_lines(x.new, x.src, new, x.s.view_of()[line..c.at])
+    if text.len() > 0 && !c.alone { fail NoWay {} }
+    let was: u64 = sum_notes(x.old.bytes(x.s, x.old.extra(old).head))
+    d.notes = add(d.notes, sum_notes(text.view_of()))
+    if x.count_marks(from, c.at) == 0 {
+        if was != 0 { fail NoWay {} }
+        d.insert(x, line, text.view_of(), NOTE)
+        return
+    }
+    let m: uq.yaml.Text = x.spans.comments[x.mark_from(from)]
+    let at: u64 = m.at.to_u64()
+    if x.marks(at, at + 1) != was { fail NoWay {} }
+    if starts_line(x.s, at) {
+        d.cut(x, line_start(x.s, at), next_line(x.s, at))
+        d.insert(x, line_start(x.s, at), text.view_of(), NEW)
+    } else if text.len() == 0 { d.cut_inside(x, trim_left(x.s, at), mark_end(m)) }
+    else { d.insert(x, line, text.view_of(), NOTE) }
+}
+
+priv fn TomlEdits.new_piece(mut d: TomlEdits, x: Toml, id: u32, cells: Vec<Cell>, new: Kid) -> Piece fails { NoWay } {
+    let p: Piece = Piece { above: std.bytes.Bytes.new(), text: std.bytes.Bytes.new(), note: std.bytes.Bytes.new() }
+    if new.key != 0 {
+        uq.toml.emit_key(x.new.bytes(x.src, x.new.nodes[new.key].text), mut p.text)
+        let wide: bool = true
+        if cells.len() > 0 {
+            let e: uq.toml.Entry = x.spans.inner.lookup(cells[0].val) ?? fail NoWay {}
+            wide = x.s[x.spans.names[e.from].end] != '='
+        }
+        p.text.push_str(if wide { " = " } else { "=" })
+    } else {
+        let indent: [u8] = if cells.len() > 0 { x.s.view_of()[line_start(x.s, cells[0].at)..cells[0].at] } else { x.s.view_of()[0..0] }
+        uq.toml.emit_comment(x.new, x.src, new.val, mut p.above)
+        d.notes = add(d.notes, sum_notes(p.above.view_of()))
+        p.above = indented(p.above.view_of(), indent)
+    }
+    emit_new(x, new.val, x.is_single(id) ?? false, mut p.text)?
+    p
+}
+
+/// An item that goes to another place, as it is in the file and with its comments.
+priv fn TomlEdits.moved_piece(mut d: TomlEdits, x: Toml, id: u32, cells: Vec<Cell>, i: u64, old: Kid, new: Kid) -> Piece fails { NoWay } {
+    let c: Cell = cells[i]
+    let p: Piece = Piece { above: std.bytes.Bytes.new(), text: std.bytes.Bytes.new(), note: std.bytes.Bytes.new() }
+    let edits: u64 = d.k.edits.len()
+    let cuts: u64 = d.cuts.len()
+    // the comment that was read with it can be the one behind the item before it
+    if new.key == 0 && !toml_alike(x.old, x.s, old.val, x.new, x.src, new.val, true, 0) && !d.strip { fail NoWay {} }
+    if new.key != 0 { d.cell(x, id, cells, i, old, new)? }
+    d.settle(x, cuts, edits)
+    d.k.apply(x.s, c.at, c.end, edits, mut p.text)?
+    if !c.alone { return p }
+    let from: u64 = x.cell_head(id, cells, i)
+    let line: u64 = line_start(x.s, c.at)
+    let to: u64 = line_end(x.s, c.after)
+    p.above.push_bytes(x.s.view_of()[from..line])
+    p.note.push_bytes(x.s.view_of()[c.after..to])
+    d.notes = add(d.notes, add(x.marks(from, line), x.marks(c.after, to)))
+    p
+}
+
+/// Puts items between cell `after` and cell `next`, either can be `NOWHERE`.
+priv fn TomlEdits.add_pieces(mut d: TomlEdits, x: Toml, id: u32, cells: Vec<Cell>, after: u64, next: u64
+    pieces: Vec<Piece>, trail: bool) fails { NoWay } {
+    let s: [u8] = x.s
+    let c: Cell = cells[if after != NOWHERE { after } else { next }]
+    let line: u64 = line_start(s, c.at)
+    let close: u64 = x.spans.ends[id.to_u64()] - 1
+    // the bracket is behind the last item
+    let hangs: bool = !c.alone && after != NOWHERE && after + 1 == cells.len() && after > 0 && starts_line(s, c.at)
+        && toml_has_break(s, cells[after - 1].end, c.at) && skip_blanks(s, c.after) == close
+    let n: u64 = cells.len()
+    let gap: [u8] = if n > 1 && cells[n - 2].comma + 1 == cells[n - 1].at { s[0..0] } else { " " }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..pieces.len() {
+        let comma: bool = trail || next != NOWHERE || i + 1 < pieces.len()
+        if !c.alone && pieces[i].above.len() + pieces[i].note.len() > 0 { fail NoWay {} }
+        if c.alone { out.push_bytes(pieces[i].above.view_of()); out.push_bytes(s[line..c.at]) }
+        else if hangs { out.push_byte('\n'); out.push_bytes(s[line..c.at]) }
+        else if after != NOWHERE { out.push_bytes(gap) }
+        out.push_bytes(pieces[i].text.view_of())
+        if comma { out.push_byte(',') }
+        if c.alone { out.push_bytes(pieces[i].note.view_of()); out.push_byte('\n') }
+        else if after == NOWHERE { out.push_bytes(gap) }
+    }
+    let at: u64 = if c.alone && after != NOWHERE { next_line(s, c.after) } else if c.alone { x.cell_head(id, cells, next) }
+        else if after != NOWHERE { c.after } else { c.at }
+    let put: uq.yaml.Text = d.k.put(out.view_of())
+    d.k.edits.push(Edit { at: at, end: at, text: put, rank: NOTE })
+}
+
+/// Removes items. Those next to each other on one line go together.
+priv fn TomlEdits.drop_cells(mut d: TomlEdits, x: Toml, id: u32, cells: Vec<Cell>, gone: Vec<bool>) fails { NoWay } {
+    let s: [u8] = x.s
+    let j: u64 = 0
+    while j < cells.len() {
+        if !gone[j] { j += 1; continue }
+        let i: u64 = j
+        while j + 1 < cells.len() && gone[j + 1] && !toml_has_break(s, cells[j].end, cells[j + 1].at) { j += 1 }
+        let first: Cell = cells[i]
+        let last: Cell = cells[j]
+        let next: u64 = j + 1
+        let near: bool = next < cells.len() && !toml_has_break(s, last.end, cells[next].at)
+        let rest: u64 = skip_blanks(s, last.after)
+        if starts_line(s, first.at) && !near && (rest >= line_end(s, last.after) || s[rest] == '#') {
+            d.cut(x, x.cell_head(id, cells, i), next_line(s, last.after))
+        } else if near { d.cut_inside(x, first.at, cells[next].at) }
+        else if i > 0 && !toml_has_break(s, cells[i - 1].end, first.at) { d.cut_inside(x, cells[i - 1].after, last.after) }
+        else if i > 0 && x.count_marks(cells[i - 1].after, first.at) == 0 { d.cut_inside(x, cells[i - 1].after, last.after) }
+        else if starts_line(s, first.at) { d.cut_inside(x, line_start(s, first.at), rest) }
+        else if next < cells.len() && x.count_marks(first.at, cells[next].at) == 0 { d.cut_inside(x, first.at, cells[next].at) }
+        else { fail NoWay {} }
+        j += 1
+    }
+}
+
+/// Removes all items, false when there are comments that stay.
+priv fn TomlEdits.clear(mut d: TomlEdits, x: Toml, id: u32, cells: Vec<Cell>) -> bool {
+    let from: u64 = x.lay.nodes[id].pos.to_u64() + 1
+    let to: u64 = x.spans.ends[id.to_u64()] - 1
+    let n: u64 = 0
+    for i in 0..cells.len() { if cells[i].alone { n += x.count_marks(x.cell_head(id, cells, i), next_line(x.s, cells[i].after)) } }
+    if n != x.count_marks(from, to) { return false }
+    d.cut_inside(x, from, to)
+    true
+}
+
+/// Puts items in empty brackets.
+priv fn TomlEdits.fill(mut d: TomlEdits, x: Toml, id: u32, b: Vec<Kid>) fails { NoWay } {
+    let s: [u8] = x.s
+    let from: u64 = x.lay.nodes[id].pos.to_u64() + 1
+    let to: u64 = x.spans.ends[id.to_u64()] - 1
+    let long: bool = toml_has_break(s, from, to)
+    if long && !starts_line(s, to) { fail NoWay {} }
+    let map: bool = x.lay.nodes[id].kind is .Map
+    let indent: std.bytes.Bytes = std.bytes.Bytes.new()
+    if long {
+        // as far in as the comments that are there
+        let m: u64 = x.mark_from(next_line(s, from))
+        let at: u64 = if m < x.spans.comments.len() { x.spans.comments[m].at.to_u64() } else { to }
+        if at < to { indent.push_bytes(s[line_start(s, at)..at]) } else { indent.push_bytes(s[line_start(s, to)..to]); indent.push_str("  ") }
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..b.len() {
+        let p: Piece = d.new_piece(x, id, [], b[i])?
+        if !long && p.above.len() > 0 { fail NoWay {} }
+        out.push_bytes(indented(p.above.view_of(), indent.view_of()).view_of())
+        out.push_bytes(indent.view_of())
+        out.push_bytes(p.text.view_of())
+        if long { out.push_str(",\n") } else if i + 1 < b.len() { out.push_str(", ") }
+    }
+    if long {
+        let at: u64 = line_start(s, to)
+        let put: uq.yaml.Text = d.k.put(out.view_of())
+        d.k.edits.push(Edit { at: at, end: at, text: put, rank: NOTE })
+        return
+    }
+    let all: std.bytes.Bytes = std.bytes.Bytes.new()
+    if map { all.push_byte(' ') }
+    all.push_bytes(out.view_of())
+    if map { all.push_byte(' ') }
+    let put: uq.yaml.Text = d.k.put(all.view_of())
+    d.k.replace(s, from, to, put, VALUE)
+}

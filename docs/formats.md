@@ -94,7 +94,7 @@ These print the whole file again:
 - expressions that turn a document into something else, like `.image` or `to_entries`
 - more than one file, except with `eval-all`
 
-JSON and HCL files work the same way. Lines that change in HCL get the layout of `terraform fmt`. Files in other formats are always printed as a whole.
+JSON, TOML and HCL files work the same way. Lines that change in HCL get the layout of `terraform fmt`. Files in other formats are always printed as a whole.
 
 ## KYAML
 
@@ -264,6 +264,41 @@ title = "shop"
 [db]
 host = "localhost"  # only for tests
 port = 5433
+```
+
+`-i` only changes what it has to. New lines get the quotes, the indentation and the commas of the lines around them.
+
+```toml pyproject.toml
+[project]
+name = "shop"
+dependencies = [
+    "httpx>=0.27", # api
+    "rich"
+]
+
+# checks
+[tool.ruff]
+line-length   = 100
+```
+
+```sh
+uq -i '.project.version = "1.0" | .project.dependencies += "attrs"' pyproject.toml
+cat pyproject.toml
+```
+
+```toml
+[project]
+name = "shop"
+dependencies = [
+    "httpx>=0.27", # api
+    "rich",
+    "attrs"
+]
+version = "1.0"
+
+# checks
+[tool.ruff]
+line-length   = 100
 ```
 
 ## HCL

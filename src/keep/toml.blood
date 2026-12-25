@@ -1,0 +1,407 @@
+/// Edits for TOML files.
+///
+/// The data from before the expression is compared with the data after it, and every difference becomes a small change of
+/// the text. `Toml` is what there is, `TomlEdits` what changes.
+namespace uq.keep
+
+@derive(Copy, Eq)
+pub enum SpotKind {
+    Pair
+    /// a map that only dotted keys make
+    Dotted
+    Table
+    /// tables in `[[ ]]`
+    List
+}
+
+/// A key of the file and all below it. The tables of a list have no key.
+@derive(Copy)
+pub struct Spot {
+    priv kind: SpotKind
+    /// the pair or the header, `NOWHERE` for a table without one
+    priv entry: u64 = NOWHERE
+    /// where in `names` its key is
+    priv name: u64 = NOWHERE
+    priv up: u32 = 0
+    priv child: u32 = 0
+    priv last_child: u32 = 0
+    priv next: u32 = 0
+    /// the first and last entry of all in it, and how many there are
+    priv first: u64 = NOWHERE
+    priv last: u64 = 0
+    priv count: u64 = 0
+}
+
+/// A key and its value, or an item.
+@derive(Copy)
+pub struct Kid {
+    priv key: u32 = 0
+    priv val: u32 = 0
+}
+
+pub struct Toml {
+    /// the text of the file, and where it starts behind a byte order mark
+    priv s: Vec<u8>
+    priv start: u64 = 0
+    /// its values and where they are
+    priv lay: uq.yaml.Tree
+    priv spans: uq.toml.Spans
+    /// the first one is the root
+    priv spots: Vec<Spot> = []
+    /// spots by the hash of their key
+    priv by_key: Map<u64, u32>
+    /// the data before the expression
+    priv old: uq.yaml.Tree
+    priv old_root: u32
+    /// what the root had as its number when the expression got it, the others are as far apart as in `old`
+    priv was_root: u32
+    /// and after it, with its text
+    priv new: uq.yaml.Tree
+    priv src: Vec<u8>
+    priv root: u32
+    /// the sum of the comments that the new text has to have
+    priv notes: u64 = 0
+    /// the expression is about all comments, also those that the data doesn't have
+    priv no_notes: bool = false
+}
+
+pub struct TomlEdits {
+    priv k: Keep
+    /// lines to remove
+    priv cuts: Vec<Row> = []
+    priv notes: u64 = 0
+    /// the expression removed all comments
+    priv strip: bool = false
+    priv depth: u32 = 0
+}
+
+/// `s` is the file, `old` what was read from it and `new` what the expression made of `was_root`, with its text in `src`.
+pub fn Toml.new(move s: Vec<u8>, move old: uq.yaml.Tree, old_root: u32, was_root: u32
+    move new: uq.yaml.Tree, move src: Vec<u8>, root: u32, expr: str) -> Toml {
+    let start: u64 = if std.bytes.starts_with(s, "\u{feff}") { 3 } else { 0 }
+    Toml {
+        s: s, start: start, lay: uq.yaml.Tree.new(), spans: uq.toml.Spans.new(), by_key: Map.new()
+        old: old, old_root: old_root, was_root: was_root, new: new, src: src, root: root
+        no_notes: expr.replace(" ", "").contains("...comments=\"\"")
+    }
+}
+
+/// The new text of the file. It still has to be read again, see `is_right`.
+pub fn Toml.edited(mut x: Toml) -> std.bytes.Bytes fails { NoWay } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let lay: uq.yaml.Tree = uq.yaml.Tree.new()
+    x.spans = try { uq.toml.read_spans(x.s, mut lay)? } catch { uq.Bad { .. } | uq.Unsupported { .. } => fail NoWay {} }
+    x.lay = lay
+    x.notes = x.marks(0, x.s.len())
+    if !(x.no_notes && x.notes != 0) && x.is_untouched() { out.push_bytes(x.s); return out }
+    if !(x.new.nodes[x.root].kind is .Map) { fail NoWay {} }
+    x.find_spots()?
+    let d: TomlEdits = TomlEdits { k: Keep.new(false) }
+    let nl: u64 = std.bytes.find_byte(x.s, 0, x.s.len(), '\n')
+    d.k.crlf = nl > 0 && nl < x.s.len() && x.s[nl - 1] == '\r'
+    d.notes = x.notes
+    d.strip = x.lost_all_notes()
+    d.root_head(x)?
+    d.table(x, 0, x.old_root, x.root)?
+    if d.strip { d.strip_notes(x) }
+    d.settle(x, 0, 0)
+    d.k.apply(x.s, 0, x.s.len(), 0, mut out)?
+    x.notes = d.notes
+    // the end of the last line stays
+    let had: bool = x.s.len() == 0 || x.s[x.s.len() - 1] == '\n'
+    let n: u64 = out.len()
+    if !had && n > 0 && out.byte(n - 1) == '\n' { out.truncate(if n > 1 && out.byte(n - 2) == '\r' { n - 2 } else { n - 1 }) }
+    out
+}
+
+/// Did the expression change nothing?
+priv fn Toml.is_untouched(x: Toml) -> bool {
+    if toml_alike(x.old, x.s, x.old_root, x.new, x.src, x.root, true, 0) { return true }
+    // a file without keys is null
+    x.old.nodes[x.old_root].child == 0 && x.new.nodes[x.root].tag == uq.yaml.TAG_NULL
+}
+
+/// `b` is the new text, `t` and `root` what was read from it. Is it what the expression made?
+pub fn Toml.is_right(x: Toml, b: [u8], t: uq.yaml.Tree, root: u32) -> bool {
+    let lay: uq.yaml.Tree = uq.yaml.Tree.new()
+    let found: uq.toml.Spans = try { uq.toml.read_spans(b, mut lay)? } catch { uq.Bad { .. } | uq.Unsupported { .. } => return false }
+    if mark_notes(b, found.comments) != x.notes { return false }
+    let empty: bool = t.nodes[root].child == 0 && !(x.new.nodes[x.root].kind is .Map)
+    empty || toml_matches(t, b, root, x.new, x.src, x.root, 0)
+}
+
+/// Is there a new comment in `print`, how the whole file is printed, that has no place in `b`?
+pub fn Toml.is_short(x: Toml, b: [u8], print: [u8]) -> bool {
+    let all: Vec<u64> = []
+    toml_note_sums(x.new, x.src, x.root, 0, mut all)
+    if all.len() == 0 { return false }
+    let before: std.Set<u64> = note_set(x.s)
+    let have: std.Set<u64> = note_set(b)
+    all.retain({ (h: u64) -> bool => !before.contains(h) && !have.contains(h) })
+    if all.len() == 0 { return false }
+    let there: std.Set<u64> = note_set(print)
+    for i in 0..all.len() { if there.contains(all[i]) { return true } }
+    false
+}
+
+// The data.
+
+/// Is a node of `new` the one that `old` has?
+pub fn Toml.is_same_node(x: Toml, old: u32, new: u32) -> bool {
+    old.to_u64() + x.was_root.to_u64() == new.to_u64() + x.old_root.to_u64()
+}
+
+/// What is in a map or list. Keys with null are not in the file.
+priv fn toml_kids(t: uq.yaml.Tree, s: [u8], id: u32) -> Vec<Kid> {
+    let out: Vec<Kid> = []
+    let map: bool = t.nodes[id].kind is .Map
+    let c: u32 = if is_list(t.nodes[id]) { t.nodes[id].child } else { 0 }
+    while c != 0 {
+        let v: u32 = if map { t.nodes[c].next } else { c }
+        if !map || !toml_is_null(t, s, v) { out.push(Kid { key: if map { c } else { 0 }, val: v }) }
+        c = t.nodes[v].next
+    }
+    out
+}
+
+priv fn toml_is_null(t: uq.yaml.Tree, s: [u8], id: u32) -> bool {
+    !is_list(t.nodes[id]) && uq.toml.tag_of(t, s, t.nodes[id]) == uq.yaml.TAG_NULL
+}
+
+/// Do two single values look the same in a file?
+priv fn toml_same_leaf(a: uq.yaml.Tree, p: [u8], x: u32, b: uq.yaml.Tree, q: [u8], y: u32) -> bool {
+    let i: u16 = uq.toml.tag_of(a, p, a.nodes[x])
+    let j: u16 = uq.toml.tag_of(b, q, b.nodes[y])
+    let v: [u8] = if i == uq.yaml.TAG_NULL { p[0..0] } else { a.bytes(p, a.nodes[x].text) }
+    let w: [u8] = if j == uq.yaml.TAG_NULL { q[0..0] } else { b.bytes(q, b.nodes[y].text) }
+    (i == uq.yaml.TAG_STR || i == uq.yaml.TAG_NULL) == (j == uq.yaml.TAG_STR || j == uq.yaml.TAG_NULL) && v.eq(w)
+}
+
+/// Is all in both the same and in the same order, with `notes` the comments too?
+priv fn toml_alike(a: uq.yaml.Tree, p: [u8], x: u32, b: uq.yaml.Tree, q: [u8], y: u32, notes: bool, depth: u32) -> bool {
+    if depth > DEEPEST { return false }
+    let n: uq.yaml.Node = a.nodes[x]
+    let m: uq.yaml.Node = b.nodes[y]
+    if notes && (n.extra != 0 || m.extra != 0) {
+        let e: uq.yaml.Extra = a.extra(x)
+        let f: uq.yaml.Extra = b.extra(y)
+        if !a.bytes(p, e.head).eq(b.bytes(q, f.head)) || !a.bytes(p, e.line).eq(b.bytes(q, f.line)) { return false }
+    }
+    if n.kind != m.kind { return false }
+    if !is_list(n) { return toml_same_leaf(a, p, x, b, q, y) }
+    let u: Vec<Kid> = toml_kids(a, p, x)
+    let v: Vec<Kid> = toml_kids(b, q, y)
+    if u.len() != v.len() { return false }
+    for i in 0..u.len() {
+        if u[i].key != 0 && !a.bytes(p, a.nodes[u[i].key].text).eq(b.bytes(q, b.nodes[v[i].key].text)) { return false }
+        if !toml_alike(a, p, u[i].val, b, q, v[i].val, notes, depth + 1) { return false }
+    }
+    true
+}
+
+/// The same data. Pairs and tables can have another order in `a`, a file has the pairs first.
+priv fn toml_matches(a: uq.yaml.Tree, p: [u8], x: u32, b: uq.yaml.Tree, q: [u8], y: u32, depth: u32) -> bool {
+    if depth > DEEPEST || a.nodes[x].kind != b.nodes[y].kind { return false }
+    if !is_list(a.nodes[x]) { return toml_same_leaf(a, p, x, b, q, y) }
+    let map: bool = a.nodes[x].kind is .Map
+    let u: Vec<Kid> = toml_kids(a, p, x)
+    let v: Vec<Kid> = toml_kids(b, q, y)
+    if u.len() != v.len() { return false }
+    let names: Map<u64, u64> = Map.new()
+    let last: (u64, u64) = (0, 0)
+    for i in 0..u.len() {
+        let j: u64 = i
+        if map {
+            let name: [u8] = a.bytes(p, a.nodes[u[i].key].text)
+            if !b.bytes(q, b.nodes[v[i].key].text).eq(name) {
+                if names.len() == 0 { for k in 0..v.len() { names.insert(std.hash.xxh64(b.bytes(q, b.nodes[v[k].key].text), 0), k) } }
+                j = names.lookup(std.hash.xxh64(name, 0)) ?? { return false }
+                if !b.bytes(q, b.nodes[v[j].key].text).eq(name) { return false }
+            }
+            if uq.toml.is_plain(a, u[i].val) { if j < last.0 { return false }; last.0 = j }
+            else { if j < last.1 { return false }; last.1 = j }
+        }
+        if !toml_matches(a, p, u[i].val, b, q, v[j].val, depth + 1) { return false }
+    }
+    true
+}
+
+// Where things are.
+
+/// The spot of a key below `at`, or 0.
+pub fn Toml.child(x: Toml, at: u32, key: [u8]) -> u32 {
+    let id: u32 = x.by_key.lookup(std.hash.xxh64(key, at.to_u64())) ?? 0
+    if id == 0 { return 0 }
+    let p: Spot = x.spots[id]
+    if p.up == at && x.lay.bytes(x.s, x.spans.names[p.name].text).eq(key) { id } else { 0 }
+}
+
+priv fn Toml.add_spot(mut x: Toml, p: Spot) -> u32 {
+    let id: u32 = x.spots.len().to_u32()
+    let before: u32 = x.spots[p.up].last_child
+    if before == 0 { x.spots[p.up].child = id } else { x.spots[before].next = id }
+    x.spots[p.up].last_child = id
+    if p.name != NOWHERE {
+        let h: u64 = std.hash.xxh64(x.lay.bytes(x.s, x.spans.names[p.name].text), p.up.to_u64())
+        x.by_key.insert(h, id)
+    }
+    x.spots.push(p)
+    id
+}
+
+/// Fails for keys that are there twice.
+priv fn Toml.find_spots(mut x: Toml) fails { NoWay } {
+    x.spots.push(Spot { kind: .Table })
+    let open: u32 = 0
+    for i in 0..x.spans.entries.len() {
+        let e: uq.toml.Entry = x.spans.entries[i]
+        let pair: bool = e.value != 0
+        let at: u32 = if pair { open } else { 0 }
+        for n in e.from..e.to {
+            let key: Vec<u8> = x.lay.bytes(x.s, x.spans.names[n].text).to_vec()
+            let id: u32 = x.child(at, key)
+            if n + 1 == e.to {
+                if pair {
+                    if id != 0 { fail NoWay {} }
+                    at = x.add_spot(Spot { kind: .Pair, entry: i, name: n, up: at })
+                } else if e.list {
+                    if id == 0 { id = x.add_spot(Spot { kind: .List, name: n, up: at }) }
+                    if x.spots[id].kind != SpotKind.List { fail NoWay {} }
+                    at = x.add_spot(Spot { kind: .Table, entry: i, up: id })
+                } else {
+                    if id == 0 { id = x.add_spot(Spot { kind: .Table, name: n, up: at }) }
+                    if x.spots[id].kind != SpotKind.Table || x.spots[id].entry != NOWHERE { fail NoWay {} }
+                    x.spots[id].entry = i
+                    at = id
+                }
+                continue
+            }
+            if id == 0 { id = x.add_spot(Spot { kind: if pair { .Dotted } else { .Table }, name: n, up: at }) }
+            let kind: SpotKind = x.spots[id].kind
+            if pair && kind != SpotKind.Dotted || kind == SpotKind.Pair { fail NoWay {} }
+            at = if kind == SpotKind.List { x.spots[id].last_child } else { id }
+        }
+        if !pair { open = at }
+        loop {
+            if x.spots[at].first == NOWHERE { x.spots[at].first = i }
+            x.spots[at].last = i
+            x.spots[at].count += 1
+            if at == 0 { break }
+            at = x.spots[at].up
+        }
+    }
+}
+
+/// All entries in a spot, in the order of the file.
+pub fn Toml.entries_of(x: Toml, id: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let p: Spot = x.spots[id]
+    if p.count == 0 { return out }
+    if p.last - p.first + 1 == p.count { for i in p.first..p.last + 1 { out.push(i) }; return out }
+    let todo: Vec<u32> = [id]
+    while todo.len() > 0 {
+        let at: u32 = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        if x.spots[at].entry != NOWHERE { out.push(x.spots[at].entry) }
+        let c: u32 = x.spots[at].child
+        while c != 0 { todo.push(c); c = x.spots[c].next }
+    }
+    out.sort()
+    out
+}
+
+/// The key of a table as it is in the file, with `inner` only the part that its pairs have.
+pub fn Toml.path(x: Toml, id: u32, inner: bool) -> std.bytes.Bytes {
+    let parts: Vec<u64> = []
+    let at: u32 = id
+    while at != 0 && !(inner && x.spots[at].kind != SpotKind.Dotted) {
+        if x.spots[at].name != NOWHERE { parts.push(x.spots[at].name) }
+        at = x.spots[at].up
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..parts.len() {
+        let n: uq.toml.Name = x.spans.names[parts[parts.len() - 1 - i]]
+        if i > 0 { out.push_byte('.') }
+        out.push_bytes(x.s.view_of()[n.at..n.end])
+    }
+    out
+}
+
+/// The number of the first entry at or after `at`.
+pub fn Toml.entry_from(x: Toml, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi: u64 = x.spans.entries.len()
+    while lo < hi {
+        let mid: u64 = (lo + hi) / 2
+        if x.spans.entries[mid].at < at { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Where the line of an entry starts.
+pub fn Toml.line_of(x: Toml, i: u64) -> u64 { std.num.max(line_start(x.s, x.spans.entries[i].at), x.start) }
+
+/// The line after it.
+pub fn Toml.end_of(x: Toml, i: u64) -> u64 { next_line(x.s, x.spans.entries[i].end) }
+
+priv fn is_empty_line(s: [u8], at: u64) -> bool { at < s.len && skip_blanks(s, at) >= line_end(s, at) }
+
+priv fn is_note_line(s: [u8], at: u64) -> bool {
+    let i: u64 = skip_blanks(s, at)
+    i < s.len && s[i] == '#'
+}
+
+/// The first of the comment lines right above the line at `at`.
+priv fn note_start(s: [u8], at: u64, low: u64) -> u64 {
+    let i: u64 = at
+    while i > low {
+        let up: u64 = std.num.max(line_start(s, i - 1), low)
+        if !is_note_line(s, up) { break }
+        i = up
+    }
+    i
+}
+
+/// The first line of an entry and the comments right above it. Those above the first entry belong to the file, and those below
+/// an empty table to that.
+pub fn Toml.head_of(x: Toml, i: u64) -> u64 {
+    let at: u64 = x.line_of(i)
+    if i == 0 || x.spans.entries[i].value == 0 && x.spans.entries[i - 1].value == 0 { return at }
+    note_start(x.s, at, x.end_of(i - 1))
+}
+
+/// Behind the last line that has something in it.
+pub fn Toml.tail(x: Toml) -> u64 {
+    let i: u64 = x.s.len()
+    while i > x.start && (blank(x.s[i - 1]) || x.s[i - 1] == '\n' || x.s[i - 1] == '\r') { i -= 1 }
+    if i == x.start { i } else { next_line(x.s, i - 1) }
+}
+
+/// Where something new can go below an entry: behind the comments that are right there, if they are not for the next entry.
+pub fn Toml.below(x: Toml, i: u64) -> u64 {
+    if i + 1 == x.spans.entries.len() { return x.tail() }
+    let at: u64 = x.end_of(i)
+    while is_note_line(x.s, at) { at = next_line(x.s, at) }
+    if at < x.s.len() && !is_empty_line(x.s, at) { x.end_of(i) } else { at }
+}
+
+/// Where the first pair of a file can go that starts with a table.
+pub fn Toml.top(x: Toml) -> u64 {
+    if x.spans.entries.len() == 0 { return x.tail() }
+    let line: u64 = x.line_of(0)
+    let at: u64 = note_start(x.s, line, x.start)
+    if at == x.start { line } else { at }
+}
+
+/// Is there an empty line above the tables? For the tables of a list it can be another way.
+pub fn Toml.is_airy(x: Toml, list: u32) -> bool {
+    let second: u32 = if list == 0 || x.spots[list].child == 0 { 0 } else { x.spots[x.spots[list].child].next }
+    if second != 0 { return x.has_gap(x.spots[second].first) }
+    for i in 1..x.spans.entries.len() { if x.spans.entries[i].value == 0 { return x.has_gap(i) } }
+    true
+}
+
+priv fn Toml.has_gap(x: Toml, i: u64) -> bool {
+    let at: u64 = note_start(x.s, x.line_of(i), if i == 0 { x.start } else { x.end_of(i - 1) })
+    at > x.start && is_empty_line(x.s, line_start(x.s, at - 1))
+}

@@ -6,7 +6,7 @@ priv const TOOLS: str = r#"[
 {"name":"query","description":"Read values from a YAML, JSON, XML, TOML, HCL (Terraform), INI, CSV, TSV, Lua or properties file with an expression like in jq, for example `.users[] | select(.age > 30) | .name`. If you don't know the file, use outline first.",
 "inputSchema":{"type":"object","properties":{"file":FILE,"text":TEXT,"expression":{"type":"string"},"input_format":IN,"output_format":{"type":"string","enum":[OUT],"description":"by default json for JSON and yaml for all others"}},"required":["expression"],"additionalProperties":false},
 "annotations":{"readOnlyHint":true,"openWorldHint":false}},
-{"name":"edit","description":"Change a file with an expression, for example `.image.tag = \"1.2\"` or `del(.debug)`, and get the diff. The rest of a YAML, JSON or HCL file stays as it is, also its comments. With select, put the path in parentheses: `(.users[] | select(.name == \"ana\") | .age) = 32`.",
+{"name":"edit","description":"Change a file with an expression, for example `.image.tag = \"1.2\"` or `del(.debug)`, and get the diff. The rest of a YAML, JSON, TOML or HCL file stays as it is, also its comments. With select, put the path in parentheses: `(.users[] | select(.name == \"ana\") | .age) = 32`.",
 "inputSchema":{"type":"object","properties":{"file":FILE,"expression":{"type":"string"},"input_format":IN},"required":["file","expression"],"additionalProperties":false},
 "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false}},
 {"name":"convert","description":"Convert a whole file or text to another format. For a part of it use query with output_format, for example `.services` as json.",

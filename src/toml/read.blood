@@ -30,10 +30,12 @@ pub struct Reader {
     /// that key is in the value that was read
     priv tangled: bool = false
     priv keys: uq.yaml.Index
+    /// only `read_spans` fills it
+    priv spans: Spans
 }
 
 /// `from` is where the input starts.
-pub fn Reader.new(from: u64) -> Reader { Reader { from: from, at: from, keys: uq.yaml.Index.new() } }
+pub fn Reader.new(from: u64) -> Reader { Reader { from: from, at: from, keys: uq.yaml.Index.new(), spans: Spans.new() } }
 
 @derive(Copy)
 priv enum Line {
@@ -112,10 +114,13 @@ priv fn Reader.add_notes(mut r: Reader, src: [u8], mut t: uq.yaml.Tree, id: u32)
 }
 
 /// The next line that is not empty.
-priv fn Reader.line(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> Line fails { uq.Bad, uq.Unsupported } {
+pub fn Reader.line(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> Line fails { uq.Bad, uq.Unsupported } {
+    if r.at == r.from && std.bytes.starts_with(src[r.at..src.len], "\u{feff}") { r.at += 3 }
     r.at = skip_lines(src, r.at)
     if r.at == src.len { return .End }
     r.path.clear()
+    let at: u64 = r.at
+    let names: u64 = r.spans.names.len()
     if src[r.at] == '#' {
         let text: uq.yaml.Text = r.comment(src)?
         r.line_end(src)?
@@ -123,6 +128,7 @@ priv fn Reader.line(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> Line fails
     }
     if src[r.at] != '[' {
         let value: u32 = r.pair(src, mut t)?
+        if r.spans.on { r.spans.entries.push(Entry { at: at, end: r.at, value: value, from: names, to: names + r.path.len() }) }
         let note: uq.yaml.Text = r.after(src)?
         return .Pair { value, note }
     }
@@ -131,6 +137,7 @@ priv fn Reader.line(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> Line fails
     r.key(src, mut t)?
     r.sign(src, ']')?
     if list { r.sign(src, ']')? }
+    if r.spans.on { r.spans.entries.push(Entry { at: at, end: r.at, list: list, from: names, to: names + r.path.len() }) }
     r.after(src)?
     .Table(list)
 }

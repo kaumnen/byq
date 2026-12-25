@@ -1,0 +1,55 @@
+/// Where everything is in a TOML file, for edits that leave the rest of it alone.
+namespace uq.toml
+
+/// One part of a key.
+@derive(Copy)
+pub struct Name {
+    /// without quotes
+    pub text: uq.yaml.Text
+    pub at: u64
+    pub end: u64
+}
+
+/// A pair or a header.
+@derive(Copy)
+pub struct Entry {
+    /// where the key or the `[` is
+    pub at: u64 = 0
+    /// behind the value or the last `]`
+    pub end: u64 = 0
+    /// 0 for a header
+    pub value: u32 = 0
+    /// `[[ ]]`
+    pub list: bool = false
+    /// its key is `names[from..to]`
+    pub from: u64 = 0
+    pub to: u64 = 0
+}
+
+pub struct Spans {
+    priv on: bool = false
+    /// in the order of the file, without those in inline tables
+    pub entries: Vec<Entry> = []
+    /// the pairs in inline tables by their value
+    pub inner: Map<u32, Entry>
+    pub names: Vec<Name> = []
+    /// behind the last byte of every value, `pos` is the first one
+    pub ends: Vec<u64> = []
+    pub comments: Vec<uq.yaml.Text> = []
+}
+
+pub fn Spans.new() -> Spans { Spans { inner: Map.new() } }
+
+/// Reads all values into `t`, they don't get a place there.
+pub fn read_spans(src: [u8], mut t: uq.yaml.Tree) -> Spans fails { uq.Bad, uq.Unsupported } {
+    let r: Reader = Reader.new(0)
+    r.spans.on = true
+    loop { if r.line(src, mut t)? is .End { break } }
+    std.mem.replace(mut r.spans, Spans.new())
+}
+
+pub fn Spans.add_value(mut x: Spans, mut t: uq.yaml.Tree, id: u32, at: u64, end: u64) {
+    t.nodes[id].pos = at.to_u32()
+    while x.ends.len() <= id.to_u64() { x.ends.push(0) }
+    x.ends[id.to_u64()] = end
+}

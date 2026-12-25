@@ -1,0 +1,8 @@
+namespace uq.keep
+
+test "the longest rising row stays" {
+    assert rising([]) == []
+    assert rising([0, 1, 2]) == [true, true, true]
+    assert rising([2, 0, 1]) == [false, true, true]
+    assert rising([1, 2, 0, 3]) == [true, true, false, true]
+}

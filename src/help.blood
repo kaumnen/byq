@@ -19,7 +19,7 @@ Examples:
   uq -n '.a.b = \"cat\"'                          make a new document
 
 Flags:
-  -i, --inplace                       change the first file, in YAML, JSON and HCL only what it has to
+  -i, --inplace                       change the first file, in YAML, JSON, TOML and HCL only what it has to
       --reformat                      with -i, print the whole file again, also what -P, -I and -c do
   -n, --null-input                    don't read any input
   -p, --input-format FORMAT           yaml, kyaml, json, jsonc, xml, toml, hcl, ini, lua, props, csv, tsv,

@@ -49,8 +49,10 @@ pub fn Reader.pair(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> u32 fails {
 pub fn Reader.key(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) fails { uq.Bad, uq.Unsupported } {
     loop {
         r.at = skip_blanks(src, r.at)
+        let at: u64 = r.at
         let part: uq.yaml.Text = r.key_part(src, mut t)?
         r.path.push(part)
+        if r.spans.on { r.spans.names.push(Name { text: part, at: at, end: r.at }) }
         r.at = skip_blanks(src, r.at)
         if byte_at(src, r.at) != '.' { return r.check_depth()? }
         r.at += 1
@@ -84,6 +86,13 @@ priv fn is_bare(c: u8) -> bool {
 
 /// Adds a value as a node that has no place yet.
 priv fn Reader.value(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> u32 fails { uq.Bad, uq.Unsupported } {
+    let at: u64 = r.at
+    let id: u32 = r.any_value(src, mut t)?
+    if r.spans.on { r.spans.add_value(mut t, id, at, r.at) }
+    id
+}
+
+priv fn Reader.any_value(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> u32 fails { uq.Bad, uq.Unsupported } {
     let c: u8 = byte_at(src, r.at)
     if c == '[' { return r.array(src, mut t)? }
     if c == '{' { return r.inline_table(src, mut t)? }
@@ -154,7 +163,10 @@ priv fn Reader.inline_table(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> u3
         if (c == ',') != after { fail r.bad(src, "expected ${if after { "a comma" } else { "a key" }} in an inline table") }
         after = !after
         if c == ',' { r.at += 1; continue }
+        let at: u64 = r.at
+        let names: u64 = r.spans.names.len()
         let value: u32 = r.pair(src, mut t)?
+        if r.spans.on { r.spans.inner.insert(value, Entry { at: at, end: r.at, value: value, from: names, to: names + 1 }) }
         while r.path.len() > from + 1 {
             let inner: u32 = r.make_map(mut t)
             r.keys.add(mut t, src, inner, 0, r.path[r.path.len() - 1], value)
@@ -329,6 +341,7 @@ pub fn Reader.comment(mut r: Reader, src: [u8]) -> uq.yaml.Text fails { uq.Bad }
     if r.at < src.len && c != '\n' && !(c == '\r' && byte_at(src, r.at + 1) == '\n') {
         fail r.bad(src, "a character that TOML does not allow")
     }
+    if r.spans.on { r.spans.comments.push(range(from, r.at)) }
     range(from, r.at)
 }
 

@@ -1,0 +1,14 @@
+namespace uq.toml
+
+test "spans say where things are" {
+    let src: str = "a.\"b c\" = [1, { d = 'x' }] # e\n[[ f ]]\n"
+    let t: uq.yaml.Tree = uq.yaml.Tree.new()
+    let x: Spans = try { read_spans(src, mut t)? } catch { uq.Bad { .. } | uq.Unsupported { .. } => Spans.new() }
+    let b: [u8] = src
+    let e: Entry = x.entries[0]
+    assert x.entries.len() == 2 && x.names.len() == 4 && x.comments.len() == 1
+    assert b[e.at..e.end].eq("a.\"b c\" = [1, { d = 'x' }]")
+    assert b[t.nodes[e.value].pos.to_u64()..x.ends[e.value.to_u64()]].eq("[1, { d = 'x' }]")
+    assert b[x.names[1].at..x.names[1].end].eq("\"b c\"") && t.bytes(b, x.names[1].text).eq("b c")
+    assert x.entries[1].list && x.entries[1].value == 0 && b[x.entries[1].at..x.entries[1].end].eq("[[ f ]]")
+}
