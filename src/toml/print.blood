@@ -282,7 +282,8 @@ priv fn Printer.lines(p: Printer, b: [u8], mut out: std.bytes.Bytes) {
         if line.len > 0 {
             p.margin(mut out)
             if line[0] != '#' { out.push_str("# ") }
-            out.push_bytes(line)
+            // in lists the spaces at the end stay
+            out.push_bytes(if p.indent > 0 { b[at..end] } else { line })
         }
         out.push_byte('\n')
         at = end + 1

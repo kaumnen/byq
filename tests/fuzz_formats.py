@@ -118,7 +118,7 @@ def toml_alike(want, got, about, doc):
         s = re.sub(r"(?<![\w.+-])[-+]?(\.?(inf|nan)\b|0[xob][\da-f_]+|[\d.][\d_.]*(e[-+]?\d+)?)", number, s, flags=re.I)
         return sorted(x.strip() for x in s.splitlines() if x.strip())
     def notes(s):
-        return set(re.findall(r"#[^\n\x1b]*", s))
+        return {x.strip() for x in re.findall(r"#[^\n\x1b]*", s)}
 
     to_toml = about.split()[3] == "toml"
     ours, theirs = lines(got), lines(want)
