@@ -48,7 +48,7 @@ pub fn tool_text(data: [u8], expr: str, o: Opts) -> std.bytes.Bytes needs { Worl
 /// The new text of a file for `edit`, the same as `-i` writes.
 pub fn tool_edit(data: [u8], expr: str, o: Opts) -> std.bytes.Bytes needs { World, Posix, std.sys.Stdio } fails { Bad, Unsupported } {
     let w: Work = tool_run(data, expr, o, true, true)?
-    new_text(mut w, o)
+    new_text(mut w, o)?
 }
 
 /// Fails when `expr` gives back something else than each document once.
