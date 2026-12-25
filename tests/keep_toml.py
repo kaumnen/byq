@@ -67,6 +67,10 @@ b\\\\
 k=1
 """
 
+# where pairs could end up in another table, or keys in another one
+MORE = ['x = [{a = 1}, {b = 2}] # c\ny = 2\n[z]\nw = [{a = 1}]\nv = {b.c = 1, b.d = 2}\n[z.y]\n',
+        '"*" = ["a"]\nab = 1\n"a?" = 2\n\n[tool.data]\nmy = ["a"]\n"*" = ["b"]\n[["c*".b]]\nc = 1\n[["c*".b]]\n']
+
 # expression, lines that are replaced, lines that come for them
 EXAMPLES = [
     (".", "", ""),
@@ -199,7 +203,7 @@ WORDS = ["1", "2.5", "true", '"x"', '"a  b"', '"# c"', '""', '"it\'s"', '"x\\ny\
          '{"k": {"l": [1, {"m": "n"}]}}', '[{"k": 1}, {"k": 2}]']
 
 
-FINE = ("right", "whole", "whole and wrong as without -i", "both fail", "not read")
+FINE = ("right", "whole", "both fail", "not read")
 
 
 def run(binary, args, cwd=None):
@@ -326,16 +330,18 @@ def check(uq, seed, text):
         file("got.toml", got[1])
         # the data that the expression makes, null is not in the file
         real, plain_data, data = (load(run(uq, ["-o", "json", *args], cwd)) for args in ([expr, "a.toml"], [".", "want.toml"], [".", "got.toml"]))
-        plain_is_right = plain_data == real
         if data != real and (data != plain_data or "null" not in json.dumps(real)):
-            return "whole and wrong as without -i" if whole else "other data as json", expr, 0, 0
-        if plain_is_right and not whole:
+            return "other data as json", expr, 0, 0
+        if plain_data != real and "null" not in json.dumps(real):
+            return "other data without -i", expr, 0, 0
+        if python(text) is not None and python(plain) != python(text):
+            return "printed with other data", expr, 0, 0
+        if not whole:
             a, b = (run(uq, ["-o", "yaml", '... comments = "" | sort_keys(..)', name], cwd)[:2] for name in ("want.toml", "got.toml"))
             if a != b:
                 return "other data as yaml", expr, 0, 0
-        # uq has its own way to read keys that look like a pattern
         a, b = python(want), python(got[1])
-        if plain_is_right and python(text) is not None and a is not None and b"*" not in text and b"?" not in text and a != b:
+        if python(text) is not None and a != b:
             return "other data for Python", expr, 0, 0
         after, printed, before = comments(got[1]), comments(want), comments(text)
         if expr.startswith("... comments") and after and not whole:
@@ -373,7 +379,7 @@ def main():
                     with open(rnd.choice(files), "rb") as f:
                         yield rnd.random(), f.read()
                     continue
-                text = rnd.choice(texts + [MAIN] * 3)
+                text = rnd.choice(texts + [MAIN] * 3 + MORE)
                 if rnd.random() < .4:
                     text = mutate(text, rnd, tokens, notes)
                 yield rnd.random(), other_layout(rnd, text).encode()

@@ -38,14 +38,21 @@ test "toml tables that are there twice" {
         // arrays grow and other values are replaced
         assert from_toml("[a]\nb = [1]\nc = 1\n[a]\nb = [2]\nc = 2\n") == "a:\n  b:\n    - 1\n    - 2\n  c: 2\n"
         assert from_toml("a = 1\na.b = 2\n") == "a: 1\n"
-        assert from_toml("a = [{b.c = 1, b.d = 2}]\n") == "a:\n  - b:\n      c: 1\n    b:\n      d: 2\n"
-        assert from_toml("a = {b.c = 1, b.d = 2}\n") == "a:\n  b:\n    d: 2\n"
+        assert from_toml("a = {b = 1, b = 2}\n") == "a:\n  b: 2\n"
     }
 }
 
-test "toml keys that are patterns or indexes" {
+test "dotted toml keys in inline tables" {
     provide { Sealed } {
-        assert from_toml("ab = 1\nac = 2\nb = 3\n\"a*\" = 4\n") == "ab: 4\nac: 4\nb: 3\n"
+        assert from_toml("a = [{b.c = 1, b.d = 2}]\n") == "a:\n  - b:\n      c: 1\n      d: 2\n"
+        assert from_toml("a = {b.c.d = 1, e = 2, b.f = 3, b.c.g = 4}\n") == "a:\n  b:\n    c:\n      d: 1\n      g: 4\n    f: 3\n  e: 2\n"
+    }
+}
+
+test "toml keys that look like patterns or are indexes" {
+    provide { Sealed } {
+        assert from_toml("ab = 1\nb = 3\n\"a*\" = 4\n[c]\nd = 1\n[\"?\".\"*\"]\ne = 5\n") ==
+            "ab: 1\nb: 3\na*: 4\nc:\n  d: 1\n'?':\n  '*':\n    e: 5\n"
         assert from_toml("a = [1]\na.2 = 3\n") == "a:\n  - 1\n  - null\n  - 3\n"
     }
 }

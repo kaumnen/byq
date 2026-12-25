@@ -73,8 +73,7 @@ priv fn Reader.key_part(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> uq.yam
         return range(from, r.at)
     }
     let part: uq.yaml.Text = r.short_string(src, mut t, c)?
-    let b: [u8] = t.bytes(src, part)
-    if uq.is_glob(b) || b.eq("<<") { r.odd = true; r.tangled = true }
+    if t.bytes(src, part).eq("<<") { r.odd = true; r.tangled = true }
     part
 }
 
@@ -151,7 +150,6 @@ priv fn Reader.array(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> u32 fails
 
 priv fn Reader.inline_table(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> u32 fails { uq.Bad, uq.Unsupported } {
     let map: u32 = t.add(uq.yaml.Node { kind: .Map, tag: uq.yaml.TAG_MAP, style: uq.yaml.INLINE })
-    let last: u32 = 0
     let after: bool = false
     let from: u64 = r.path.len()
     r.at += 1
@@ -167,20 +165,32 @@ priv fn Reader.inline_table(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> u3
         let names: u64 = r.spans.names.len()
         let value: u32 = r.pair(src, mut t)?
         if r.spans.on { r.spans.inner.insert(value, Entry { at: at, end: r.at, value: value, from: names, to: names + 1 }) }
-        while r.path.len() > from + 1 {
-            let inner: u32 = r.make_map(mut t)
-            r.keys.add(mut t, src, inner, 0, r.path[r.path.len() - 1], value)
-            r.path.truncate(r.path.len() - 1)
-            value = inner
+        let at: u32 = map
+        for i in from..r.path.len() {
+            let f: uq.yaml.Found = r.keys.find(t, src, at, r.path[i])
+            let end: bool = i + 1 == r.path.len()
+            if f.key != 0 {
+                let old: u32 = t.nodes[f.key].next
+                // `b.c = 1, b.d = 2`
+                if !end && t.nodes[old].kind is .Map && t.nodes[old].style & uq.yaml.BLOCK != uq.yaml.INLINE { at = old; continue }
+                r.odd = true
+                r.tangled = true
+                f.last = last_value(t, at)
+            }
+            let new: u32 = if end { value } else { r.make_map(mut t) }
+            r.keys.add(mut t, src, at, f.last, r.path[i], new)
+            at = new
         }
-        // the key may be there already
-        if r.keys.find(t, src, map, r.path[from]).key != 0 { r.odd = true; r.tangled = true }
-        r.keys.add(mut t, src, map, last, r.path[from], value)
-        last = value
         r.path.truncate(from)
     }
     r.at += 1
     map
+}
+
+priv fn last_value(t: uq.yaml.Tree, map: u32) -> u32 {
+    let v: u32 = t.nodes[t.nodes[map].child].next
+    while t.nodes[v].next != 0 { v = t.nodes[t.nodes[v].next].next }
+    v
 }
 
 /// A map that a dotted key asks for.

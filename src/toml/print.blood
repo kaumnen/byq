@@ -63,14 +63,14 @@ pub fn is_plain(t: uq.yaml.Tree, id: u32) -> bool {
 priv fn Printer.root(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
     fails { uq.Unsupported } {
     push_comment(t, src, id, mut out)
-    for second in [false, true] {
+    // a pair below a header would belong to that
+    for pass in 0u32..3 {
         let k: u32 = t.nodes[id].child
         while k != 0 {
             let v: u32 = t.nodes[k].next
-            // inline tables wait here too
-            if (is_map(t, v) || !is_plain(t, v)) == second {
-                if is_map(t, v) && !is_inline(t, v) || has_tables(t, v, false) { p.child(t, src, k, true, mut out)? }
-                else { p.pair(t, src, k, mut out)? }
+            let when: u32 = if !is_plain(t, v) { 2 } else if is_map(t, v) { 1 } else { 0 }
+            if when == pass {
+                if pass == 2 { p.child(t, src, k, true, mut out)? } else { p.pair(t, src, k, mut out)? }
             }
             k = t.nodes[v].next
         }

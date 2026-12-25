@@ -90,6 +90,12 @@ def hcl_alike(want, got, about, doc):
     return all(isinstance(v, str) and code.search(v) or re.search("[([\"]", path) for path, v in left) and len(ours) <= len(theirs) + len(left)
 
 
+def toml_alike(want, got, about, doc):
+    """Where uq reads and prints toml in another way than yq on purpose: `*` and `?` in keys are no patterns, `{a.b = 1, a.c = 2}` has
+    both, and `x = [{a = 1}]` stays on one line, so that the next key doesn't end up in it. keep_toml.py compares these with Python"""
+    return alike(want, got, about, doc) or bool(re.search(r"""["'][^"'\n]*[*?][^"'\n]*["']\s*[].=]|[{,][^=,{}\n]*\.[^=,{}\n]*=|=\s*\[\s*\{""", doc))
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -114,7 +120,7 @@ def main():
             expr, text = f'... comments="" | {expr}', text if plain(text).strip() else ""
         return ["-p", source, "-o", target, *args, expr], text
 
-    compare(sys.argv[1], job, seconds, seed, lambda *x: (hcl_alike if x[2].startswith("-p hcl") else alike)(*x),
+    compare(sys.argv[1], job, seconds, seed, lambda *x: {"hcl": hcl_alike, "toml": toml_alike}.get(x[2].split()[1], alike)(*x),
             lambda args, text: plain(text) if args[1] == "json" else text)
 
 

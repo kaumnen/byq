@@ -214,12 +214,12 @@ priv fn Reader.search(r: Reader, mut e: uq.Eval, from: u32, header: bool) -> Vec
     for i in 0..n {
         steps.push(uq.Step { text: r.path[i] })
         if !header || i == n - 1 { continue }
-        let ids: Vec<u32> = search_steps(mut e, from, steps, uq.NO_CREATE)?
+        let ids: Vec<u32> = search_steps(mut e, from, steps, uq.NO_CREATE | uq.EXACT)?
         if ids.len() > 0 && e.kind(ids[0]) is .Seq && e.count(ids[0]) > 0 {
             steps.push(uq.Step { is_int: true, num: e.count(ids[0]).to_i64() - 1 })
         }
     }
-    search_steps(mut e, from, steps, 0)?
+    search_steps(mut e, from, steps, uq.EXACT)?
 }
 
 priv fn search_steps(mut e: uq.Eval, from: u32, steps: Vec<uq.Step>, flags: u32) -> Vec<u32>

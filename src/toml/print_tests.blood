@@ -13,6 +13,13 @@ test "prints toml" {
     }
 }
 
+test "toml pairs stay out of the tables" {
+    provide { Sealed } {
+        assert converted(.Toml, .Toml, "x = [{ a = 1 }]\ny = 2\n[z]\nb = 1\n") == "x = [{ a = 1 }]\ny = 2\n\n[z]\nb = 1\n"
+        assert to_toml("b: {c: 1}\na: 1\nd: [{e: 1}]\nf: [1]\n") == "a = 1\nf = [1]\n\n[b]\nc = 1\n\n[[d]]\ne = 1\n"
+    }
+}
+
 test "toml in color" {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     toml.paint("[a]\nb = [-1e-5, true] # c\n\"d\" = \"\\\"\"\n", mut out)
