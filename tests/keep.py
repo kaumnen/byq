@@ -277,7 +277,8 @@ def only_inner_notes_gone(old, new):
 def check(uq, yq, job):
     expr, text, twice = job
     plain = text.replace(b"\r\n", b"\n")
-    if text not in (plain, b"") and text == with_cr(plain):
+    # `\r\r\n` is printed as a whole
+    if text not in (plain, b"") and b"\r" not in plain and text == with_cr(plain):
         out, text = edit(uq, [], expr, text)[1], plain
         want = with_cr(edit(uq, [], expr, text)[1])
         if out != want:
