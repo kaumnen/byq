@@ -17,7 +17,7 @@ priv fn split_name(mut e: Eval, id: u32, exp: u32, index: u64, format: Format) -
     if std.bytes.find_byte(b, 0, b.len, 0) < b.len { fail Bad { msg: "a file name with a NUL character" } }
     let s: str = std.text.from_utf8_lossy(b)
     if has_extension(b) { return s }
-    match format { .Json => "$s.json", .Props => "$s.properties", _ => "$s.yml" }
+    match format { .Json => "$s.json", .Jsonc => "$s.jsonc", .Props => "$s.properties", _ => "$s.yml" }
 }
 
 priv fn has_extension(b: [u8]) -> bool {

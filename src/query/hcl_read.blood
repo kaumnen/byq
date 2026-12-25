@@ -146,7 +146,12 @@ priv fn HclReader.gap(r: HclReader, i: u64) -> u64 {
 /// Writes comment `i` with `#`.
 priv fn HclReader.push_note(r: HclReader, i: u64, line: bool, mut out: std.bytes.Bytes) {
     let from: u64 = r.notes[i].at.to_u64()
-    let b: [u8] = r.s.src.view_range(from, from + r.notes[i].len.to_u64())
+    push_note(r.s.src.view_range(from, from + r.notes[i].len.to_u64()), line, mut out)
+}
+
+/// Writes one comment, `# ..`, `// ..` or `/* .. */`, with `#`.
+pub fn push_note(note: [u8], line: bool, mut out: std.bytes.Bytes) {
+    let b: [u8] = note
     if b[0] == '#' { out.push_bytes(b); return }
     out.push_byte('#')
     if b[1] == '/' { out.push_bytes(b[2..]); return }

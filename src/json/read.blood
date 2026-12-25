@@ -11,21 +11,38 @@ priv struct Parent {
     priv key: u32 = 0
 }
 
-/// Reads one value after another, each is a document.
+/// Reads one value after another, each is a document. Comments and commas behind the last item are fine.
 pub struct Reader {
     priv at: u64
+    priv from: u64
     priv open: Vec<Parent>
+    /// comments that wait for what they belong to
+    priv notes: Vec<uq.yaml.Text> = []
+    /// there was a comment
+    pub noted: bool = false
+    /// remember where everything is, `-i` needs that
+    pub spans: bool = false
+    /// where the nodes of the document end
+    pub ends: Vec<u32> = []
+    /// all comments
+    pub marks: Vec<uq.yaml.Text> = []
 }
 
 /// `from` is where the input starts.
-pub fn Reader.new(from: u64) -> Reader { Reader { at: from, open: [] } }
+pub fn Reader.new(from: u64) -> Reader { Reader { at: from, from: from, open: [] } }
 
 /// The root of the next document, `.None` at the end of the input.
 /// Fails only after the documents before the mistake: `1 x` gives a document first.
 pub fn Reader.next(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> Option<u32> fails { uq.Bad } {
-    r.at = skip_space(src, r.at)
-    if r.at == src.len { return .None }
+    if r.at == r.from && std.bytes.starts_with(src[r.at..src.len], "\u{feff}") { r.at += 3 }
+    r.skip(src)?
     r.open.clear()
+    r.ends.clear()
+    if r.at == src.len {
+        if r.notes.len() == 0 { return .None }
+        // nothing but comments
+        return .Some(r.hook(src, mut t, uq.yaml.Node { tag: uq.yaml.TAG_NULL }))
+    }
     let root: u32 = t.nodes.len().to_u32()
     loop {
         // here a value starts
@@ -33,8 +50,10 @@ pub fn Reader.next(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> Option<u32>
         if c == '{' || c == '[' {
             if r.start(src, mut t, c == '{')? { continue }
         } else {
+            let from: u64 = r.at
             let n: uq.yaml.Node = r.scalar(src, mut t, c)?
-            r.hook(mut t, n)
+            n.pos = from.to_u32()
+            r.hook(src, mut t, n)
         }
         if !r.after(src, mut t)? { return .Some(root) }
     }
@@ -56,9 +75,16 @@ priv fn unexpected(src: [u8], at: u64) -> uq.Bad {
     uq.Bad { msg: "unexpected character in JSON at byte $at" }
 }
 
+/// Goes over spaces and comments, remembers those.
+@inline
+pub fn Reader.skip(mut r: Reader, src: [u8]) fails { uq.Bad } {
+    r.at = skip_space(src, r.at)
+    if r.at < src.len && src[r.at] == '/' { r.skip_notes(src)? }
+}
+
 /// Adds a node to the array or object that is open.
 @inline
-priv fn Reader.hook(mut r: Reader, mut t: uq.yaml.Tree, n: uq.yaml.Node) -> u32 {
+priv fn Reader.hook(mut r: Reader, src: [u8], mut t: uq.yaml.Tree, n: uq.yaml.Node) -> u32 {
     let id: u32 = t.nodes.len().to_u32()
     let depth: u64 = r.open.len()
     let m: uq.yaml.Node = n
@@ -71,16 +97,21 @@ priv fn Reader.hook(mut r: Reader, mut t: uq.yaml.Tree, n: uq.yaml.Node) -> u32 
         if !p.map { r.open[depth - 1].key = p.key + 1 }
     }
     t.nodes.push(m)
+    if r.spans { r.ends.push(r.at.to_u32()) }
+    if r.notes.len() > 0 { r.add_notes(src, mut t, id) }
     id
 }
 
 /// An array or object starts. False when it is empty and with that done.
 priv fn Reader.start(mut r: Reader, src: [u8], mut t: uq.yaml.Tree, map: bool) -> bool fails { uq.Bad } {
     if r.open.len() == MAX_DEPTH { fail uq.Bad { msg: "JSON nested deeper than 10,000 levels" } }
-    let id: u32 = r.hook(mut t, if map { uq.yaml.Node { kind: .Map, tag: uq.yaml.TAG_MAP } }
-        else { uq.yaml.Node { kind: .Seq, tag: uq.yaml.TAG_SEQ } })
-    r.at = skip_space(src, r.at + 1)
-    if byte_at(src, r.at) == (if map { '}' } else { ']' }) { r.at += 1; return false }
+    let pos: u32 = r.at.to_u32()
+    let id: u32 = r.hook(src, mut t, if map { uq.yaml.Node { kind: .Map, tag: uq.yaml.TAG_MAP, pos: pos } }
+        else { uq.yaml.Node { kind: .Seq, tag: uq.yaml.TAG_SEQ, pos: pos } })
+    r.at += 1
+    r.skip(src)?
+    if byte_at(src, r.at) == (if map { '}' } else { ']' }) { r.close(src, mut t, id); return false }
+    if r.notes.len() > 0 { r.add_opener(src, mut t, id) }
     r.open.push(Parent { node: id, map: map })
     if map { r.key(src, mut t)? }
     true
@@ -92,11 +123,21 @@ priv fn Reader.key(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) fails { uq.Bad
     if byte_at(src, r.at) != '"' { fail unexpected(src, r.at) }
     let i: u64 = r.open.len() - 1
     r.open[i].key = uq.yaml.IS_KEY
+    let from: u64 = r.at
     let text: uq.yaml.Text = r.string(src, mut t)?
-    r.open[i].key = r.hook(mut t, uq.yaml.Node { text: text, tag: uq.yaml.TAG_STR })
-    r.at = skip_space(src, r.at)
+    r.open[i].key = r.hook(src, mut t, uq.yaml.Node { text: text, tag: uq.yaml.TAG_STR, pos: from.to_u32() })
+    r.skip(src)?
     if byte_at(src, r.at) != ':' { fail unexpected(src, r.at) }
-    r.at = skip_space(src, r.at + 1)
+    r.at += 1
+    r.skip(src)?
+}
+
+/// Goes over a closing bracket. The comments before it belong to what it closes.
+@inline
+priv fn Reader.close(mut r: Reader, src: [u8], mut t: uq.yaml.Tree, id: u32) {
+    r.at += 1
+    if r.spans { let i: u64 = r.ends.len() - (t.nodes.len() - id.to_u64()); r.ends[i] = r.at.to_u32() }
+    if r.notes.len() > 0 { r.add_foot(src, mut t, id) }
 }
 
 /// After a value: closes what ends here and goes to the next value. False when the document is done.
@@ -104,17 +145,25 @@ priv fn Reader.key(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) fails { uq.Bad
 priv fn Reader.after(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> bool fails { uq.Bad } {
     loop {
         let depth: u64 = r.open.len()
-        if depth == 0 { return false }
-        let map: bool = r.open[depth - 1].map
-        r.at = skip_space(src, r.at)
-        let c: u8 = byte_at(src, r.at)
-        if c == ',' {
-            r.at = skip_space(src, r.at + 1)
-            if map { r.key(src, mut t)? }
-            return true
+        if depth == 0 { r.end(src, mut t); return false }
+        let p: Parent = r.open[depth - 1]
+        let from: u64 = r.at
+        r.skip(src)?
+        if r.notes.len() > 0 { r.add_line(src, mut t, p.last, from, false) }
+        if byte_at(src, r.at) == ',' {
+            r.at += 1
+            let comma: u64 = r.at
+            let waiting: u64 = r.notes.len()
+            r.skip(src)?
+            if waiting == 0 && r.notes.len() > 0 { r.add_line(src, mut t, p.last, comma, true) }
+            let c: u8 = byte_at(src, r.at)
+            if c != '}' && c != ']' {
+                if p.map { r.key(src, mut t)? }
+                return true
+            }
         }
-        if c != (if map { '}' } else { ']' }) { fail unexpected(src, r.at) }
-        r.at += 1
+        if byte_at(src, r.at) != (if p.map { '}' } else { ']' }) { fail unexpected(src, r.at) }
+        r.close(src, mut t, p.node)
         r.open.truncate(depth - 1)
     }
 }
@@ -231,7 +280,7 @@ priv fn hex4(src: [u8], at: u64) -> Option<u32> {
 }
 
 /// A number ends where it can't go on, so `01` is `0` and then `1`.
-priv fn Reader.number(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> uq.yaml.Node fails { uq.Bad } {
+pub fn Reader.number(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> uq.yaml.Node fails { uq.Bad } {
     let from: u64 = r.at
     let digits: u64 = if byte_at(src, from) == '-' { from + 1 } else { from }
     let i: u64 = if byte_at(src, digits) == '0' { digits + 1 } else { digits_end(src, digits) }

@@ -1,0 +1,164 @@
+/// Comments in JSON: `// ..` and `/* .. */`.
+///
+/// Those above a key or an item are its head, those behind a value its line. What is behind an opening bracket is the
+/// line of the key, what is before a closing one the foot of the array or object.
+namespace uq.json
+
+/// Where the comment at `at` ends, `.None` when it is none.
+pub fn note_end(src: [u8], at: u64) -> Option<u64> {
+    let c: u8 = byte_at(src, at + 1)
+    if byte_at(src, at) != '/' { return .None }
+    if c == '/' {
+        let end: u64 = std.bytes.find_byte2(src, at, src.len, '\n', '\r')
+        while src[end - 1] == ' ' || src[end - 1] == '\t' { end -= 1 }
+        return .Some(end)
+    }
+    if c != '*' { return .None }
+    let end: u64 = std.bytes.find(src, at + 2, src.len, "*/")
+    if end >= src.len { .None } else { .Some(end + 2) }
+}
+
+@cold
+pub fn Reader.skip_notes(mut r: Reader, src: [u8]) fails { uq.Bad } {
+    r.noted = true
+    while byte_at(src, r.at) == '/' {
+        let .Some(end) = note_end(src, r.at) else { fail unexpected(src, r.at) }
+        let note: uq.yaml.Text = range(r.at, end)
+        r.notes.push(note)
+        if r.spans { r.marks.push(note) }
+        r.at = skip_space(src, end)
+    }
+}
+
+/// Line breaks in `from..to`, 9 when there is something else than spaces.
+pub fn breaks(src: [u8], from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to {
+        if src[i] == '\n' { n += 1 } else if src[i] != ' ' && src[i] != '\t' && src[i] != '\r' { return 9 }
+    }
+    std.num.min(n, 2)
+}
+
+priv fn note_stop(x: uq.yaml.Text) -> u64 { (x.at + x.len).to_u64() }
+
+/// Takes the first `n` comments that wait, `old` goes before them. With `line` all of it is one line.
+priv fn Reader.take(mut r: Reader, src: [u8], mut t: uq.yaml.Tree, n: u64, line: bool, old: uq.yaml.Text) -> uq.yaml.Text {
+    if n == 0 { return old }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_bytes(t.bytes(src, old))
+    if old.len > 0 { out.push_byte(if line { ' ' } else { '\n' }) }
+    for i in 0..n {
+        let from: u64 = r.notes[i].at.to_u64()
+        if i > 0 {
+            let gap: u64 = breaks(src, note_stop(r.notes[i - 1]), from)
+            out.push_str(if line { " " } else if gap == 2 { "\n\n" } else { "\n" })
+        }
+        uq.push_note(src[from..note_stop(r.notes[i])], line, mut out)
+    }
+    let source: uq.yaml.Text = range(r.notes[0].at.to_u64(), note_stop(r.notes[n - 1]))
+    let rest: Vec<uq.yaml.Text> = []
+    for i in n..r.notes.len() { rest.push(r.notes[i]) }
+    r.notes = move rest
+    if old.len > 0 { t.keep(out.view_of()) } else { t.keep_raw(out.view_of(), source) }
+}
+
+/// The comments before a node. One between a key and its value goes behind the value.
+@cold
+pub fn Reader.add_notes(mut r: Reader, src: [u8], mut t: uq.yaml.Tree, id: u32) {
+    let n: uq.yaml.Node = t.nodes[id]
+    let x: uq.yaml.Extra = t.extra(id)
+    let all: u64 = r.notes.len()
+    if n.key != 0 && n.key & uq.yaml.AT_INDEX == 0 && n.key != uq.yaml.IS_KEY { x.line = r.take(src, mut t, all, true, x.line) }
+    else { x.head = r.take(src, mut t, all, false, x.head) }
+    t.set_extra(id, x)
+}
+
+/// Comments on the line that ends at `from`: they belong to `id`. With `comma` only when nothing else follows on that line.
+@cold
+pub fn Reader.add_line(mut r: Reader, src: [u8], mut t: uq.yaml.Tree, id: u32, from: u64, comma: bool) {
+    let n: u64 = 0
+    let at: u64 = from
+    while n < r.notes.len() && breaks(src, at, r.notes[n].at.to_u64()) == 0 { at = note_stop(r.notes[n]); n += 1 }
+    let next: u64 = if n < r.notes.len() { r.notes[n].at.to_u64() } else { r.at }
+    if comma && next < src.len && breaks(src, at, next) == 0 { return }
+    let x: uq.yaml.Extra = t.extra(id)
+    x.line = r.take(src, mut t, n, true, x.line)
+    t.set_extra(id, x)
+}
+
+/// Comments behind the opening bracket of `id`.
+@cold
+pub fn Reader.add_opener(mut r: Reader, src: [u8], mut t: uq.yaml.Tree, id: u32) {
+    let n: uq.yaml.Node = t.nodes[id]
+    if n.key != 0 && n.key & uq.yaml.AT_INDEX == 0 { r.add_line(src, mut t, n.key, n.pos.to_u64() + 1, true) }
+}
+
+@cold
+pub fn Reader.add_foot(mut r: Reader, src: [u8], mut t: uq.yaml.Tree, id: u32) {
+    let x: uq.yaml.Extra = t.extra(id)
+    let n: u64 = r.notes.len()
+    x.foot = r.take(src, mut t, n, false, x.foot)
+    t.set_extra(id, x)
+}
+
+/// After a document: comments up to the end of the input are the line of its root, others belong to the next one.
+@inline
+pub fn Reader.end(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) {
+    let from: u64 = r.at
+    let at: u64 = skip_space(src, from)
+    if byte_at(src, at) != '/' { return }
+    // a mistake there fails with the next document
+    r.skip(src) catch { uq.Bad { .. } => { r.notes.clear(); r.at = from; return } }
+    let root: u32 = (t.nodes.len() - 1).to_u32()
+    while t.nodes[root].parent != 0 { root = t.nodes[root].parent }
+    if r.at < src.len { return r.add_line(src, mut t, root, from, true) }
+    let x: uq.yaml.Extra = t.extra(root)
+    let n: u64 = r.notes.len()
+    x.line = r.take(src, mut t, n, false, x.line)
+    t.set_extra(root, x)
+}
+
+/// Puts comments behind and before a closing bracket where YAML and others have a place for them.
+pub fn move_notes(mut t: uq.yaml.Tree, src: [u8], root: u32) {
+    for id in root..t.nodes.len().to_u32() {
+        let n: uq.yaml.Node = t.nodes[id]
+        if n.kind is .Scalar || n.child == 0 || n.extra == 0 { continue }
+        let x: uq.yaml.Extra = t.extra(id)
+        if id == root {
+            if x.line.len == 0 { continue }
+            x.foot = join(mut t, src, x.foot, x.line, '\n')
+        } else {
+            let last: u32 = n.child
+            loop {
+                let next: u32 = t.nodes[last].next
+                if next == 0 || (n.kind is .Map && t.nodes[next].next == 0) { break }
+                last = next
+            }
+            if x.foot.len > 0 {
+                let y: uq.yaml.Extra = t.extra(last)
+                y.foot = join(mut t, src, y.foot, x.foot, '\n')
+                t.set_extra(last, y)
+                x.foot = uq.yaml.Text {}
+            }
+            if x.line.len > 0 {
+                if n.key & uq.yaml.AT_INDEX != 0 { x.head = join(mut t, src, x.head, x.line, '\n') } else {
+                    let y: uq.yaml.Extra = t.extra(n.key)
+                    y.line = join(mut t, src, y.line, x.line, ' ')
+                    t.set_extra(n.key, y)
+                }
+            }
+        }
+        x.line = uq.yaml.Text {}
+        t.set_extra(id, x)
+    }
+}
+
+priv fn join(mut t: uq.yaml.Tree, src: [u8], a: uq.yaml.Text, b: uq.yaml.Text, between: u8) -> uq.yaml.Text {
+    if a.len == 0 { return b }
+    if b.len == 0 { return a }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_bytes(t.bytes(src, a))
+    out.push_byte(between)
+    out.push_bytes(t.bytes(src, b))
+    t.keep(out.view_of())
+}

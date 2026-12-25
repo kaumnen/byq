@@ -6,6 +6,7 @@ pub fn tool_options(file: str, input: str, output: str) -> Opts fails { Bad } {
     let r: Raw = Raw { input: input.clone(), output: if output == "" { input.clone() } else { output.clone() } }
     if file != "" { r.o.files.push(file.clone()) }
     check_formats(mut r)?
+    if output == "" { r.o.same = true }
     r.o.no_env = true
     // all output stays in the printer
     r.o.in_place = true

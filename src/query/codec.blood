@@ -21,9 +21,10 @@ pub fn Eval.write(mut e: Eval, id: u32, how: How, mut out: std.bytes.Bytes)
     if how.format == Format.Kyaml { return e.write_kyaml(id, how, mut out) }
     if how.format == Format.Props { put_raw_lead(mut out, e.text(e.origin(id).lead)) }
     match how.format {
-        .Json => if !(e.kind(id) is .Scalar && how.unwrap) {
+        .Json | .Jsonc => if !(e.kind(id) is .Scalar && how.unwrap) {
             let from: u64 = out.len()
-            json.emit(e.t, e.src.view_of(), id, how.indent, mut out)?
+            if how.format == Format.Json { json.emit(e.t, e.src.view_of(), id, how.indent, mut out)? }
+            else { json.emit_notes(e.t, e.src.view_of(), id, how.indent, mut out)? }
             if how.colors { add_colors(mut out, from, how.format) }
             return
         }
@@ -76,7 +77,11 @@ pub fn Eval.write_yaml(e: Eval, id: u32, how: How, mut out: std.bytes.Bytes) fai
 priv fn add_colors(mut out: std.bytes.Bytes, from: u64, format: Format) {
     let plain: Vec<u8> = out.view_range(from, out.len()).to_vec()
     out.truncate(from)
-    if format == Format.Toml { toml.paint(plain, mut out) } else { color.paint(plain, mut out) }
+    match format {
+        .Toml => toml.paint(plain, mut out)
+        .Jsonc => json.paint(plain, mut out)
+        _ => color.paint(plain, mut out)
+    }
 }
 
 /// Reads the first document in `x`, none when there is nothing. `first` is false for more input of `eval-all`.

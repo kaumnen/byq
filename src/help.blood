@@ -19,11 +19,11 @@ Examples:
   uq -n '.a.b = \"cat\"'                          make a new document
 
 Flags:
-  -i, --inplace                       write the result back to the first file, in YAML and HCL only what changed
+  -i, --inplace                       change the first file, in YAML, JSON and HCL only what it has to
       --reformat                      with -i, print the whole file again, also what -P, -I and -c do
   -n, --null-input                    don't read any input
-  -p, --input-format FORMAT           yaml, kyaml, json, xml, toml, hcl, ini, lua, props, csv, tsv, base64,
-                                      base64url or uri, by default what the name of the first file says
+  -p, --input-format FORMAT           yaml, kyaml, json, jsonc, xml, toml, hcl, ini, lua, props, csv, tsv,
+                                      base64, base64url or uri, by default what the name of the first file says
   -o, --output-format FORMAT          the same ones or shell, by default like the input
   -C, --colors                        always print with colors, by default only a terminal gets them
   -M, --no-colors                     never print with colors

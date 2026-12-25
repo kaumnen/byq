@@ -2,6 +2,7 @@
 """Compare uq with the real yq on mutated files of all formats: fuzz_formats.py BINARY [SECONDS] [SEED] [FORMAT]"""
 import json, random, re, sys
 from fuzz import TOKENS, compare, mutate, seeds
+from jsonc import plain
 from run import alike
 
 # format: files, what gets put into them, comments, flags for reading and writing it
@@ -9,7 +10,7 @@ FORMATS = {
     "json": (
         ['{"a": 1, "b": [true, null, "x y"], "c": {"d": 1.5e3}}\n{"e": "\\u00e9\\n"}\n', '[{"a": 1, "b": 2}, {"a": "3"}]', '"text"\n'],
         ['"', "{", "}", "[", "]", ",", ":", "1", "-", "1e9", "null", "\\", "\\u12", "\\ud83d", "\t", "é", "0", ".5", "{}", '"<<": '],
-        ["\n", " \r\n", "// x\n"], [["-I0"], ["-I4"], ["-r"], ["-C"]]),
+        ["\n", " \r\n", "// x\n", "/* y\n z */", "/* \"w */"], [["-I0"], ["-I4"], ["-r"], ["-C"]]),
     "xml": (
         ['<?xml version="1.0" encoding="UTF-8"?>\n<!-- top -->\n<a id="1">\n  <b>x &amp; y</b>\n  <b n="2"/>\n  text\n  <!-- in -->\n</a>\n',
          '<!DOCTYPE r [<!ENTITY w "x">]>\n<r xmlns:q="http://e.x"><q:i>1</q:i><q:i q:k="v">2</q:i><![CDATA[ <z> ]]></r>\n<!-- end -->\n',
@@ -108,9 +109,13 @@ def main():
         if source == "hcl":
             # yq can't have integers with more than 64 bits
             target, args, expr, text = "json", ["-I0"], ".", re.sub(r"(\de\d)\d+", r"\1", text)
+        if source == "json" and plain(text) != text:
+            # yq gets it without comments and commas at the end
+            expr, text = f'... comments="" | {expr}', text if plain(text).strip() else ""
         return ["-p", source, "-o", target, *args, expr], text
 
-    compare(sys.argv[1], job, seconds, seed, lambda *x: (hcl_alike if x[2].startswith("-p hcl") else alike)(*x))
+    compare(sys.argv[1], job, seconds, seed, lambda *x: (hcl_alike if x[2].startswith("-p hcl") else alike)(*x),
+            lambda args, text: plain(text) if args[1] == "json" else text)
 
 
 if __name__ == "__main__":

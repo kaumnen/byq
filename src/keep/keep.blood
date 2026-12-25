@@ -73,9 +73,17 @@ pub struct Keep {
     /// what the expression did to them, the parser doesn't find a place for every comment
     priv gone: u64 = 0
     priv come: u64 = 0
+    /// JSON: comments count
+    priv noted: bool = false
+    /// comments that stay in the text though what they were on is gone
+    priv spared: u64 = 0
+    priv json: JsonLook = JsonLook {}
+    /// the last value that was looked at, and room to work it out
+    priv word: std.bytes.Bytes
+    priv spare_tree: uq.yaml.Tree
 }
 
-pub fn Keep.new(on: bool) -> Keep { Keep { on: on, text: std.bytes.Bytes.new() } }
+pub fn Keep.new(on: bool) -> Keep { Keep { on: on, text: std.bytes.Bytes.new(), word: std.bytes.Bytes.new(), spare_tree: uq.yaml.Tree.new() } }
 
 /// When all lines end with `\r\n` they get `\n`, until `put_cr`.
 pub fn Keep.take_cr(mut k: Keep, mut data: Vec<u8>) {
@@ -150,7 +158,7 @@ pub fn Keep.compare(mut k: Keep, mut t: uq.yaml.Tree, s: [u8], i: u64, root: u32
 }
 
 /// Is there still something that had a comment before? Then the expression removed it, and didn't only replace what it was on.
-priv fn Keep.lost_notes(k: Keep, t: uq.yaml.Tree, root: u32) -> bool {
+pub fn Keep.lost_notes(k: Keep, t: uq.yaml.Tree, root: u32) -> bool {
     let had: std.Set<u64> = std.Set.new()
     for i in 0..k.b.nodes.len() {
         let x: uq.yaml.Extra = k.extra(k.b.nodes_from + i.to_u32())
@@ -386,6 +394,13 @@ pub fn Keep.put(mut k: Keep, b: [u8]) -> uq.yaml.Text {
     let at: u32 = k.text.len().to_u32()
     if k.crlf { with_cr(b, mut k.text) } else { k.text.push_bytes(b) }
     uq.yaml.Text { at: at, len: k.text.len().to_u32() - at }
+}
+
+/// Text that has the line breaks of the file already.
+pub fn Keep.put_as_is(mut k: Keep, b: [u8]) -> uq.yaml.Text {
+    let at: u32 = k.text.len().to_u32()
+    k.text.push_bytes(b)
+    uq.yaml.Text { at: at, len: b.len.to_u32() }
 }
 
 pub fn Keep.replace(mut k: Keep, s: [u8], at: u64, end: u64, text: uq.yaml.Text, rank: u8) {

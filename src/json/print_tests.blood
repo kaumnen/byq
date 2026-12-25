@@ -50,3 +50,29 @@ test "strings in json" {
     assert quoted("é\u{2028}😀, and more than thirty two bytes\t") == "\"é\\u2028😀, and more than thirty two bytes\\t\""
     assert quoted(b"\xff.\xe2\x80.\xed\xa0\x80") == "\"\u{fffd}.\u{fffd}\u{fffd}.\u{fffd}\u{fffd}\u{fffd}\""
 }
+
+/// Reads JSON and prints it with its comments.
+priv fn again(input: [u8], indent: u32) -> str {
+    let t: uq.yaml.Tree = uq.yaml.Tree.new()
+    let r: Reader = Reader.new(0)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        while r.next(input, mut t)? is .Some(id) { emit_notes(t, input, id, indent, mut out)? }
+    } catch {
+        uq.Bad { .. } => { out.push_str("bad") }
+        uq.Unsupported { .. } => { out.push_str("unsupported") }
+    }
+    out.into_str_lossy()
+}
+
+test "comments are printed where they were" {
+    for s in ["// a\n1 // b\n", "{\n  // a\n  \"a\": 1, // b\n  \"b\": { // c\n    \"d\": []\n    // e\n  }, // f\n  \"g\": {\n    // h\n  }\n}\n",
+        "[\n  /* a\n   * b */\n  1, /* c */\n  // d\n\n  // e\n  2\n  // f\n] // g\n"] {
+        assert again(s, 2) == s
+    }
+}
+
+test "on one line comments get an end" {
+    assert again("[1, // a */ b\n2]", 0) == "[1, /* a * / b */2]\n"
+    assert again("// a\n1", 0) == "/* a */ 1\n"
+}

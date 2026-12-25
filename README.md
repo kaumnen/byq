@@ -20,7 +20,7 @@
 > Blood is still unstable and uq evolves with it. Flags and output can change before 1.0, so use a fixed version in scripts and CI.
 
 - queries, edits, merges and converts files
-- `-i` changes only the lines it has to, spaces, empty lines and comments in the rest of a YAML or Terraform file stay as they are
+- `-i` changes only the lines it has to, spaces, empty lines and comments in the rest of a YAML, JSON or Terraform file stay as they are
 - keeps comments, anchors and the order of keys
 - one 2 MB binary, nothing else to install
 
@@ -75,7 +75,7 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 
 - [Expressions](https://uq.kaumnen.com/docs/expressions/): how to read, filter and change things
 - [Operators](https://uq.kaumnen.com/docs/operators/): everything an expression can use
-- [Formats](https://uq.kaumnen.com/docs/formats/): YAML, JSON, XML, TOML, HCL, INI, CSV and the others
+- [Formats](https://uq.kaumnen.com/docs/formats/): YAML, JSON with and without comments, XML, TOML, HCL, INI, CSV and the others
 - [Recipes](https://uq.kaumnen.com/docs/recipes/): ready to copy
 
 ## AI agents

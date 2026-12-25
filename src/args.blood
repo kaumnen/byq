@@ -17,6 +17,8 @@ pub struct Opts {
     pub unwrap: bool = true
     pub output: Format = .Yaml
     pub input: Format = .Yaml
+    /// nobody asked for `output`, it is what the file has
+    pub same: bool = false
     pub look: yaml.Look = yaml.Look {}
     /// spaces for json and xml
     pub indent: u32 = 2
@@ -136,6 +138,7 @@ priv fn known_format(v: str) -> Option<Format> {
     match v {
         "yaml" | "y" | "yml" => .Some(.Yaml)
         "json" | "j" => .Some(.Json)
+        "jsonc" => .Some(.Jsonc)
         "toml" => .Some(.Toml)
         "ini" | "i" => .Some(.Ini)
         "props" | "p" | "properties" => .Some(.Props)
@@ -347,7 +350,7 @@ priv fn check_formats(mut r: Raw) fails { Bad } {
     if is_auto(r.input) {
         let ext: str = if r.o.files.len() > 0 { extension(r.o.files[0]) } else { "" }
         r.input = if known_format(ext) is .Some(_) { ext } else { "yaml" }
-        if is_auto(r.output) { r.output = r.input.clone() }
+        if is_auto(r.output) { r.output = r.input.clone(); r.o.same = true }
     } else if is_auto(r.output) { r.output = "yaml" }
     r.o.output = format_of(r.output)?
     r.o.input = format_of(r.input)?

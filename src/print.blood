@@ -12,6 +12,8 @@ pub struct Printer {
     /// something other than null and false was printed, for `-e`
     pub matched: bool = false
     pub colors: bool = false
+    /// a JSON file with comments keeps them
+    pub notes: bool = false
 }
 
 pub fn Printer.new() -> Printer { Printer { out: std.bytes.Bytes.with_capacity(1 << 16) } }
@@ -48,6 +50,7 @@ priv fn Printer.whole(mut p: Printer, mut e: Eval, id: u32, o: Opts) needs { std
     let from: u64 = p.out.len()
     let how: How = o.how()
     how.colors = p.colors
+    if p.notes && how.format == Format.Json { how.format = .Jsonc }
     e.write(id, how, mut p.out)?
     end(mut p, from, o)?
 }

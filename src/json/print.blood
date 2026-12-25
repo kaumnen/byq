@@ -83,7 +83,20 @@ priv fn push_text(mut out: std.bytes.Bytes, t: uq.yaml.Tree, src: [u8], x: uq.ya
     push_string(mut out, all, at, at + x.len.to_u64())
 }
 
-priv fn scalar(t: uq.yaml.Tree, src: [u8], n: uq.yaml.Node, mut out: std.bytes.Bytes) fails { uq.Bad, uq.Unsupported } {
+/// One value the way it is after it was written and read again. `room` is only used while it runs.
+pub fn plain(t: uq.yaml.Tree, src: [u8], n: uq.yaml.Node, mut room: uq.yaml.Tree, mut out: std.bytes.Bytes) fails { uq.Bad, uq.Unsupported } {
+    scalar(t, src, n, mut out)?
+    let c: u8 = out.byte(0)
+    if c != '-' && (c < '0' || c > '9') || is_plain_int(out.view_of()) { return }
+    let b: Vec<u8> = out.view_of().to_vec()
+    room.side.clear()
+    let r: Reader = Reader.new(0)
+    let x: uq.yaml.Node = r.number(b, mut room)?
+    out.clear()
+    out.push_bytes(room.bytes(b, x.text))
+}
+
+pub fn scalar(t: uq.yaml.Tree, src: [u8], n: uq.yaml.Node, mut out: std.bytes.Bytes) fails { uq.Bad, uq.Unsupported } {
     if n.tag == uq.yaml.TAG_STR { return push_text(mut out, t, src, n.text) }
     let v: [u8] = t.bytes(src, n.text)
     let custom: bool = false

@@ -21,8 +21,8 @@ test "documents follow each other, also without a space" {
 }
 
 test "broken json" {
-    for s in ["[1,]", "{\"a\":1,}", "[1 2]", "[01]", "{a:1}", "{\"a\"}", "[1}", "[", "\"a", "\"\t\"", "\"\\x\"", "\"\\u12\"",
-        "1.", "-", "1e+", "+1", "nul", "NaN", "1e999", "// a\n1", "\u{feff}1"] {
+    for s in ["[,]", "{,}", "[1,,2]", "{\"a\":1,,}", "[1 2]", "[01]", "{a:1}", "{\"a\"}", "[1}", "[", "\"a", "\"\t\"", "\"\\x\"", "\"\\u12\"",
+        "1.", "-", "1e+", "+1", "nul", "NaN", "1e999", "/ a\n1", "/* a", "[1 /]"] {
         assert read_all(s) == "bad"
     }
 }
@@ -52,4 +52,45 @@ test "nodes know their parents and keys" {
         assert t.nodes[i + 1].parent == parents[i]
         assert t.nodes[i + 1].key == keys[i]
     }
+}
+
+/// The comments of all nodes, `node head|line|foot`.
+priv fn notes(input: [u8]) -> str {
+    let t: uq.yaml.Tree = uq.yaml.Tree.new()
+    let r: Reader = Reader.new(0)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    try {
+        while r.next(input, mut t)? is .Some(_) {}
+    } catch { uq.Bad { .. } => { out.push_str("bad") } }
+    for id in 1..t.nodes.len().to_u32() {
+        let x: uq.yaml.Extra = t.extra(id)
+        if x.head.len + x.line.len + x.foot.len == 0 { continue }
+        out.push_u64(id.to_u64())
+        for c in [x.head, x.line, x.foot] { out.push_byte('|'); out.push_bytes(t.bytes(input, c)) }
+        out.push_byte('\n')
+    }
+    out.into_str_lossy()
+}
+
+test "comments and commas at the end are fine" {
+    assert read_all("[1,]") == "[1]\n"
+    assert read_all("{\"a\":1 , }") == "{\"a\":1}\n"
+    assert read_all("// a\n[1, /* b */ 2 // c\n]/**/") == "[1,2]\n"
+    assert read_all("[\"// no\", \"/* no */\"]") == "[\"// no\",\"/* no */\"]\n"
+    assert read_all("\u{feff}1") == "1\n"
+    assert read_all("// a") == "null\n"
+}
+
+test "comments go to what they are about" {
+    // map, a, 1, b, 2
+    assert notes("// top\n{\n  // a\n  \"a\": 1, // one\n  /* b */ \"b\": 2 // two\n  // foot\n}\n// end") == "1|# top|# end|# foot\n2|# a||\n3||# one|\n4|# b||\n5||# two|\n"
+    // list, 1, 2
+    assert notes("[1, /* two */ 2]") == "3|# two||\n"
+    assert notes("[1, // one\n2]") == "2||# one|\n"
+    // map, a, list, 1
+    assert notes("{\"a\": [ // open\n1\n] // close\n}") == "2||# open|\n3||# close|\n"
+    assert notes("{\"a\": /* mid */ 1 // line\n}") == "3||# mid # line|\n"
+    assert notes("{ /* in */ }") == "1|||# in\n"
+    assert notes("/* a\n * b\n */ 1") == "1|# a\n# b||\n"
+    assert notes("1 // a\n// b\n2") == "1||# a|\n2|# b||\n"
 }

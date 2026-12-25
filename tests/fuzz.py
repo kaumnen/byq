@@ -56,14 +56,14 @@ def execute(binary, args, text):
     return r.returncode, r.stdout, r.stderr
 
 
-def compare(binary, job, seconds, seed, alike=alike):
-    """Runs what `job(rnd)` makes, arguments and input, with both until the time is up."""
+def compare(binary, job, seconds, seed, alike=alike, for_yq=lambda args, text: text):
+    """Runs what `job(rnd)` makes, arguments and input, with both until the time is up. `for_yq` is the input yq gets."""
     uq, yq = os.path.abspath(binary), fetch.yq()
     rnd, count, wrong = random.Random(seed), collections.Counter(), []
 
     def check(job):
         args, text = job
-        return args, text, execute(yq, args, text), execute(uq, args, text)
+        return args, text, execute(yq, args, for_yq(args, text)), execute(uq, args, text)
 
     end = time.time() + seconds
     with ThreadPoolExecutor(os.cpu_count()) as pool:

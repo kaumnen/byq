@@ -255,7 +255,7 @@ def edits(s, root):
     failed, text = s.call("edit", file="sub/data.json", expression='.a += 3 | .n = load("app.yaml").name')
     check("edit JSON", not failed and json.loads(get(os.path.join(root, "sub/data.json"))) == {"a": [1, 2, 3], "n": "shop"}, text)
     failed, text = s.call("edit", file="sub/noext", expression=".a = 5", input_format="json")
-    check("edit keeps the format", not failed and get(os.path.join(root, "sub/noext")) == '{\n  "a": 5\n}\n', get(os.path.join(root, "sub/noext")))
+    check("edit keeps the format", not failed and get(os.path.join(root, "sub/noext")) == '{"a": 5}', get(os.path.join(root, "sub/noext")))
     os.chmod(app, 0o440)
     failed, text = s.call("edit", file="app.yaml", expression=".name = 5")
     check("edit of a read-only file", failed and "read-only" in text and get(app) == APP.replace("31", "32"), text)

@@ -7,6 +7,7 @@ uq picks the format by the name of the first file and prints the same one. `-p` 
 | [YAML](#yaml) | `yaml`, `y` | `.yaml`, `.yml` | ✓ | ✓ |
 | [KYAML](#kyaml) | `kyaml`, `ky` | | ✓ | ✓ |
 | [JSON](#json) | `json`, `j` | `.json` | ✓ | ✓ |
+| [JSONC](#jsonc) | `jsonc` | `.jsonc` | ✓ | ✓ |
 | [XML](#xml) | `xml`, `x` | `.xml` | ✓ | ✓ |
 | [TOML](#toml) | `toml` | `.toml` | ✓ | ✓ |
 | [HCL](#hcl) | `hcl`, `tf` | `.hcl`, `.tf`, `.tfvars` | ✓ | ✓ |
@@ -93,7 +94,7 @@ These print the whole file again:
 - expressions that turn a document into something else, like `.image` or `to_entries`
 - more than one file, except with `eval-all`
 
-HCL files work the same way, lines that change get the layout of `terraform fmt`. Files in other formats are always printed as a whole.
+JSON and HCL files work the same way. Lines that change in HCL get the layout of `terraform fmt`. Files in other formats are always printed as a whole.
 
 ## KYAML
 
@@ -143,6 +144,64 @@ uq -o json -I 0 '.db' app.yaml
 
 ```json
 {"host":"localhost","ports":[5432,5433]}
+```
+
+## JSONC
+
+JSON with comments, like in `tsconfig.json` and the settings of VS Code. A comma after the last item is fine too.
+
+```jsonc tsconfig.json
+{
+  "compilerOptions": {
+    "target": "es2022", // node 18
+    "lib": ["es2022"],
+    /* checks */
+    "strict": true,
+  }
+}
+```
+
+`-i` only changes what it has to, here and in JSON without comments.
+
+```sh
+uq -i '.compilerOptions.target = "es2024" | .compilerOptions.lib += "dom"' tsconfig.json
+cat tsconfig.json
+```
+
+```jsonc
+{
+  "compilerOptions": {
+    "target": "es2024", // node 18
+    "lib": ["es2022", "dom"],
+    /* checks */
+    "strict": true,
+  }
+}
+```
+
+Files that end with `.json` can have comments too and keep them. `-o json` prints JSON without comments, `-o jsonc` with them.
+
+```sh
+uq -o json -I 0 tsconfig.json
+```
+
+```json
+{"compilerOptions":{"target":"es2024","lib":["es2022","dom"],"strict":true}}
+```
+
+In YAML they become YAML comments.
+
+```sh
+uq -o yaml .compilerOptions tsconfig.json
+```
+
+```yaml
+target: es2024 # node 18
+lib:
+  - es2022
+  - dom
+# checks
+strict: true
 ```
 
 ## XML

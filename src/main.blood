@@ -52,9 +52,15 @@ priv struct Work {
 
 /// Can `-i` change only parts of the file?
 priv fn wants_edits(o: Opts) -> bool {
+    if is_json(o.input) {
+        return o.in_place && !o.reformat && !o.pretty && o.input == o.output && !o.null_input && !o.nul && !o.colors && !o.unwrap
+            && o.front == "" && (o.together || o.files.len() == 1)
+    }
     o.in_place && !o.reformat && !o.pretty && o.input == Format.Yaml && o.output == Format.Yaml && !o.null_input
         && !o.nul && !o.no_doc && !o.colors && o.unwrap && (o.together || o.files.len() == 1)
 }
+
+priv fn is_json(f: Format) -> bool { f == Format.Json || f == Format.Jsonc }
 
 /// The same line by line.
 priv fn wants_rows(o: Opts) -> bool {
@@ -67,10 +73,15 @@ priv fn compare(mut w: Work, r: Ctx) {
     if !w.keep.on { return }
     let n: u64 = w.keep.docs.len()
     let from: u64 = if w.e.opts.together || n == 0 { 0 } else { n - 1 }
-    if r.len == 0 && n > 0 && !w.e.opts.together { w.keep.drop(w.e.t, w.e.src.view_of(), n - 1); return }
+    let json: bool = is_json(w.e.opts.input)
+    if r.len == 0 && n > 0 && !w.e.opts.together {
+        if json { w.keep.drop_json(w.e.src.view_of(), n - 1) } else { w.keep.drop(w.e.t, w.e.src.view_of(), n - 1) }
+        return
+    }
     if n == 0 || r.len.to_u64() != n - from { w.keep.on = false; return }
     for i in from..n {
         let id: u32 = w.e.pool[r.at + (i - from).to_u32()]
+        if json { w.keep.compare_json(mut w.e.t, w.e.src.view_of(), i, id, w.p.notes || w.e.opts.input == Format.Jsonc); continue }
         let lead: yaml.Text = w.e.origin(id).lead
         w.keep.compare(mut w.e.t, w.e.src.view_of(), i, id, lead)
     }
@@ -145,6 +156,7 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
     let parser: yaml.Parser = if later || !o.header { yaml.Parser.whole(from) } else { yaml.Parser.new(lead.from, lead.line) }
     parser.spans = w.keep.on && index == 0
     let reader: json.Reader = json.Reader.new(from)
+    reader.spans = w.keep.on && index == 0 && is_json(o.input)
     let tables: toml.Reader = toml.Reader.new(from)
     let at: yaml.Origin = yaml.Origin {
         file: index.to_u32()
@@ -157,17 +169,24 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
         let extras: u64 = w.e.t.extras.len()
         let root: Option<u32> = match o.input {
             .Yaml => parser.next(w.e.src.view_of(), mut w.e.t)?
-            .Json => reader.next(w.e.src.view_of(), mut w.e.t)?
+            .Json | .Jsonc => reader.next(w.e.src.view_of(), mut w.e.t)?
             .Toml => tables.next(mut w.e)?
             // the others have one document
             .Ini if at.doc == 0 => .Some(ini.read(w.e.src.view_of(), from, o.ini, mut w.e.t)?)
             _ => if at.doc > 0 { .None } else { w.e.read(o.input, all, true)? }
         }
+        if reader.noted && root is .Some(r) {
+            if o.same { w.p.notes = true }
+            // `-o json` means no comments
+            if !o.same && o.input == Format.Json { w.keep.on = false }
+            if !is_json(o.output) { json.move_notes(mut w.e.t, w.e.src.view_of(), r) }
+        }
         // only comments: they are printed with an empty node
         let empty: bool = root is .None
         if empty && at.doc == 0 && !o.header && is_yaml { lead.text.push_bytes(w.e.src.view_range(from, end)) }
         if empty && (at.doc > 0 || lead.text.len() == 0) { break }
-        if parser.spans { if root is .Some(r) { w.keep.remember(mut parser, w.e.t, r, extras) } else { w.keep.on = false } }
+        if reader.spans && root is .Some(r) { w.keep.remember_json(mut reader, w.e.t, r, extras) }
+        if parser.spans && is_yaml { if root is .Some(r) { w.keep.remember(mut parser, w.e.t, r, extras) } else { w.keep.on = false } }
         let id: u32 = root ?? w.e.t.add(yaml.Node { tag: yaml.TAG_NULL })
         at.lead = if lead.text.len() > 0 { w.e.t.keep(lead.text.view_of()) } else { yaml.Text {} }
         w.e.set_origin(id, at)
@@ -248,7 +267,8 @@ priv fn start(args: Vec<str>) needs { World, std.sys.Stdio, Posix, std.os.Libc }
 /// What `-i` writes: the old text with the edits in it, or all that was printed.
 priv fn new_text(mut w: Work, o: Opts) -> std.bytes.Bytes needs { World } {
     if w.before is .Some(old) { if by_rows(w.e.src, old.view_of(), w.p.out.view_of(), o) is .Some(b) { return b } }
-    let text: Option<std.bytes.Bytes> = if w.keep.on { w.keep.finish(w.e.src.view_range(0, w.first), o.header) } else { .None }
+    let text: Option<std.bytes.Bytes> = if !w.keep.on { .None } else if is_json(o.input) { w.keep.finish_json(w.e.src.view_range(0, w.first)) }
+        else { w.keep.finish(w.e.src.view_range(0, w.first), o.header) }
     let all: std.bytes.Bytes = std.bytes.Bytes.new()
     if text is .Some(b) { all.push_bytes(b.view_of()); all.push_bytes(w.below.view_of()) } else { std.mem.swap(mut all, mut w.p.out) }
     w.keep.put_cr(mut all)
