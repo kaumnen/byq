@@ -263,6 +263,17 @@ def read(yq, text):
     return data, sorted(line for line in lines if line)
 
 
+def only_inner_notes_gone(old, new):
+    """A comment that is inside of the new block now goes with it the next time. New lines can get another indent then."""
+    left = [line.split() for line in new.split(b"\n") if line.strip()]
+    for line in old.split(b"\n"):
+        if left and line.split() == left[0]:
+            left.pop(0)
+        elif line.strip() and not re.match(rb"[ \t]+#", line):
+            return False
+    return not left
+
+
 def check(uq, yq, job):
     expr, text, twice = job
     plain = text.replace(b"\r\n", b"\n")
@@ -306,10 +317,7 @@ def check(uq, yq, job):
     if twice and all(len(set(k)) == len(k) for k in keys) and not re.search(rb"&[^ \n]+[ \t]+#", out):
         again = edit(uq, [], expr, out)[1]
         once = edit(uq, ["--reformat"], expr, whole[1])[1]
-        # a comment that is inside of the new block now goes with it the next time
-        left = [line for line in out.split(b"\n") if not re.match(rb"[ \t]+#", line) or line in again.split(b"\n")]
-        # the indent for new lines can be another one then
-        if again.split() not in (out.split(), b"\n".join(left).split()) and once == whole[1]:
+        if again.split() != out.split() and not only_inner_notes_gone(out, again) and once == whole[1]:
             return "twice", f"{out!r}\n  and once more {again!r}"
     return "same", ""
 
