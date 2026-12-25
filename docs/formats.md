@@ -2,21 +2,24 @@
 
 uq picks the format by the name of the first file and prints the same one. `-p` sets what it reads, `-o` what it prints.
 
-| | name | files | read | write |
-|---|---|---|:-:|:-:|
-| [YAML](#yaml) | `yaml`, `y` | `.yaml`, `.yml` | ✓ | ✓ |
-| [KYAML](#kyaml) | `kyaml`, `ky` | | ✓ | ✓ |
-| [JSON](#json) | `json`, `j` | `.json` | ✓ | ✓ |
-| [JSONC](#jsonc) | `jsonc` | `.jsonc` | ✓ | ✓ |
-| [XML](#xml) | `xml`, `x` | `.xml` | ✓ | ✓ |
-| [TOML](#toml) | `toml` | `.toml` | ✓ | ✓ |
-| [HCL](#hcl) | `hcl`, `tf` | `.hcl`, `.tf`, `.tfvars` | ✓ | ✓ |
-| [INI](#ini) | `ini` | `.ini` | ✓ | ✓ |
-| [properties](#properties) | `props`, `p` | `.properties` | ✓ | ✓ |
-| [CSV and TSV](#csv-and-tsv) | `csv`, `c`, `tsv`, `t` | `.csv`, `.tsv` | ✓ | ✓ |
-| [Lua](#lua) | `lua`, `l` | `.lua` | ✓ | ✓ |
-| [base64 and URI](#base64-and-uri) | `base64`, `base64url`, `uri` | | ✓ | ✓ |
-| [shell](#shell) | `shell`, `s` | | | ✓ |
+| | name | files | read | write | comments | exact edits |
+|---|---|---|:-:|:-:|:-:|:-:|
+| [YAML](#yaml) | `yaml`, `y` | `.yaml`, `.yml` | ✓ | ✓ | ✓ | ✓ |
+| [KYAML](#kyaml) | `kyaml`, `ky` | | ✓ | ✓ | ✓ | |
+| [JSON](#json) | `json`, `j` | `.json` | ✓ | ✓ | ✓ | ✓ |
+| [JSONC](#jsonc) | `jsonc` | `.jsonc` | ✓ | ✓ | ✓ | ✓ |
+| [TOML](#toml) | `toml` | `.toml` | ✓ | ✓ | ✓ | ✓ |
+| [HCL](#hcl) | `hcl`, `tf` | `.hcl`, `.tf`, `.tfvars` | ✓ | ✓ | ✓ | ✓ |
+| [XML](#xml) | `xml`, `x` | `.xml` | ✓ | ✓ | ✓ | |
+| [properties](#properties) | `props`, `p` | `.properties` | ✓ | ✓ | ✓ | |
+| [INI](#ini) | `ini` | `.ini` | ✓ | ✓ | | |
+| [Lua](#lua) | `lua`, `l` | `.lua` | ✓ | ✓ | | |
+| [CSV and TSV](#csv-and-tsv) | `csv`, `c`, `tsv`, `t` | `.csv`, `.tsv` | ✓ | ✓ | | |
+| [base64 and URI](#base64-and-uri) | `base64`, `base64url`, `uri` | | ✓ | ✓ | | |
+| [shell](#shell) | `shell`, `s` | | | ✓ | | |
+
+- **comments**: they are still there when uq writes the same format. INI and Lua files lose them, also with `-i`. Properties files lose those below the last key. TOML files keep all of them with `-i`, but when the whole file is printed, those behind table headers, at the end of the file and some in arrays are gone.
+- **exact edits**: `-i` changes only what it has to, see [Editing a file](#editing-a-file). In the other formats it writes the whole file again.
 
 Null is an empty value in CSV, XML, INI, properties and shell. TOML leaves the key out.
 
