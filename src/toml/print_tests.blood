@@ -8,6 +8,9 @@ test "prints toml" {
         assert to_toml("a: {b: {c: 1}}\nl: [{x: 1}, {y: {z: 2}}]\ns: \"é\\t\\u200b\"\nn: ~\n\"x y\": [1, ~, {q: 1}]\n") ==
             "s = \"é\\t\\u200b\"\n\"x y\" = [1, \"\", { q = 1 }]\n\n[a.b]\nc = 1\n\n[[l]]\nx = 1\n[[l]]\n\n[l.y]\nz = 2\n"
         assert to_toml("a: &x [1]\nb: *x\n") == "a = [1]\nb = [1]\n"
+        assert to_toml("a: [.5, -5., 05.5, .INF, -.inf, .NaN, 1e3]\n") == "a = [0.5, -5.0, 5.5, inf, -inf, nan, 1e3]\n"
+        assert to_toml("a: [010, -0x1F, 0X1F, 0B1, 1__0, 0, +1_0, True]\n") == "a = [10, -31, 0x1F, 0b1, 10, 0, +1_0, true]\n"
+        assert to_toml("a: [2020-1-1, 2020-01-01, 2020-01-01T10:00:00.5Z]\n") == "a = [\"2020-1-1\", 2020-01-01, 2020-01-01T10:00:00.5Z]\n"
         assert to_toml("x") == "x\n"
         assert to_toml("[1]") == "bad"
     }

@@ -1,0 +1,79 @@
+/// Values of other formats the way TOML has them.
+namespace uq.toml
+
+/// Digits with single underscores in between.
+priv fn is_clean(b: [u8]) -> bool {
+    if b.len == 0 || b[0] == '_' || b[b.len - 1] == '_' { return false }
+    for i in 1..b.len { if b[i] == '_' && b[i - 1] == '_' { return false } }
+    true
+}
+
+priv fn lower(b: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in b { out.push_byte(if c >= 'A' && c <= 'Z' { c | 0x20 } else { c }) }
+    out
+}
+
+/// A number or boolean as TOML writes it, `.None` when `b` can stay.
+pub fn plain_form(b: [u8], tag: u16) -> Option<std.bytes.Bytes> {
+    if b.len == 0 { return .None }
+    let out: std.bytes.Bytes = if tag == uq.yaml.TAG_BOOL { lower(b) }
+        else if tag == uq.yaml.TAG_INT { int_form(b) }
+        else if tag == uq.yaml.TAG_FLOAT { float_form(b) }
+        else { return .None }
+    if out.len() == 0 || out.view_of().eq(b) { .None } else { .Some(out) }
+}
+
+/// Empty when it can stay.
+priv fn int_form(b: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let signed: bool = b[0] == '+' || b[0] == '-'
+    let d: [u8] = if signed { b[1..b.len] } else { b }
+    let based: bool = d.len > 2 && d[0] == '0' && !is_digit(d[1]) && d[1] != '_'
+    if based && !signed && (d[1] == 'x' || d[1] == 'o' || d[1] == 'b') && is_clean(d[2..d.len]) { return out }
+    if !based && is_clean(d) && (d.len == 1 || d[0] != '0') { return out }
+    if uq.go_parse_int(b) is .Some(n) {
+        if n.value < 0 { out.push_i64(n.value) } else { uq.go_push_int(mut out, n.format, n.value) }
+    } else if based && !signed {
+        out.push_bytes(lower(d[0..2]).view_of())
+        out.push_bytes(d[2..d.len])
+    }
+    out
+}
+
+/// `inf` and `nan` have no dot, all others have digits on both sides of it.
+priv fn float_form(b: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = if b[0] == '+' || b[0] == '-' { 1 } else { 0 }
+    out.push_bytes(b[0..i])
+    let word: std.bytes.Bytes = lower(b[(if i < b.len && b[i] == '.' { i + 1 } else { i })..b.len])
+    if word.view_of().eq("inf") || word.view_of().eq("nan") { out.push_bytes(word.view_of()); return out }
+    while i + 1 < b.len && b[i] == '0' && is_digit(b[i + 1]) { i += 1 }
+    if i < b.len && b[i] == '.' { out.push_byte('0') }
+    while i < b.len {
+        out.push_byte(b[i])
+        if b[i] == '.' && (i + 1 == b.len || !is_digit(b[i + 1])) { out.push_byte('0') }
+        i += 1
+    }
+    out
+}
+
+/// Is it a date that TOML has too?
+pub fn is_toml_date(b: [u8]) -> bool {
+    let i: u64 = like(b, 0, "0000-00-00")
+    if i == 0 || i == b.len { return i != 0 }
+    if b[i] != 'T' && b[i] != 't' && b[i] != ' ' { return false }
+    i = like(b, i + 1, "00:00:00")
+    if i == 0 { return false }
+    if i + 1 < b.len && b[i] == '.' && is_digit(b[i + 1]) { i += 1; while i < b.len && is_digit(b[i]) { i += 1 } }
+    if i == b.len || i + 1 == b.len && (b[i] == 'Z' || b[i] == 'z') { return true }
+    (b[i] == '+' || b[i] == '-') && like(b, i + 1, "00:00") == b.len
+}
+
+/// Where the text at `from` ends that looks like `form`, with any digit for a `0`. 0 when it doesn't.
+priv fn like(b: [u8], from: u64, form: str) -> u64 {
+    let f: [u8] = std.bytes.of_str(form)
+    if b.len < from + f.len { return 0 }
+    for i in 0..f.len { if if f[i] == '0' { !is_digit(b[from + i]) } else { b[from + i] != f[i] } { return 0 } }
+    from + f.len
+}

@@ -92,8 +92,21 @@ def hcl_alike(want, got, about, doc):
 
 def toml_alike(want, got, about, doc):
     """Where uq reads and prints toml in another way than yq on purpose: `*` and `?` in keys are no patterns, `{a.b = 1, a.c = 2}` has
-    both, and `x = [{a = 1}]` stays on one line, so that the next key doesn't end up in it. keep_toml.py compares these with Python"""
-    return alike(want, got, about, doc) or bool(re.search(r"""["'][^"'\n]*[*?][^"'\n]*["']\s*[].=]|[{,][^=,{}\n]*\.[^=,{}\n]*=|=\s*\[\s*\{""", doc))
+    both, `x = [{a = 1}]` stays on one line, so that the next key doesn't end up in it, pairs come before all tables, and `.5`, `010`,
+    `.inf` or `True` get the form that TOML has. keep_toml.py compares these with Python"""
+    def number(m):
+        s = m[0].replace("_", "").lower()
+        try:
+            return repr(float(int(s, 0) if re.match("[-+]?0[xob]", s) else float(re.sub(r"\.(?=inf|nan)", "", s))))
+        except ValueError:
+            return s
+
+    def lines(s):
+        s = re.sub(r"\x1b\[[\d;]*m", "", s)
+        s = re.sub(r"\b(true|false)\b", lambda m: m[0].lower(), re.sub(r'"(\d{4}-\d[^"]*)"', r"\1", s), flags=re.I)
+        s = re.sub(r"(?<![\w.+-])[-+]?(\.?(inf|nan)\b|0[xob][\da-f_]+|[\d.][\d_.]*(e[-+]?\d+)?)", number, s, flags=re.I)
+        return sorted(x.strip() for x in s.splitlines() if x.strip())
+    return alike(want, got, about, doc) or lines(want) == lines(got) or bool(re.search(r"""["'][^"'\n]*[*?][^"'\n]*["']\s*[].=]|[{,][^=,{}\n]*\.[^=,{}\n]*=|=\s*\[\s*\{""", doc))
 
 
 def main():
@@ -120,7 +133,7 @@ def main():
             expr, text = f'... comments="" | {expr}', text if plain(text).strip() else ""
         return ["-p", source, "-o", target, *args, expr], text
 
-    compare(sys.argv[1], job, seconds, seed, lambda *x: {"hcl": hcl_alike, "toml": toml_alike}.get(x[2].split()[1], alike)(*x),
+    compare(sys.argv[1], job, seconds, seed, lambda *x: {"hcl": hcl_alike, "toml": toml_alike}.get(x[2].split()[1], toml_alike if x[2].split()[3] == "toml" else alike)(*x),
             lambda args, text: plain(text) if args[1] == "json" else text)
 
 

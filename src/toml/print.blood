@@ -220,6 +220,8 @@ priv fn Printer.value(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut o
         if tag == uq.yaml.TAG_STR && p.single && fits_single(b) { out.push_byte('\''); out.push_bytes(b); out.push_byte('\'') }
         else if tag == uq.yaml.TAG_STR { p.quoter.push(mut out, b) }
         else if tag == uq.yaml.TAG_NULL { out.push_str("\"\"") }
+        else if tag == uq.yaml.TAG_TIMESTAMP && !is_toml_date(b) { p.quoter.push(mut out, b) }
+        else if plain_form(b, tag) is .Some(form) { out.push_bytes(form.view_of()) }
         else { out.push_bytes(b) }
         return
     }
