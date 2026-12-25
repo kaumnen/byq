@@ -88,6 +88,23 @@ pub struct Extra {
     pub foot: Text = Text {}
     /// index into `Tree.origins`
     pub origin: u32 = 0
+    /// index into `Tree.margins`, 0 is none
+    pub margin: u32 = 0
+}
+
+/// The comments around a table or an item of a list in TOML, where they were in the file. Only the TOML printer looks at them.
+@derive(Copy)
+pub struct Margin {
+    /// `Extra.head` when it was read, `above` is only right as long as it is the same
+    pub head: Text = Text {}
+    /// on the lines above
+    pub above: Text = Text {}
+    /// below a header, at the end of a list or of the file
+    pub below: Text = Text {}
+    /// behind a header or an item
+    pub line: Text = Text {}
+    /// behind the `[` of a list
+    pub open: Text = Text {}
 }
 
 /// Where a document comes from. Only its root knows.
@@ -125,10 +142,12 @@ pub struct Tree {
     pub side: std.bytes.Bytes
     /// in the order of `at`, only HCL has them
     pub raws: Vec<Raw> = []
+    /// the first one is for nodes that have none
+    pub margins: Vec<Margin>
 }
 
 pub fn Tree.new() -> Tree {
-    Tree { nodes: [Node {}], extras: [Extra {}], origins: [Origin {}], tags: [], side: std.bytes.Bytes.new() }
+    Tree { nodes: [Node {}], extras: [Extra {}], origins: [Origin {}], tags: [], side: std.bytes.Bytes.new(), margins: [Margin {}] }
 }
 
 /// How big a tree was.
@@ -140,12 +159,13 @@ pub struct Size {
     priv tags: u64 = 0
     priv side: u64 = 0
     priv raws: u64 = 0
+    priv margins: u64 = 1
 }
 
 pub fn Tree.size(t: Tree) -> Size {
     Size {
         nodes: t.nodes.len(), extras: t.extras.len(), origins: t.origins.len(), tags: t.tags.len(), side: t.side.len()
-        raws: t.raws.len()
+        raws: t.raws.len(), margins: t.margins.len()
     }
 }
 
@@ -157,6 +177,7 @@ pub fn Tree.cut(mut t: Tree, to: Size) {
     t.tags.truncate(to.tags)
     t.side.truncate(to.side)
     t.raws.truncate(to.raws)
+    t.margins.truncate(to.margins)
 }
 
 @inline
@@ -208,13 +229,27 @@ pub fn Tree.extra(t: Tree, id: u32) -> Extra {
     t.extras[t.nodes[id].extra]
 }
 
+pub fn Tree.margin(t: Tree, id: u32) -> Margin { t.margins[t.extra(id).margin] }
+
+pub fn Tree.set_margin(mut t: Tree, id: u32, m: Margin) {
+    t.margins.push(m)
+    t.set_extra(id, Extra { margin: t.margins.len().to_u32() - 1, ..t.extra(id) })
+}
+
+/// Forgets the comments inside of a table or list that gets another kind of value.
+pub fn Tree.drop_inner(mut t: Tree, id: u32) {
+    let m: Margin = t.margin(id)
+    if m.open.len + m.below.len == 0 { return }
+    t.set_margin(id, if t.nodes[id].kind is .Map { Margin { line: m.line } } else { Margin { open: Text {}, below: Text {}, ..m } })
+}
+
 pub fn Tree.set_extra(mut t: Tree, id: u32, x: Extra) {
     let at: u32 = t.nodes[id].extra
     if at != 0 {
         t.extras[at] = x
         return
     }
-    if x.anchor.len == 0 && x.head.len == 0 && x.line.len == 0 && x.foot.len == 0 && x.origin == 0 { return }
+    if x.anchor.len == 0 && x.head.len == 0 && x.line.len == 0 && x.foot.len == 0 && x.origin == 0 && x.margin == 0 { return }
     t.nodes[id].extra = t.extras.len().to_u32()
     t.extras.push(x)
 }

@@ -119,33 +119,59 @@ priv fn Reader.array(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> u32 fails
     let mark: u64 = r.made.len()
     let seq: u32 = t.add(uq.yaml.Node { kind: .Seq, tag: uq.yaml.TAG_SEQ })
     let last: u32 = 0
-    // only the first comment before an item stays
+    // the first comment behind the item before is the head comment of the next one, `Margin` has all of them
     let note: uq.yaml.Text = uq.yaml.Text {}
+    let waiting: u64 = r.notes.len()
     let after: bool = false
     r.arrays += 1
     r.check_depth()?
     r.at += 1
+    let end: u64 = r.at
     loop {
         r.at = skip_lines(src, r.at)
         let c: u8 = byte_at(src, r.at)
         if c == ']' { break }
         if c == '#' {
+            let same_line: bool = std.bytes.find_byte(src, end, r.at, '\n') == r.at
             let text: uq.yaml.Text = r.comment(src)?
             if note.len == 0 { note = text }
+            if !same_line || !put_behind(mut t, seq, last, text) { r.notes.push(text) }
             continue
         }
         if (c == ',') != after { fail r.bad(src, "expected ${if after { "a comma" } else { "a value" }} in an array") }
         after = !after
-        if c == ',' { r.at += 1; continue }
+        if c == ',' { r.at += 1; end = r.at; continue }
         let id: u32 = r.value(src, mut t)?
-        if note.len > 0 { t.set_extra(id, uq.yaml.Extra { head: note }); note = uq.yaml.Text {} }
+        end = r.at
+        if note.len > 0 {
+            t.set_extra(id, uq.yaml.Extra { head: note, ..t.extra(id) })
+            let above: uq.yaml.Text = r.joined(src, mut t, waiting)
+            t.set_margin(id, uq.yaml.Margin { head: note, above: above, ..t.margin(id) })
+            r.notes.truncate(waiting)
+            note = uq.yaml.Text {}
+        }
         add_item(mut t, seq, last, id)
         last = id
     }
+    let below: uq.yaml.Text = r.joined(src, mut t, waiting)
+    if below.len > 0 { t.set_margin(seq, uq.yaml.Margin { below: below, ..t.margin(seq) }) }
+    r.notes.truncate(waiting)
     r.at += 1
     r.arrays -= 1
     r.made.truncate(mark)
     seq
+}
+
+/// Keeps a comment behind item `last`, or behind the `[` when that is 0. False when there is one.
+priv fn put_behind(mut t: uq.yaml.Tree, seq: u32, last: u32, text: uq.yaml.Text) -> bool {
+    let id: u32 = if last == 0 { seq } else { last }
+    let m: uq.yaml.Margin = t.margin(id)
+    if (if last == 0 { m.open } else { m.line }).len > 0 { return false }
+    // without its own comments above it the item has just this one
+    if last != 0 && m.head.len == 0 { m.head = t.extra(id).head; m.above = m.head }
+    if last == 0 { m.open = text } else { m.line = text }
+    t.set_margin(id, m)
+    true
 }
 
 priv fn Reader.inline_table(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> u32 fails { uq.Bad, uq.Unsupported } {

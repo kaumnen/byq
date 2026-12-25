@@ -53,6 +53,8 @@ priv struct Work {
     /// the same for TOML, and the new text of the file
     priv by_spans: bool = false
     priv edited: Option<std.bytes.Bytes> = .None
+    /// comments of TOML files that have nothing else
+    priv only: Vec<u8> = []
     /// the root of the first document as it was read
     priv root: u32 = 0
 }
@@ -209,6 +211,7 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
         // only comments: they are printed with an empty node
         let empty: bool = root is .None
         if empty && at.doc == 0 && !o.header && is_yaml { lead.text.push_bytes(w.e.src.view_range(from, end)) }
+        if empty { w.only.append_move(std.mem.take(mut tables.only)) }
         if empty && (at.doc > 0 || lead.text.len() == 0) { break }
         // only the last document can wait
         if w.late is .Some(_) { print_late(mut w, o)?; w.e.clear(true) }
@@ -252,6 +255,7 @@ priv fn all(mut w: Work, o: Opts) needs { World, Posix, std.sys.Stdio } fails { 
         w.e.clear(false)
         let id: u32 = w.e.t.add(yaml.Node { tag: yaml.TAG_NULL })
         if o.together && !o.null_input { w.e.set_origin(id, yaml.Origin {}) }
+        if w.only.len() > 0 { let above: yaml.Text = w.e.t.keep(w.only); w.e.t.set_margin(id, yaml.Margin { above: above }) }
         results(mut w, [id], o)?
     } else if o.together {
         let roots: Vec<u32> = std.mem.take(mut w.roots)

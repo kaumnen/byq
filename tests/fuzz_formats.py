@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compare uq with the real yq on mutated files of all formats: fuzz_formats.py BINARY [SECONDS] [SEED] [FORMAT]"""
-import json, random, re, sys
+import collections, json, random, re, sys
 from fuzz import TOKENS, compare, mutate, seeds
 from jsonc import plain
 from run import alike
@@ -93,7 +93,18 @@ def hcl_alike(want, got, about, doc):
 def toml_alike(want, got, about, doc):
     """Where uq reads and prints toml in another way than yq on purpose: `*` and `?` in keys are no patterns, `{a.b = 1, a.c = 2}` has
     both, `x = [{a = 1}]` stays on one line, so that the next key doesn't end up in it, pairs come before all tables, and `.5`, `010`,
-    `.inf` or `True` get the form that TOML has. keep_toml.py compares these with Python"""
+    `.inf` or `True` get the form that TOML has. keep_toml.py compares these with Python. All comments are printed, also those behind
+    headers and in arrays, and a table that only has tables keeps its header when it has one"""
+    def bare(s):
+        # without comments, and arrays on one line
+        s = re.sub(r'("(?:\\.|[^"\\\n])*"|\'[^\'\n]*\')|[ \t]*#[^\n]*', lambda m: m[1] or "", s)
+        out, depth = [], 0
+        for m in re.finditer(r'"(?:\\.|[^"\\\n])*"|\'[^\'\n]*\'|.|\n', s):
+            depth += {"[": 1, "]": -1}.get(m[0], 0)
+            out.append("" if m[0] == "\n" and depth > 0 else m[0])
+        s = re.sub(r",\s*\]", "]", re.sub(r"(?<=[\[,])\s+", " ", "".join(out)))
+        return re.sub(r"\[ +", "[", s)
+
     def number(m):
         s = m[0].replace("_", "").lower()
         try:
@@ -102,11 +113,22 @@ def toml_alike(want, got, about, doc):
             return s
 
     def lines(s):
-        s = re.sub(r"\x1b\[[\d;]*m", "", s)
+        s = bare(re.sub(r"\x1b\[[\d;]*m", "", s)) if to_toml else s
         s = re.sub(r"\b(true|false)\b", lambda m: m[0].lower(), re.sub(r'"(\d{4}-\d[^"]*)"', r"\1", s), flags=re.I)
         s = re.sub(r"(?<![\w.+-])[-+]?(\.?(inf|nan)\b|0[xob][\da-f_]+|[\d.][\d_.]*(e[-+]?\d+)?)", number, s, flags=re.I)
         return sorted(x.strip() for x in s.splitlines() if x.strip())
-    return alike(want, got, about, doc) or lines(want) == lines(got) or bool(re.search(r"""["'][^"'\n]*[*?][^"'\n]*["']\s*[].=]|[{,][^=,{}\n]*\.[^=,{}\n]*=|=\s*\[\s*\{""", doc))
+    def notes(s):
+        return set(re.findall(r"#[^\n\x1b]*", s))
+
+    to_toml = about.split()[3] == "toml"
+    ours, theirs = lines(got), lines(want)
+    if to_toml and ours != theirs:
+        # headers of tables that only have tables
+        more = collections.Counter(ours) - collections.Counter(theirs)
+        ours = theirs if all(x.startswith("[") for x in more) and len(theirs) + sum(more.values()) == len(ours) else ours
+    if to_toml and notes(want) - notes(got):
+        return False
+    return alike(want, got, about, doc) or ours == theirs or bool(re.search(r"""["'][^"'\n]*[*?][^"'\n]*["']\s*[].=]|[{,][^=,{}\n]*\.[^=,{}\n]*=|=\s*\[\s*\{""", doc))
 
 
 def main():

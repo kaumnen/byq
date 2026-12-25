@@ -71,6 +71,8 @@ pub fn TomlEdits.value_text(mut d: TomlEdits, x: Toml, id: u32, like: u32, singl
     let from: u64 = if like == 0 { 0 } else { x.lay.nodes[like].pos.to_u64() }
     let was: [u8] = x.s.view_of()[from..(if like == 0 { from } else { x.spans.ends[like.to_u64()] })]
     if n.kind is .Seq && n.child != 0 {
+        // a list that is new in its place has its comments where they were
+        if like == 0 && !d.strip && uq.toml.has_notes(x.new, id) { d.emit_new(x, id, single, indent, mut out)?; return out }
         let long: bool = was.len > 0 && was[0] == '[' && toml_has_break(was, 0, was.len)
         let c: u32 = n.child
         while c != 0 && !long { long = !d.strip && x.new.extra(c).head.len > 0; c = x.new.nodes[c].next }
@@ -81,12 +83,38 @@ pub fn TomlEdits.value_text(mut d: TomlEdits, x: Toml, id: u32, like: u32, singl
             if d.long_text(x.new.bytes(x.src, n.text), was) is .Some(b) { return b }
         }
     }
-    emit_new(x, id, single, mut out)?
+    d.emit_new(x, id, single, indent, mut out)?
     out
 }
 
-priv fn emit_new(x: Toml, id: u32, single: bool, mut out: std.bytes.Bytes) fails { NoWay } {
-    try { uq.toml.emit_value(x.new, x.src, id, single, mut out)? } catch { uq.Unsupported { .. } => fail NoWay {} }
+/// Adds `b`, which can be a list over many lines. `step` goes before its items.
+priv fn TomlEdits.push_value(mut d: TomlEdits, b: [u8], indent: [u8], step: [u8], mut out: std.bytes.Bytes) fails { NoWay } {
+    let at: u64 = next_line(b, 0)
+    out.push_bytes(b[0..at])
+    if at == b.len { return }
+    while at < b.len {
+        let to: u64 = next_line(b, at)
+        let inside: bool = b[at..to].starts_with("  ")
+        if !is_empty_line(b, at) { out.push_bytes(if inside { step } else { indent }) }
+        out.push_bytes(b[(if inside { at + 2 } else { at })..to])
+        at = to
+    }
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    text.push_str("v = ")
+    text.push_bytes(b)
+    let lay: uq.yaml.Tree = uq.yaml.Tree.new()
+    let found: uq.toml.Spans = try { uq.toml.read_spans(text.view_of(), mut lay)? } catch { uq.Bad { .. } | uq.Unsupported { .. } => fail NoWay {} }
+    d.notes = add(d.notes, mark_notes(text.view_of(), found.comments))
+}
+
+/// A value that has nothing to look like. It has more than one line when there are comments in it.
+priv fn TomlEdits.emit_new(mut d: TomlEdits, x: Toml, id: u32, single: bool, indent: [u8], mut out: std.bytes.Bytes) fails { NoWay } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    try { uq.toml.emit_value(x.new, x.src, id, single, mut b)? } catch { uq.Unsupported { .. } => fail NoWay {} }
+    let step: std.bytes.Bytes = std.bytes.Bytes.new()
+    step.push_bytes(indent)
+    step.push_str("  ")
+    d.push_value(b.view_of(), indent, step.view_of(), mut out)?
 }
 
 /// Text over several lines with the quotes of `was`, if they can hold it.
@@ -127,21 +155,9 @@ priv fn TomlEdits.long_array(mut d: TomlEdits, x: Toml, id: u32, like: u32, sing
         step.push_bytes(s[line_start(s, at)..at])
     }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    out.push_str("[\n")
-    let k: u32 = x.new.nodes[id].child
-    while k != 0 {
-        if !d.strip {
-            let head: std.bytes.Bytes = toml_note_lines(x.new, x.src, k, step.view_of())
-            d.notes = add(d.notes, sum_notes(head.view_of()))
-            out.push_bytes(head.view_of())
-        }
-        out.push_bytes(step.view_of())
-        emit_new(x, k, single, mut out)?
-        out.push_str(",\n")
-        k = x.new.nodes[k].next
-    }
-    out.push_bytes(indent)
-    out.push_byte(']')
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    try { uq.toml.emit_rows(x.new, x.src, id, single, mut b)? } catch { uq.Unsupported { .. } => fail NoWay {} }
+    d.push_value(b.view_of(), indent, step.view_of(), mut out)?
     out
 }
 
@@ -289,6 +305,7 @@ priv fn TomlEdits.cell_note(mut d: TomlEdits, x: Toml, from: u64, c: Cell, old: 
 
 priv fn TomlEdits.new_piece(mut d: TomlEdits, x: Toml, id: u32, cells: Vec<Cell>, new: Kid) -> Piece fails { NoWay } {
     let p: Piece = Piece { above: std.bytes.Bytes.new(), text: std.bytes.Bytes.new(), note: std.bytes.Bytes.new() }
+    let indent: [u8] = x.s.view_of()[0..0]
     if new.key != 0 {
         uq.toml.emit_key(x.new.bytes(x.src, x.new.nodes[new.key].text), mut p.text)
         let wide: bool = true
@@ -298,12 +315,12 @@ priv fn TomlEdits.new_piece(mut d: TomlEdits, x: Toml, id: u32, cells: Vec<Cell>
         }
         p.text.push_str(if wide { " = " } else { "=" })
     } else {
-        let indent: [u8] = if cells.len() > 0 { x.s.view_of()[line_start(x.s, cells[0].at)..cells[0].at] } else { x.s.view_of()[0..0] }
+        if cells.len() > 0 { indent = x.s.view_of()[line_start(x.s, cells[0].at)..cells[0].at] }
         uq.toml.emit_comment(x.new, x.src, new.val, mut p.above)
         d.notes = add(d.notes, sum_notes(p.above.view_of()))
         p.above = indented(p.above.view_of(), indent)
     }
-    emit_new(x, new.val, x.is_single(id) ?? false, mut p.text)?
+    d.emit_new(x, new.val, x.is_single(id) ?? false, indent, mut p.text)?
     p
 }
 

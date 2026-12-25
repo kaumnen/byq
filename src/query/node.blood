@@ -256,7 +256,7 @@ pub fn Eval.take_comments(mut e: Eval, id: u32, from: u32) {
     if e.t.nodes[from].extra == 0 { return }
     let x: yaml.Extra = e.t.extra(from)
     let lead: yaml.Text = e.origin(from).lead
-    e.t.set_extra(id, yaml.Extra { head: x.head, line: x.line, foot: x.foot })
+    e.t.set_extra(id, yaml.Extra { head: x.head, line: x.line, foot: x.foot, margin: x.margin })
     e.set_lead(id, lead)
 }
 
@@ -396,6 +396,7 @@ pub fn Eval.update(mut e: Eval, id: u32, from: u32, flags: u32) fails { Unsuppor
     let other: yaml.Node = e.t.nodes[from]
     let same_hcl: bool = e.opts.input == Format.Hcl && !(e.kind(id) is .Scalar) && e.kind(id) == other.kind
     if !same_hcl && ((!(e.kind(id) is .Scalar) && e.first(id) == 0) || e.guess(id)? != e.guess(from)?) { e.t.nodes[id].style = other.style }
+    if e.t.nodes[id].kind != other.kind { e.t.drop_inner(id) }
     // `from` may have `id` inside of it, then this half done node gets copied too
     e.t.nodes[id].tag = e.tag(id)
     e.t.nodes[id].child = 0
@@ -415,6 +416,7 @@ pub fn Eval.update_attributes(mut e: Eval, id: u32, from: u32, flags: u32) fails
     // blocks stay blocks
     let keep: bool = n.kind == other.kind && !(n.kind is .Scalar) && other.style & yaml.CODE == 0 && n.style & yaml.CODE != 0
     if n.kind != other.kind {
+        e.t.drop_inner(id)
         n.child = 0
         n.text = yaml.Text {}
         n.kind = other.kind
@@ -432,6 +434,7 @@ pub fn Eval.update_attributes(mut e: Eval, id: u32, from: u32, flags: u32) fails
     if theirs.foot.len > 0 { x.foot = theirs.foot }
     if theirs.head.len > 0 { x.head = theirs.head }
     if theirs.line.len > 0 { x.line = theirs.line }
+    if theirs.margin != 0 { x.margin = theirs.margin }
     e.t.set_extra(id, x)
 }
 

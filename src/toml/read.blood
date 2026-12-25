@@ -29,6 +29,8 @@ pub struct Reader {
     priv odd: bool = false
     /// that key is in the value that was read
     priv tangled: bool = false
+    /// the comments of a file that has nothing else
+    pub only: Vec<u8> = []
     priv keys: uq.yaml.Index
     /// only `read_spans` fills it
     priv spans: Spans
@@ -41,7 +43,7 @@ pub fn Reader.new(from: u64) -> Reader { Reader { from: from, at: from, keys: uq
 priv enum Line {
     End
     Comment { text: uq.yaml.Text }
-    Table { list: bool }
+    Table { list: bool, note: uq.yaml.Text }
     Pair { value: u32, note: uq.yaml.Text }
 }
 
@@ -60,16 +62,29 @@ pub fn Reader.next(mut r: Reader, mut e: uq.Eval) -> Option<u32>
         let line: Line = r.line(e.src.view_of(), mut e.t)?
         if line is .Comment(text) { r.notes.push(text); continue }
         let pair: bool = match line { .Pair { .. } => true, _ => false }
-        if !seen || (!used && !pair) { r.add_notes(e.src.view_of(), mut e.t, r.open) }
-        if line is .End { break }
+        if !seen && line is .End {
+            let all: uq.yaml.Text = r.joined(e.src.view_of(), mut e.t, 0)
+            r.only = e.t.bytes(e.src.view_of(), all).to_vec()
+        }
+        if !seen { r.add_notes(e.src.view_of(), mut e.t, r.open) }
+        else if !used && !pair { r.add_below(e.src.view_of(), mut e.t) }
+        if line is .End {
+            let below: uq.yaml.Text = r.joined(e.src.view_of(), mut e.t, 0)
+            if below.len > 0 { e.t.set_margin(r.root, uq.yaml.Margin { below: below, ..e.t.margin(r.root) }) }
+            break
+        }
         seen = true
         match line {
-            .Table(list) => {
+            .Table { list, note } => {
                 r.close(mut e)?
                 r.open = e.t.add(uq.yaml.Node { kind: .Map, tag: uq.yaml.TAG_MAP })
                 r.is_list = list
                 std.mem.swap(mut r.table, mut r.path)
                 r.add_notes(e.src.view_of(), mut e.t, r.open)
+                if note.len > 0 {
+                    let above: uq.yaml.Text = above(e.t, r.open, true)
+                    e.t.set_margin(r.open, uq.yaml.Margin { head: e.t.extra(r.open).head, above: above, line: note })
+                }
                 used = false
             }
             .Pair { value, note } => {
@@ -110,7 +125,55 @@ priv fn Reader.add_notes(mut r: Reader, src: [u8], mut t: uq.yaml.Tree, id: u32)
         x.head = t.keep(all.view_of())
     }
     t.set_extra(id, x)
+    let gaps: bool = false
+    for i in 1..r.notes.len() { if is_below_gap(src, r.notes[i].at.to_u64()) { gaps = true } }
+    if gaps {
+        let all: uq.yaml.Text = r.joined(src, mut t, 0)
+        t.set_margin(id, uq.yaml.Margin { head: x.head, above: all, ..t.margin(id) })
+    }
     r.notes.clear()
+}
+
+/// The same for the open table when they are below its header.
+priv fn Reader.add_below(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) {
+    if r.notes.len() == 0 { return }
+    let above: uq.yaml.Text = above(t, r.open, true)
+    let below: uq.yaml.Text = r.joined(src, mut t, 0)
+    let last: uq.yaml.Text = r.notes[r.notes.len() - 1]
+    let next: u64 = skip_lines(src, (last.at + last.len).to_u64())
+    if next < src.len && is_below_gap(src, next) {
+        // it ends with a line break when there is an empty line behind it
+        let all: std.bytes.Bytes = std.bytes.Bytes.new()
+        all.push_bytes(t.bytes(src, below))
+        all.push_byte('\n')
+        below = t.keep(all.view_of())
+    }
+    r.add_notes(src, mut t, r.open)
+    t.set_margin(r.open, uq.yaml.Margin { head: t.extra(r.open).head, above: above, below: below, ..t.margin(r.open) })
+}
+
+/// The comments that wait from number `from` on, with one empty line where there are some in the file.
+pub fn Reader.joined(r: Reader, src: [u8], mut t: uq.yaml.Tree, from: u64) -> uq.yaml.Text {
+    if from == r.notes.len() { return uq.yaml.Text {} }
+    if from + 1 == r.notes.len() && !is_below_gap(src, r.notes[from].at.to_u64()) { return r.notes[from] }
+    let all: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in from..r.notes.len() {
+        if i > from { all.push_byte('\n') }
+        if is_below_gap(src, r.notes[i].at.to_u64()) { all.push_byte('\n') }
+        all.push_bytes(t.bytes(src, r.notes[i]))
+    }
+    t.keep(all.view_of())
+}
+
+/// Is there an empty line above the one with `at`?
+priv fn is_below_gap(src: [u8], at: u64) -> bool {
+    let breaks: u32 = 0
+    let i: u64 = at
+    while i > 0 && breaks < 2 && (src[i - 1] == ' ' || src[i - 1] == '\t' || src[i - 1] == '\r' || src[i - 1] == '\n') {
+        i -= 1
+        if src[i] == '\n' { breaks += 1 }
+    }
+    breaks == 2
 }
 
 /// The next line that is not empty.
@@ -138,8 +201,8 @@ pub fn Reader.line(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) -> Line fails 
     r.sign(src, ']')?
     if list { r.sign(src, ']')? }
     if r.spans.on { r.spans.entries.push(Entry { at: at, end: r.at, list: list, from: names, to: names + r.path.len() }) }
-    r.after(src)?
-    .Table(list)
+    let note: uq.yaml.Text = r.after(src)?
+    .Table { list, note }
 }
 
 /// What may follow on the same line: a comment.

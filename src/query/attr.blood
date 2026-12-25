@@ -125,6 +125,17 @@ priv fn Eval.set_attr(mut e: Eval, id: u32, x: Exp, text: yaml.Text) fails { Bad
             if x.flags & HEAD_COMMENT != 0 { more.head = text }
             if x.flags & FOOT_COMMENT != 0 { more.foot = text }
             e.t.set_extra(id, more)
+            if more.margin != 0 {
+                let m: yaml.Margin = e.t.margin(id)
+                if x.flags & LINE_COMMENT != 0 { m.line = yaml.Text {}; m.open = yaml.Text {} }
+                if x.flags & HEAD_COMMENT != 0 {
+                    m.above = yaml.Text {}
+                    // the head comment of a table has those below its header too
+                    if m.head.len > 0 && e.t.nodes[id].parent != 0 && e.kind(id) is .Map { m.below = yaml.Text {} }
+                }
+                if x.flags & FOOT_COMMENT != 0 { m.below = yaml.Text {} }
+                e.t.set_margin(id, m)
+            }
             if x.flags & HEAD_COMMENT != 0 {
                 let kept: std.bytes.Bytes = marks_of(e.text(e.origin(id).lead))
                 let lead: yaml.Text = if kept.len() == 0 { yaml.Text {} } else { e.t.keep(kept.view_of()) }

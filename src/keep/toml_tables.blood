@@ -233,8 +233,13 @@ pub fn TomlEdits.table(mut d: TomlEdits, x: Toml, at: u32, old: u32, new: u32) f
         else if first != 0 { d.insert(x, x.head_of(x.spots[first].first), text.view_of(), NEW) }
         else { fresh.push_bytes(text.view_of()) }
     }
-    if fresh.len() > 0 { d.first_pairs(x, at, fresh) }
-    if b.len() == 0 && a.len() > 0 { d.empty_table(x, at) }
+    if fresh.len() > 0 { d.first_pairs(x, at, new, fresh) }
+    else if b.len() == 0 && a.len() > 0 { d.empty_table(x, at, new) }
+    else if x.spots[at].kind == SpotKind.Table && x.spots[at].entry == NOWHERE && x.new.extra(new).head.len > 0 && at != 0 && !d.strip {
+        let text: std.bytes.Bytes = d.new_header(x, at, new)
+        if x.is_airy(0) { text.push_byte('\n') }
+        d.insert(x, x.head_of(x.spots[at].first), text.view_of(), VALUE)
+    }
     d.depth -= 1
 }
 
@@ -418,8 +423,20 @@ priv fn TomlEdits.has_text(d: TomlEdits, at: u64) -> bool {
     false
 }
 
+/// A header for a table that had none, `new` has its comment.
+priv fn TomlEdits.new_header(mut d: TomlEdits, x: Toml, at: u32, new: u32) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if !d.strip { uq.toml.emit_comment(x.new, x.src, new, mut out) }
+    d.notes = add(d.notes, sum_notes(out.view_of()))
+    out.push_byte('[')
+    let path: std.bytes.Bytes = x.path(at, false)
+    out.push_bytes(path.view_of())
+    out.push_str("]\n")
+    out
+}
+
 /// Pairs for a table without any.
-priv fn TomlEdits.first_pairs(mut d: TomlEdits, x: Toml, at: u32, pairs: std.bytes.Bytes) {
+priv fn TomlEdits.first_pairs(mut d: TomlEdits, x: Toml, at: u32, new: u32, pairs: std.bytes.Bytes) {
     let p: Spot = x.spots[at]
     if p.entry != NOWHERE {
         let to: u64 = x.end_of(p.entry)
@@ -430,13 +447,7 @@ priv fn TomlEdits.first_pairs(mut d: TomlEdits, x: Toml, at: u32, pairs: std.byt
         d.insert(x, to, pairs.view_of(), NEW)
         return
     }
-    let all: std.bytes.Bytes = std.bytes.Bytes.new()
-    if at != 0 {
-        all.push_byte('[')
-        let path: std.bytes.Bytes = x.path(at, false)
-        all.push_bytes(path.view_of())
-        all.push_str("]\n")
-    }
+    let all: std.bytes.Bytes = if at != 0 { d.new_header(x, at, new) } else { std.bytes.Bytes.new() }
     all.push_bytes(pairs.view_of())
     let above: bool = at != 0 || x.spans.entries.len() > 0
     if above { all.push_byte('\n') }
@@ -444,15 +455,12 @@ priv fn TomlEdits.first_pairs(mut d: TomlEdits, x: Toml, at: u32, pairs: std.byt
 }
 
 /// What is left of a table that had no header of its own.
-priv fn TomlEdits.empty_table(mut d: TomlEdits, x: Toml, at: u32) {
+priv fn TomlEdits.empty_table(mut d: TomlEdits, x: Toml, at: u32, new: u32) {
     let p: Spot = x.spots[at]
     if at == 0 || p.entry != NOWHERE { return }
     let dotted: bool = p.kind == SpotKind.Dotted
-    let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    if !dotted { out.push_byte('[') }
-    let path: std.bytes.Bytes = x.path(at, dotted)
-    out.push_bytes(path.view_of())
-    out.push_str(if dotted { " = {}\n" } else { "]\n" })
+    let out: std.bytes.Bytes = if dotted { x.path(at, true) } else { d.new_header(x, at, new) }
+    if dotted { out.push_str(" = {}\n") }
     d.insert(x, x.head_of(p.first), out.view_of(), if dotted { NEW } else { VALUE })
 }
 

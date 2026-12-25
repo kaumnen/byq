@@ -2,7 +2,7 @@
 """Check that -i in TOML files changes only what has to change: keep_toml.py BINARY [SECONDS] [SEED] [FILE or FOLDER...]
 
 First the examples below, then random edits. What `-i` wrote needs to have the data that the expression makes, for uq and for
-Python, and no comment may get lost. Folders are searched for .toml files."""
+Python, and no comment may get lost, also not when the whole file is printed. Folders are searched for .toml files."""
 import collections, json, os, random, re, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 from fuzz import mutate
@@ -362,6 +362,8 @@ def check(uq, seed, text):
             return "other data without -i", expr, 0, 0
         if python(text) is not None and python(plain) != python(text):
             return "printed with other data", expr, 0, 0
+        if python(text) is not None and python(text) and comments(text) - comments(plain):
+            return "printed without some comments", expr, 0, 0
         if not whole:
             a, b = (run(uq, ["-o", "yaml", '... comments = "" | sort_keys(..)', name], cwd)[:2] for name in ("want.toml", "got.toml"))
             if a != b:

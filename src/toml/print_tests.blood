@@ -33,8 +33,17 @@ test "toml in color" {
 test "toml stays what it was" {
     provide { Sealed } {
         for doc in ["# a\nb = { c = 1, d = { e = 1979-05-27T07:32:00Z } }  # f\n\n# g\n[h]\n# i\nj = 0xFF\n[[h.k]]\nl = 1\n",
-            "a = [\n  # b\n  1,\n\n  2,\n]\n", "[a]\nb = [{ c = 1 }, { d = 2 }]\n"] {
+            "a = [\n  # b\n  1,\n  2,\n]\n", "[a]\nb = [{ c = 1 }, { d = 2 }]\n"] {
             assert converted(.Toml, .Toml, doc) == doc
         }
+    }
+}
+
+test "toml comments stay where they are" {
+    provide { Sealed } {
+        let doc: str = "# license\n\n# top\na = [  # open\n  1,  # one\n  # two\n\n  # three\n  [\n    2,  # in\n  ],\n  # end\n]  # a\n\n# b\n[b]  # head\n# x = 1\n\n[c]\nd = 1\n\n# item\n[[l]]  # l\ne = 1\n\n# foot\n"
+        assert converted(.Toml, .Toml, doc) == doc
+        assert converted(.Toml, .Toml, "# a\n[a] # h\n[a.b]\nc = {d = [1, # x\n2]}") == "# a\n[a]  # h\n[a.b]\nc = { d = [\n  1,  # x\n  2,\n] }\n"
+        assert converted(.Toml, .Yaml, "a = [ # b\n  1, # c\n  2,\n]\n") == "a:\n  # b\n  - 1\n  # c\n  - 2\n"
     }
 }

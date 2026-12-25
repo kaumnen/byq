@@ -10,6 +10,7 @@ pub fn Eval.import(mut e: Eval, t: yaml.Tree, src: [u8]) -> u32 fails { Unsuppor
     let m: Move = Move { src: side.to_u32() | yaml.SIDE, side: (side + src.len).to_u32() }
     let nodes: u32 = e.t.nodes.len().to_u32() - 1
     let extras: u32 = e.t.extras.len().to_u32() - 1
+    let margins: u32 = e.t.margins.len().to_u32() - 1
     let tags: Vec<u16> = []
     for i in 0..t.tags.len() {
         let name: yaml.Text = t.tags[i]
@@ -29,7 +30,16 @@ pub fn Eval.import(mut e: Eval, t: yaml.Tree, src: [u8]) -> u32 fails { Unsuppor
     }
     for i in 1..t.extras.len() {
         let x: yaml.Extra = t.extras[i]
-        e.t.extras.push(yaml.Extra { anchor: m.text(x.anchor), head: m.text(x.head), line: m.text(x.line), foot: m.text(x.foot) })
+        e.t.extras.push(yaml.Extra {
+            anchor: m.text(x.anchor), head: m.text(x.head), line: m.text(x.line), foot: m.text(x.foot)
+            margin: if x.margin == 0 { 0 } else { x.margin + margins }
+        })
+    }
+    for i in 1..t.margins.len() {
+        let x: yaml.Margin = t.margins[i]
+        e.t.margins.push(yaml.Margin {
+            head: m.text(x.head), above: m.text(x.above), below: m.text(x.below), line: m.text(x.line), open: m.text(x.open)
+        })
     }
     nodes
 }

@@ -10,6 +10,10 @@ priv struct Printer {
     /// single quotes where that is possible
     priv single: bool = false
     priv depth: u32 = 0
+    /// how many lists with a line for every item are open
+    priv indent: u32 = 0
+    /// no empty lines in lists
+    priv tight: bool = false
 }
 
 /// More than this takes too much stack.
@@ -18,13 +22,15 @@ priv const MAX_DEPTH: u32 = 10_000
 /// Prints one node and all below it, aliases have to be gone.
 pub fn emit(t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) fails { uq.Bad, uq.Unsupported } {
     let n: uq.yaml.Node = t.nodes[id]
+    let p: Printer = Printer { quoter: uq.Quoter.new(), path: std.bytes.Bytes.new() }
     if n.kind is .Scalar {
+        p.push_above(t, src, id, true, mut out)
+        if above(t, id, true).len > 0 && n.tag == uq.yaml.TAG_NULL { return }
         out.push_bytes(t.bytes(src, n.text))
         out.push_byte('\n')
         return
     }
     if !(n.kind is .Map) { fail uq.Bad { msg: "only a map can be the root of a TOML file" } }
-    let p: Printer = Printer { quoter: uq.Quoter.new(), path: std.bytes.Bytes.new() }
     p.root(t, src, id, mut out)?
 }
 
@@ -62,7 +68,8 @@ pub fn is_plain(t: uq.yaml.Tree, id: u32) -> bool {
 
 priv fn Printer.root(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
     fails { uq.Unsupported } {
-    push_comment(t, src, id, mut out)
+    p.push_above(t, src, id, true, mut out)
+    let below: uq.yaml.Text = t.margin(id).below
     // a pair below a header would belong to that
     for pass in 0u32..3 {
         let k: u32 = t.nodes[id].child
@@ -75,6 +82,7 @@ priv fn Printer.root(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut ou
             k = t.nodes[v].next
         }
     }
+    p.lines(t.bytes(src, below), mut out)
 }
 
 /// A map or a list of maps below headers. There is not always a free line before a list.
@@ -89,9 +97,8 @@ priv fn Printer.child(mut p: Printer, t: uq.yaml.Tree, src: [u8], key: u32, spac
         if spaced { p.space(mut out) }
         let k: u32 = t.nodes[v].child
         while k != 0 {
-            out.push_str("[[")
-            out.push_bytes(p.path.view_of())
-            out.push_str("]]\n")
+            if above(t, k, true).len > 0 { p.space(mut out) }
+            p.header(t, src, k, true, mut out)
             p.body(t, src, k, mut out)?
             k = t.nodes[k].next
         }
@@ -110,24 +117,36 @@ priv fn Printer.space(mut p: Printer, mut out: std.bytes.Bytes) {
     p.gap = false
 }
 
-/// A map that only has tables gets no header, and loses its comment.
+/// `[path]` or `[[path]]` with its comments
+priv fn Printer.header(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, list: bool, mut out: std.bytes.Bytes) {
+    p.push_above(t, src, id, true, mut out)
+    out.push_str(if list { "[[" } else { "[" })
+    out.push_bytes(p.path.view_of())
+    out.push_str(if list { "]]" } else { "]" })
+    let m: uq.yaml.Margin = t.margin(id)
+    push_behind(t.bytes(src, m.line), mut out)
+    out.push_byte('\n')
+    let below: [u8] = t.bytes(src, m.below)
+    p.lines(below, mut out)
+    if below.ends_with("\n") { p.gap = true }
+}
+
+/// A map that only has tables gets no header when it has no comments.
 priv fn Printer.table(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
     fails { uq.Unsupported } {
     let k: u32 = t.nodes[id].child
-    let header: bool = k == 0
-    while k != 0 && !header {
+    let bare: bool = k != 0
+    while k != 0 && bare {
         let v: u32 = t.nodes[k].next
-        header = is_plain(t, v) && !is_null(t, src, v)
+        bare = !is_plain(t, v) || is_null(t, src, v)
         k = t.nodes[v].next
     }
-    if header {
+    let m: uq.yaml.Margin = t.margin(id)
+    if !bare || above(t, id, true).len + m.line.len + m.below.len > 0 {
         p.space(mut out)
-        push_comment(t, src, id, mut out)
-        out.push_byte('[')
-        out.push_bytes(p.path.view_of())
-        out.push_str("]\n")
-        return p.body(t, src, id, mut out)?
+        p.header(t, src, id, false, mut out)
     }
+    if !bare { return p.body(t, src, id, mut out)? }
     k = t.nodes[id].child
     while k != 0 {
         let v: u32 = t.nodes[k].next
@@ -158,59 +177,119 @@ priv fn Printer.pair(mut p: Printer, t: uq.yaml.Tree, src: [u8], key: u32, mut o
     let v: u32 = t.nodes[key].next
     if is_null(t, src, v) { return }
     p.gap = true
-    push_comment(t, src, v, mut out)
+    p.push_above(t, src, v, false, mut out)
     push_key(mut p.quoter, t.bytes(src, t.nodes[key].text), mut out)
     out.push_str(" = ")
-    if has_notes(t, v) { return p.long_array(t, src, v, mut out)? }
     p.value(t, src, v, mut out)?
-    let line: [u8] = uq.trim(t.bytes(src, t.extra(v).line))
-    // the text may be all space
-    if t.extra(v).line.len > 0 {
-        out.push_str(if line.starts_with("#") { "  " } else { "  # " })
-        out.push_bytes(line)
-    }
+    push_behind(t.bytes(src, t.extra(v).line), mut out)
     out.push_byte('\n')
 }
 
-/// An array with a comment on an item.
-priv fn has_notes(t: uq.yaml.Tree, id: u32) -> bool {
-    if !(t.nodes[id].kind is .Seq) { return false }
-    let k: u32 = t.nodes[id].child
+/// A comment on the same line. It may be all space.
+priv fn push_behind(b: [u8], mut out: std.bytes.Bytes) {
+    if b.len == 0 { return }
+    let line: [u8] = uq.trim(b)
+    out.push_str(if line.starts_with("#") { "  " } else { "  # " })
+    out.push_bytes(line)
+}
+
+/// The comment lines above a node.
+priv fn above(t: uq.yaml.Tree, id: u32, header: bool) -> uq.yaml.Text {
+    if is_kept(t, id, header) { t.margin(id).above } else { t.extra(id).head }
+}
+
+/// Is `Margin.above` right? An inline table can't have the comments below its header anywhere else.
+priv fn is_kept(t: uq.yaml.Tree, id: u32, header: bool) -> bool {
+    let x: uq.yaml.Extra = t.extra(id)
+    let m: uq.yaml.Margin = t.margins[x.margin]
+    x.margin != 0 && is_same(x.head, m.head) && (header || m.below.len == 0 || !is_map(t, id))
+}
+
+priv fn Printer.push_above(p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, header: bool, mut out: std.bytes.Bytes) {
+    let b: [u8] = t.bytes(src, above(t, id, header))
+    if is_kept(t, id, header) { p.lines(if b.starts_with("\n") { b[1..b.len] } else { b }, mut out) } else { push_comment(b, mut out) }
+}
+
+priv fn is_same(a: uq.yaml.Text, b: uq.yaml.Text) -> bool { a.len == b.len && (a.len == 0 || a.at == b.at) }
+
+/// Is there a comment in this value?
+pub fn has_notes(t: uq.yaml.Tree, id: u32) -> bool {
+    let n: uq.yaml.Node = t.nodes[id]
+    if n.kind is .Scalar { return false }
+    let list: bool = n.kind is .Seq
+    let m: uq.yaml.Margin = t.margin(id)
+    if list && m.open.len + m.below.len > 0 { return true }
+    let k: u32 = n.child
     while k != 0 {
-        if t.extra(k).head.len > 0 { return true }
-        k = t.nodes[k].next
+        let v: u32 = if list { k } else { t.nodes[k].next }
+        if list && above(t, v, false).len + t.margin(v).line.len > 0 || has_notes(t, v) { return true }
+        k = t.nodes[v].next
     }
     false
 }
 
-/// Every item on a line of its own, below its comment.
-priv fn Printer.long_array(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
-    fails { uq.Unsupported } {
-    out.push_str("[\n")
-    let k: u32 = t.nodes[id].child
-    while k != 0 {
-        let b: [u8] = t.bytes(src, t.extra(k).head)
-        let at: u64 = 0
-        while at < b.len {
-            let end: u64 = std.bytes.find_byte(b, at, b.len, '\n')
-            let line: [u8] = uq.trim(b[at..end])
-            if line.len > 0 {
-                out.push_str(if line[0] == '#' { "  " } else { "  # " })
-                out.push_bytes(b[at..end])
-                out.push_byte('\n')
-            }
-            at = end + 1
-        }
-        out.push_str("  ")
-        p.value(t, src, k, mut out)?
-        out.push_str(",\n")
-        k = t.nodes[k].next
-        if k != 0 { out.push_byte('\n') }
-    }
-    out.push_str("]\n")
+/// Is this comment also that of the next item, and gone there?
+priv fn is_old(t: uq.yaml.Tree, note: uq.yaml.Text, next: u32) -> bool {
+    let head: uq.yaml.Text = t.margin(next).head
+    next != 0 && note.len > 0 && is_same(note, head) && t.extra(next).head.len == 0
 }
 
-/// Any value in one line, a map as an inline table.
+/// Every item on a line of its own, below its comments.
+priv fn Printer.long_array(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
+    fails { uq.Unsupported } {
+    let m: uq.yaml.Margin = t.margin(id)
+    let k: u32 = t.nodes[id].child
+    // empty lines between all items, or only where they were
+    let airy: bool = false
+    let c: u32 = if !p.tight && m.open.len + m.below.len == 0 { k } else { 0 }
+    while c != 0 {
+        if t.extra(c).margin != 0 { airy = false; break }
+        if t.extra(c).head.len > 0 { airy = true }
+        c = t.nodes[c].next
+    }
+    out.push_byte('[')
+    if !is_old(t, m.open, k) { push_behind(t.bytes(src, m.open), mut out) }
+    out.push_byte('\n')
+    p.indent += 1
+    let first: bool = true
+    while k != 0 {
+        let b: [u8] = t.bytes(src, above(t, k, false))
+        if airy && !first { out.push_byte('\n') }
+        p.lines(if first && b.starts_with("\n") { b[1..b.len] } else { b }, mut out)
+        first = false
+        p.margin(mut out)
+        p.value(t, src, k, mut out)?
+        out.push_byte(',')
+        let line: uq.yaml.Text = t.margin(k).line
+        k = t.nodes[k].next
+        if !is_old(t, line, k) { push_behind(t.bytes(src, line), mut out) }
+        out.push_byte('\n')
+    }
+    p.lines(t.bytes(src, m.below), mut out)
+    p.indent -= 1
+    p.margin(mut out)
+    out.push_byte(']')
+}
+
+priv fn Printer.margin(p: Printer, mut out: std.bytes.Bytes) { for _ in 0..p.indent { out.push_str("  ") } }
+
+/// Comments on lines of their own.
+priv fn Printer.lines(p: Printer, b: [u8], mut out: std.bytes.Bytes) {
+    let at: u64 = 0
+    while at < b.len {
+        let end: u64 = std.bytes.find_byte(b, at, b.len, '\n')
+        let line: [u8] = uq.trim(b[at..end])
+        if line.len > 0 {
+            p.margin(mut out)
+            if line[0] != '#' { out.push_str("# ") }
+            out.push_bytes(line)
+        }
+        out.push_byte('\n')
+        at = end + 1
+    }
+}
+
+/// A map is an inline table, all goes on one line when it has no comments.
 priv fn Printer.value(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes)
     fails { uq.Unsupported } {
     let n: uq.yaml.Node = t.nodes[id]
@@ -227,6 +306,11 @@ priv fn Printer.value(mut p: Printer, t: uq.yaml.Tree, src: [u8], id: u32, mut o
     }
     p.deeper()?
     let map: bool = n.kind is .Map
+    if !map && has_notes(t, id) {
+        p.long_array(t, src, id, mut out)?
+        p.depth -= 1
+        return
+    }
     out.push_str(if map { "{ " } else { "[" })
     let first: bool = true
     let k: u32 = n.child
@@ -254,8 +338,7 @@ priv fn push_key(mut q: uq.Quoter, b: [u8], mut out: std.bytes.Bytes) {
 }
 
 /// The comment before a node, every line gets a `#`.
-priv fn push_comment(t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) {
-    let b: [u8] = t.bytes(src, t.extra(id).head)
+priv fn push_comment(b: [u8], mut out: std.bytes.Bytes) {
     if b.len == 0 { return }
     let at: u64 = 0
     while at <= b.len {
@@ -270,10 +353,16 @@ priv fn push_comment(t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Byt
 
 // Parts of a file.
 
-/// Any value in one line. With `single` text gets single quotes where that is possible.
+/// Any value, in one line when it has no comments. With `single` text gets single quotes where that is possible.
 pub fn emit_value(t: uq.yaml.Tree, src: [u8], id: u32, single: bool, mut out: std.bytes.Bytes) fails { uq.Unsupported } {
-    let p: Printer = Printer { quoter: uq.Quoter.new(), path: std.bytes.Bytes.new(), single: single }
+    let p: Printer = Printer { quoter: uq.Quoter.new(), path: std.bytes.Bytes.new(), single: single, tight: true }
     p.value(t, src, id, mut out)?
+}
+
+/// The same for a list with a line for every item.
+pub fn emit_rows(t: uq.yaml.Tree, src: [u8], id: u32, single: bool, mut out: std.bytes.Bytes) fails { uq.Unsupported } {
+    let p: Printer = Printer { quoter: uq.Quoter.new(), path: std.bytes.Bytes.new(), single: single, tight: true }
+    p.long_array(t, src, id, mut out)?
 }
 
 pub fn emit_key(b: [u8], mut out: std.bytes.Bytes) {
@@ -282,7 +371,7 @@ pub fn emit_key(b: [u8], mut out: std.bytes.Bytes) {
 }
 
 /// A comment, every line of it gets a `#`.
-pub fn emit_comment(t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) { push_comment(t, src, id, mut out) }
+pub fn emit_comment(t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) { push_comment(t.bytes(src, t.extra(id).head), mut out) }
 
 /// A map or a list of maps below headers that start with `path`.
 pub fn emit_table(t: uq.yaml.Tree, src: [u8], id: u32, path: [u8], mut out: std.bytes.Bytes) fails { uq.Unsupported } {
@@ -301,10 +390,7 @@ pub fn emit_table(t: uq.yaml.Tree, src: [u8], id: u32, path: [u8], mut out: std.
 pub fn emit_item(t: uq.yaml.Tree, src: [u8], id: u32, path: [u8], mut out: std.bytes.Bytes) fails { uq.Unsupported } {
     let p: Printer = Printer { quoter: uq.Quoter.new(), path: std.bytes.Bytes.new() }
     p.path.push_bytes(path)
-    push_comment(t, src, id, mut out)
-    out.push_str("[[")
-    out.push_bytes(path)
-    out.push_str("]]\n")
+    p.header(t, src, id, true, mut out)
     p.body(t, src, id, mut out)?
 }
 
