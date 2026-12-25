@@ -22,7 +22,7 @@
 - queries, edits, merges and converts files
 - `-i` changes only the lines it has to, spaces, empty lines and comments in the rest of a YAML, JSON, TOML, Terraform or INI file stay as they are
 - keeps comments, anchors and the order of keys
-- one 2 MB binary, nothing else to install
+- one 3 MB binary, nothing else to install
 
 ## Install
 
@@ -78,6 +78,17 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 - [Formats](https://uq.kaumnen.com/docs/formats/): YAML, JSON with and without comments, XML, TOML, HCL, INI, CSV and the others
 - [Recipes](https://uq.kaumnen.com/docs/recipes/): ready to copy
 
+## Formats
+
+| | read | write | keeps<br>comments | exact edits<br>with `-i` |
+|---|:-:|:-:|:-:|:-:|
+| YAML, JSON, JSONC, TOML, HCL, INI | ✓ | ✓ | ✓ | ✓ |
+| XML, KYAML, properties | ✓ | ✓ | ✓ | |
+| CSV, TSV, Lua, base64, URI | ✓ | ✓ | | |
+| shell variables | | ✓ | | |
+
+Exact edits change only the lines they have to. In the other formats `-i` writes the whole file again. [All formats and their flags](https://uq.kaumnen.com/docs/formats/)
+
 ## AI agents
 
 `uq mcp` is an MCP server. Agents can read, change and convert files below one folder with it, or see the outline of a big one. Most clients take this:
@@ -96,7 +107,7 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 
 | | memory | size | keeps<br>comments | edits<br>in&nbsp;place | formats besides YAML and JSON |
 |---|---:|---:|:-:|:-:|---|
-| **uq** | **52&nbsp;MB** | **2.4&nbsp;MB** | ✓ | ✓ | TOML, XML, CSV, TSV, INI, Lua, properties, HCL |
+| **uq** | **52&nbsp;MB** | **2.8&nbsp;MB** | ✓ | ✓ | TOML, XML, CSV, TSV, INI, Lua, properties, HCL |
 | [jaq](https://github.com/01mf02/jaq)&nbsp;3.2.0 | 148&nbsp;MB | 3.9&nbsp;MB | | ✓ | TOML, XML, CSV, TSV, CBOR |
 | [gojq](https://github.com/itchyny/gojq)&nbsp;0.12.21 | 897&nbsp;MB | 5.8&nbsp;MB | | | none |
 | [dasel](https://github.com/TomWright/dasel)&nbsp;3.12.1 | 1.1&nbsp;GB | 12&nbsp;MB | | | TOML, XML, CSV, INI, HCL |
