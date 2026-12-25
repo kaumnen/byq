@@ -313,11 +313,13 @@ def read(b):
             comments += [x.strip(SPACE) for x in re.findall("[#;].*", rest)]
             continue
         if value.endswith("\\"):
-            while value.endswith("\\"):
+            more = value
+            while more.endswith("\\"):
                 value = value[:-1]
                 if at == len(lines):
                     break
-                value += lines[at].strip(SPACE)
+                more = lines[at].strip(SPACE)
+                value += more
                 at += 1
             section[key] = value
             continue
@@ -406,10 +408,9 @@ def marked(rnd, text):
 
 def print_again(uq, text, cwd, file):
     """What is wrong when all of the file is printed and read again, also with YAML in between."""
-    # `-` is printed as `#1`, a comment
-    text = re.sub(rb"(?m)^[ \t]*-[ \t]*[=:].*\n?", b"", text)
     before = read(text)
-    if not before or any(re.match("[#;[\"`]", k) or v != unquoted(v) for pairs in before.data.values() for k, v in pairs):
+    # no quotes are left for some, those with all kinds in them
+    if not before or any(v != unquoted(v) or "`" in k and '"' in k or "`" in v and re.search('"""|"$', v) for pairs in before.data.values() for k, v in pairs):
         return None
     file("c.ini", text)
     file("c.yaml", run(uq, ["-o", "yaml", ".", "c.ini"], cwd)[1])
@@ -441,10 +442,12 @@ def check(uq, seed, text):
             return None if code else json.loads(out, object_pairs_hook=Pairs, parse_float=str)
         file("a.ini", text)
         code, printed, _ = run(uq, [".", "a.ini"], cwd)
-        if code or not before:
-            return "not read" if bool(code) != bool(before) else "only one can read it", ".", 0, 0
-        first = data(".", "a.ini")
         names = b"%(" in text
+        if code or not before:
+            # names that need themselves never end
+            fine = bool(code) != bool(before) or names and code == UNSUPPORTED
+            return "not read" if fine else "only one can read it", ".", 0, 0
+        first = data(".", "a.ini")
         if not names and in_ini(first) != before.data:
             return "read in another way", ".", 0, 0
         if rnd.random() < .3:
@@ -464,9 +467,7 @@ def check(uq, seed, text):
             return "changed by nothing", expr, 0, 0
         ours, theirs = changed(text, got[1]), changed(printed, want)
         real = in_ini(data(expr, "a.ini"))
-        # keys like `#1` are printed without quotes
-        odd = [re.escape(k.encode()) for pairs in real.values() for k, _ in pairs if k[:1] in ("#", ";")]
-        all_printed = read(re.sub(rb"(?m)^(%s) += .*" % b"|".join(odd), b"", want) if odd else want)
+        all_printed = read(want)
         whole = got[1] == want and (b"zz_mark   =" not in got[1] if b"zz_mark   =" in text else ours > theirs + 3)
         after = read(got[1])
         if whole:

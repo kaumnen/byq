@@ -404,7 +404,7 @@ priv fn Editor.key_text(e: Editor, name: [u8]) -> std.bytes.Bytes {
     let quote: str = key_quote(name)
     let split: bool = false
     for c in name { if has(e.o.delimiters, c) { split = true } }
-    if quote == "" && (split || is_sign(name[0]) || name[0] == '[' || name.eq("-") || uq.trim(name).len < name.len) { quote = "`" }
+    if quote == "" && (split || name.eq("-")) { quote = "`" }
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     push_quoted(mut b, name, quote)
     b

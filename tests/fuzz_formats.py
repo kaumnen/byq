@@ -131,6 +131,11 @@ def toml_alike(want, got, about, doc):
     return alike(want, got, about, doc) or ours == theirs or bool(re.search(r"""["'][^"'\n]*[*?][^"'\n]*["']\s*[].=]|[{,][^=,{}\n]*\.[^=,{}\n]*=|=\s*\[\s*\{""", doc))
 
 
+def ini_alike(want, got):
+    """Where uq prints ini in another way than yq on purpose: names and values that would be read as something else get quotes"""
+    return re.sub(r'[\s"`]', "", want) == re.sub(r'[\s"`]', "", got)
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
@@ -158,7 +163,12 @@ def main():
             expr = f'... comments="" | {expr}'
         return ["-p", source, "-o", target, *args, expr], text
 
-    compare(sys.argv[1], job, seconds, seed, lambda *x: {"hcl": hcl_alike, "toml": toml_alike}.get(x[2].split()[1], toml_alike if x[2].split()[3] == "toml" else alike)(*x),
+    def on_purpose(want, got, about, doc):
+        _, source, _, target = about.split()[:4]
+        check = hcl_alike if source == "hcl" else toml_alike if "toml" in (source, target) else alike
+        return check(want, got, about, doc) or target == "ini" and ini_alike(want, got)
+
+    compare(sys.argv[1], job, seconds, seed, on_purpose,
             lambda args, text: plain(text) if args[1] == "json" else text)
 
 

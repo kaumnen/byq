@@ -9,6 +9,10 @@ test "prints ini" {
         // without quotes the next line would be a part of the value
         assert converted(.Yaml, .Ini, "a: 'C:\\b\\'\nb: '\"c\" \\'\n") == "a = \"C:\\b\\\"\nb = `\"c\" \\`\n"
         assert converted(.Ini, .Ini, "[a]\nb = \"C:\\c\\\"\nd = 1\n") == "[a]\nb = \"C:\\c\\\"\nd = 1\n"
+        // all of these are read as something else in other quotes or without them
+        assert converted(.Yaml, .Ini, "'#a': 1\n';b': 1\n'[c': 1\n'd`:': 1\n") == "`#a`      = 1\n`;b`      = 1\n`[c`      = 1\n\"\"\"d`:\"\"\" = 1\n"
+        assert converted(.Yaml, .Ini, "a: '\"\"\"x'\nb: '\"y\" '\nc: \"\\\"\\\"\\\"\\nz\"\n") == "a = `\"\"\"x`\nb = `\"y\" `\nc = `\"\"\"\nz`\n"
+        assert converted(.Ini, .Ini, "- = a\n") == "`#1` = a\n"
         assert converted(.Yaml, .Ini, "x") == "x\n"
         assert converted(.Yaml, .Ini, "[1]") == "bad"
         assert converted(.Yaml, .Ini, "'': 1") == "bad"

@@ -158,12 +158,15 @@ priv fn push_quoted(mut out: std.bytes.Bytes, b: [u8], quote: str) {
 priv fn has(b: [u8], c: u8) -> bool { std.bytes.find_byte(b, 0, b.len, c) < b.len }
 
 priv fn key_quote(b: [u8]) -> str {
-    if has(b, '"') || has(b, '=') || has(b, ':') { return "`" }
-    if has(b, '`') { "\"\"\"" } else { "" }
+    if has(b, '`') { return "\"\"\"" }
+    // without quotes it would be a comment or a header
+    if b.len > 0 && (is_sign(b[0]) || b[0] == '[') || has(b, '"') || has(b, '=') || has(b, ':') { "`" } else { "" }
 }
 
 priv fn value_quote(b: [u8]) -> str {
-    if has(b, '\n') || has(b, '`') { return "\"\"\"" }
+    if has(b, '`') { return "\"\"\"" }
+    if has(b, '\n') { return if std.bytes.find(b, 0, b.len, "\"\"\"") < b.len { "`" } else { "\"\"\"" } }
     if has(b, '#') || has(b, ';') { return "`" }
-    if uq.trim(b).len != b.len { "\"" } else { "" }
+    if uq.trim(b).len == b.len && !b.starts_with("\"\"\"") { return "" }
+    if has(b, '"') { "`" } else { "\"" }
 }
