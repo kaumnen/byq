@@ -298,8 +298,9 @@ def check(uq, yq, job):
     lost = [line for line in want[1] if line.encode() not in out and (line in known or line in expr)]
     if more or lost and "line_comment" not in expr:
         return "comments", f"{out!r}\n  has other comments than {whole[1]!r}"
-    # go-yaml reads `a: &x # note` as a comment of the next line
-    if twice and not re.search(rb"&[^ \n]+[ \t]+#", out):
+    # a key that is there twice can get other quotes, and go-yaml reads `a: &x # note` as a comment of the next line
+    keys = [re.findall(rb"^([^\s#-][^:\n]*):", part, re.M) for part in re.split(rb"^---", out, flags=re.M)]
+    if twice and all(len(set(k)) == len(k) for k in keys) and not re.search(rb"&[^ \n]+[ \t]+#", out):
         again = edit(uq, [], expr, out)[1]
         once = edit(uq, ["--reformat"], expr, whole[1])[1]
         # a comment that is inside of the new block now goes with it the next time
