@@ -616,7 +616,7 @@ def on_purpose(expr):
     if any(map(DIFFERENT.search, [expr, *inner])) or DELETED_KEY.search(expr):
         return True
     # `keysdel` is not `keys` and `del`
-    words = re.findall(r"(?<![\w.$@*+?-])[A-Za-z_]\w*", re.sub(STRING, '""', expr))
+    words = re.findall(r"(?<![\w.$@+?-])(?:(?<!\*)|(?![cdn]))[A-Za-z_]\w*", re.sub(STRING, '""', expr))
     return not all(WORD.fullmatch(w) for w in words)
 
 

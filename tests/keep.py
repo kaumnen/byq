@@ -265,12 +265,14 @@ def read(yq, text):
 
 def only_inner_notes_gone(old, new):
     """A comment that is inside of the new block now goes with it the next time. New lines can get another indent then."""
-    left = [line.split() for line in new.split(b"\n") if line.strip()]
+    left, above = [line.split() for line in new.split(b"\n") if line.strip()], b""
     for line in old.split(b"\n"):
         if left and line.split() == left[0]:
             left.pop(0)
-        elif line.strip() and not re.match(rb"[ \t]+#", line):
+        # below `- a` it can be at the start of the line
+        elif line.strip() and not re.match(rb"[ \t]+#" if above[:1] != b"-" else rb"[ \t]*#", line):
             return False
+        above = above if re.match(rb"\s*(#|$)", line) else line
     return not left
 
 
