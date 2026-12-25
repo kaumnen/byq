@@ -111,8 +111,14 @@ pub fn Toml.edited(mut x: Toml) -> std.bytes.Bytes fails { NoWay } {
     let had: bool = x.s.len() == 0 || x.s[x.s.len() - 1] == '\n'
     let n: u64 = out.len()
     if !had && n > 0 && out.byte(n - 1) == '\n' { out.truncate(if n > 1 && out.byte(n - 2) == '\r' { n - 2 } else { n - 1 }) }
+    // what came last can have had an empty line below it
+    if had && !ends_empty_line(x.s) {
+        while ends_empty_line(out.view_of()) { out.truncate(out.len() - (if out.byte(out.len() - 2) == '\r' { 2 } else { 1 })) }
+    }
     out
 }
+
+priv fn ends_empty_line(b: [u8]) -> bool { b.ends_with("\n\n") || b.ends_with("\n\r\n") }
 
 /// Did the expression change nothing?
 priv fn Toml.is_untouched(x: Toml) -> bool {
@@ -123,11 +129,16 @@ priv fn Toml.is_untouched(x: Toml) -> bool {
 
 /// `b` is the new text, `t` and `root` what was read from it. Is it what the expression made?
 pub fn Toml.is_right(x: Toml, b: [u8], t: uq.yaml.Tree, root: u32) -> bool {
+    let y: Toml = Toml.new(b.to_vec(), uq.yaml.Tree.new(), 0, 0, uq.yaml.Tree.new(), [], 0, "")
     let lay: uq.yaml.Tree = uq.yaml.Tree.new()
-    let found: uq.toml.Spans = try { uq.toml.read_spans(b, mut lay)? } catch { uq.Bad { .. } | uq.Unsupported { .. } => return false }
-    if mark_notes(b, found.comments) != x.notes { return false }
-    let empty: bool = t.nodes[root].child == 0 && !(x.new.nodes[x.root].kind is .Map)
-    empty || toml_matches(t, b, root, x.new, x.src, x.root, 0)
+    y.spans = try { uq.toml.read_spans(b, mut lay)? } catch { uq.Bad { .. } | uq.Unsupported { .. } => return false }
+    y.lay = lay
+    if mark_notes(b, y.spans.comments) != x.notes { return false }
+    // that can have keys twice
+    if b.eq(x.s) && x.is_untouched() { return true }
+    if t.nodes[root].child == 0 && !(x.new.nodes[x.root].kind is .Map) { return true }
+    try { y.find_spots()? } catch { NoWay {} => return false }
+    x.matches(y, t, root, 0, x.root, 0)
 }
 
 /// Is there a new comment in `print`, how the whole file is printed, that has no place in `b`?
@@ -174,7 +185,22 @@ priv fn toml_same_leaf(a: uq.yaml.Tree, p: [u8], x: u32, b: uq.yaml.Tree, q: [u8
     let j: u16 = uq.toml.tag_of(b, q, b.nodes[y])
     let v: [u8] = if i == uq.yaml.TAG_NULL { p[0..0] } else { a.bytes(p, a.nodes[x].text) }
     let w: [u8] = if j == uq.yaml.TAG_NULL { q[0..0] } else { b.bytes(q, b.nodes[y].text) }
-    (i == uq.yaml.TAG_STR || i == uq.yaml.TAG_NULL) == (j == uq.yaml.TAG_STR || j == uq.yaml.TAG_NULL) && v.eq(w)
+    (i == uq.yaml.TAG_STR || i == uq.yaml.TAG_NULL) == (j == uq.yaml.TAG_STR || j == uq.yaml.TAG_NULL) && (v.eq(w) || toml_same_form(v, i, w, j))
+}
+
+/// `+Inf` is `inf` in a file.
+priv fn toml_same_form(v: [u8], i: u16, w: [u8], j: u16) -> bool {
+    let a: Option<std.bytes.Bytes> = uq.toml.plain_form(v, i)
+    let b: Option<std.bytes.Bytes> = uq.toml.plain_form(w, j)
+    if a is .None && b is .None { return false }
+    let left: std.bytes.Bytes = a ?? copied(v)
+    left.view_of().eq((b ?? copied(w)).view_of())
+}
+
+priv fn copied(b: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_bytes(b)
+    out
 }
 
 /// Is all in both the same and in the same order, with `notes` the comments too?
@@ -199,29 +225,38 @@ priv fn toml_alike(a: uq.yaml.Tree, p: [u8], x: u32, b: uq.yaml.Tree, q: [u8], y
     true
 }
 
-/// The same data. Pairs and tables can have another order in `a`, a file has the pairs first.
-priv fn toml_matches(a: uq.yaml.Tree, p: [u8], x: u32, b: uq.yaml.Tree, q: [u8], y: u32, depth: u32) -> bool {
-    if depth > DEEPEST || a.nodes[x].kind != b.nodes[y].kind { return false }
-    if !is_list(a.nodes[x]) { return toml_same_leaf(a, p, x, b, q, y) }
-    let map: bool = a.nodes[x].kind is .Map
-    let u: Vec<Kid> = toml_kids(a, p, x)
-    let v: Vec<Kid> = toml_kids(b, q, y)
+/// In a value there are no spots.
+priv const NO_SPOT: u32 = 0xffff_ffff
+
+/// Is `id` of `a` the same data as `new`? `y` is the text that `a` was read from and `at` the spot of `id` in it. Pairs, dotted
+/// keys and tables can have another order there, the tables of a file come last.
+priv fn Toml.matches(x: Toml, y: Toml, a: uq.yaml.Tree, id: u32, at: u32, new: u32, depth: u32) -> bool {
+    let b: uq.yaml.Tree = x.new
+    if depth > DEEPEST || a.nodes[id].kind != b.nodes[new].kind { return false }
+    if !is_list(a.nodes[id]) { return toml_same_leaf(a, y.s, id, b, x.src, new) }
+    let map: bool = a.nodes[id].kind is .Map
+    let u: Vec<Kid> = toml_kids(a, y.s, id)
+    let v: Vec<Kid> = toml_kids(b, x.src, new)
     if u.len() != v.len() { return false }
     let names: Map<u64, u64> = Map.new()
-    let last: (u64, u64) = (0, 0)
+    let last: Vec<u64> = [0, 0, 0]
+    let item: u32 = if at != NO_SPOT && y.spots[at].kind == SpotKind.List { y.spots[at].child } else { 0 }
     for i in 0..u.len() {
         let j: u64 = i
+        let to: u32 = item
         if map {
-            let name: [u8] = a.bytes(p, a.nodes[u[i].key].text)
-            if !b.bytes(q, b.nodes[v[i].key].text).eq(name) {
-                if names.len() == 0 { for k in 0..v.len() { names.insert(std.hash.xxh64(b.bytes(q, b.nodes[v[k].key].text), 0), k) } }
+            let name: [u8] = a.bytes(y.s, a.nodes[u[i].key].text)
+            if !b.bytes(x.src, b.nodes[v[i].key].text).eq(name) {
+                if names.len() == 0 { for k in 0..v.len() { names.insert(std.hash.xxh64(b.bytes(x.src, b.nodes[v[k].key].text), 0), k) } }
                 j = names.lookup(std.hash.xxh64(name, 0)) ?? { return false }
-                if !b.bytes(q, b.nodes[v[j].key].text).eq(name) { return false }
+                if !b.bytes(x.src, b.nodes[v[j].key].text).eq(name) { return false }
             }
-            if uq.toml.is_plain(a, u[i].val) { if j < last.0 { return false }; last.0 = j }
-            else { if j < last.1 { return false }; last.1 = j }
-        }
-        if !toml_matches(a, p, u[i].val, b, q, v[j].val, depth + 1) { return false }
+            to = if at == NO_SPOT { 0 } else { y.child(at, name) }
+            let group: u64 = if to == 0 { 0 } else { match y.spots[to].kind { .Pair => 0, .Dotted => 1, .Table | .List => 2 } }
+            if j < last[group] { return false }
+            last[group] = j
+        } else if item != 0 { item = y.spots[item].next }
+        if !x.matches(y, a, u[i].val, if to == 0 { NO_SPOT } else { to }, v[j].val, depth + 1) { return false }
     }
     true
 }
@@ -305,6 +340,21 @@ pub fn Toml.entries_of(x: Toml, id: u32) -> Vec<u64> {
         if x.spots[at].entry != NOWHERE { out.push(x.spots[at].entry) }
         let c: u32 = x.spots[at].child
         while c != 0 { todo.push(c); c = x.spots[c].next }
+    }
+    out.sort()
+    out
+}
+
+/// The pairs of a dotted key, without those below headers.
+pub fn Toml.pairs_of(x: Toml, id: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let todo: Vec<u32> = [id]
+    while todo.len() > 0 {
+        let at: u32 = todo[todo.len() - 1]
+        todo.truncate(todo.len() - 1)
+        if x.spots[at].entry != NOWHERE { out.push(x.spots[at].entry) }
+        let c: u32 = x.spots[at].child
+        while c != 0 { if x.is_pair(c) { todo.push(c) }; c = x.spots[c].next }
     }
     out.sort()
     out

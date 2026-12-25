@@ -71,6 +71,8 @@ k=1
 MORE = ['x = [{a = 1}, {b = 2}] # c\ny = 2\n[z]\nw = [{a = 1}]\nv = {b.c = 1, b.d = 2}\n[z.y]\n',
         '"*" = ["a"]\nab = 1\n"a?" = 2\n\n[tool.data]\nmy = ["a"]\n"*" = ["b"]\n[["c*".b]]\nc = 1\n[["c*".b]]\n']
 
+LIST = "[t] # t\na = [ # open\n  1, # one\n  # two\n  2, # l2\n  # end\n] # close\n\n# foot\n"
+
 # expression, lines that are replaced, lines that come for them
 EXAMPLES = [
     (".", "", ""),
@@ -161,6 +163,23 @@ FILES = [
     ("[a]\nb.x = 1\nc = 2\n\n[a.b.d]\ny = 1\n", ".a.b.e = 3 | .a.b.d.y = 2", "[a]\nb.x = 1\nb.e = 3\nc = 2\n\n[a.b.d]\ny = 2\n"),
     ("[a]\nb.x = 1\n\n[a.b.d]\ny = 1\n", ".a.e = 3 | .a.b.d.z = 2", "[a]\nb.x = 1\ne = 3\n\n[a.b.d]\ny = 1\nz = 2\n"),
     ("# only\n", ".a = 1", "# only\na = 1\n"),
+    (LIST, '.t.a = [1, 2]', LIST),
+    (LIST, '.t.a |= map(. + 1)', LIST.replace("2, #", "3, #").replace("1, #", "2, #")),
+    (LIST, '.t.a = [1, 5, 2]', LIST.replace("  # two", "  5,\n  # two")),
+    (LIST, '.t.a = [3, 2]', LIST.replace("1, # one", "3,")),
+    (LIST, '.t.a = [3, 4]', LIST.replace("1, # one\n  # two\n  2, # l2", "3,\n  4,")),
+    (LIST, '.t.a = [2, 1]', LIST.replace("  1, # one\n  # two\n  2, # l2\n", "  # two\n  2, # l2\n  1, # one\n")),
+    ("[p]\nb.x = 1 # b\na = 1\n\n[p.q]\nc = 1\n\n[d] # d\ne = 1\n", "sort_keys(..)",
+     "[d] # d\ne = 1\n\n[p]\na = 1\nb.x = 1 # b\n\n[p.q]\nc = 1\n"),
+    ("[b]\nx = 1\n\n[c] # c\ny = 1\n\n[b.d] # d\nz = 1\n\n[a]\nw = 1\n", "sort_keys(.)",
+     "[a]\nw = 1\n\n[b]\nx = 1\n\n[b.d] # d\nz = 1\n\n[c] # c\ny = 1\n"),
+    ("[a]\nx = 1\n\n[b] # b\ny = 1\n\n[c]\nz = 1\n\n[a.d]\nw = 1\n", '.b = [{"k": 1}]',
+     "[a]\nx = 1\n\n[[b]]\nk = 1\n\n[c]\nz = 1\n\n[a.d]\nw = 1\n"),
+    ("[a] # a\nx = 1\n\n[a.b]\ny = 1", ".a.b = []", "[a] # a\nx = 1\nb = []"),
+    ("[l]\nu.v = 1 # v\nt.i = 1 # i\n\n[l.t.b] # b\nz = 1\ny = 2\n", "sort_keys(..)", "[l]\nt.i = 1 # i\nu.v = 1 # v\n\n[l.t.b] # b\ny = 2\nz = 1\n"),
+    ("[a] # a\nx = 1\n\n[b]\ny = 1\n\n[a.c]\nz = 1\n", ".b.y = 2 | sort_keys(..)", "[a] # a\nx = 1\n\n[b]\ny = 2\n\n[a.c]\nz = 1\n"),
+    ("[a] # 1\nx = 1\n[a] # 2\ny = 1\n", ".", "[a] # 1\nx = 1\n[a] # 2\ny = 1\n"),
+    ("a = { c = [\n  1, # one\n], b = 2 } # a\n", "sort_keys(..)", "a = { b = 2, c = [\n  1, # one\n] } # a\n"),
     ("[a]\n# in a\n[b]\nx = 1\n", '.b head_comment = "new"', "[a]\n# in a\n# new\n[b]\nx = 1\n"),
     ("[[a]]\nx = 1\n\n# second\n[[a]]\nx = 2\n", '.a[1] head_comment = "new"', "[[a]]\nx = 1\n\n# new\n[[a]]\nx = 2\n"),
     ('[p]\nx = ["a"]\n"*" = ["b"]\n\n[q]\ny = 1\n', ".q.y = 2", '[p]\nx = ["a"]\n"*" = ["b"]\n\n[q]\ny = 2\n'),
@@ -180,6 +199,9 @@ P += {"zz_new": V}
 P |= reverse
 P |= sort
 P |= [V] + .
+P |= (to_json | from_json)
+P |= map(. + 1)
+P |= unique
 del(P)
 del(P)
 del(P)
@@ -294,12 +316,12 @@ MARK = "zz_mark   =   "
 
 
 def marked(rnd, text):
-    """Adds a key with odd spaces above or below. They are gone when all of the file was printed again."""
+    """Adds a key with odd spaces above or below. They are gone when all of the file was printed again. The comments have to stay."""
     nl = b"\r\n" if b"\r\n" in text else b"\n"
-    line = MARK.encode() + b"'m'" + nl
+    line = MARK.encode() + b"'m' # zz_note" + nl
     if rnd.random() < .5 and not text.startswith(b"\xef\xbb\xbf"):
         return line + text
-    return text + (b"" if text.endswith(b"\n") else nl) + nl + b"[zz_table]" + nl + line
+    return text + (b"" if text.endswith(b"\n") else nl) + nl + b"[zz_table] # zz_head" + nl + line
 
 
 def check(uq, seed, text):
@@ -345,6 +367,8 @@ def check(uq, seed, text):
         if python(text) is not None and a != b:
             return "other data for Python", expr, 0, 0
         after, printed, before = comments(got[1]), comments(want), comments(text)
+        if python(text) is not None and not expr.startswith("... comments") and any(x in before and x not in after for x in (b"zz_note", b"zz_head")):
+            return "comments of other keys are gone", expr, 0, 0
         if expr.startswith("... comments") and after and not whole:
             return "comments are left", expr, 0, 0
         # behind an item of an array, they go with it

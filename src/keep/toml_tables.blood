@@ -25,6 +25,24 @@ priv fn rising(v: Vec<u64>) -> Vec<bool> {
     out
 }
 
+/// Which spots can stay where they are. When some have to move, those with other tables in between come together.
+priv fn Toml.staying(x: Toml, spots: Vec<u32>) -> Vec<bool> {
+    let firsts: Vec<u64> = []
+    for i in 0..spots.len() { firsts.push(x.spots[spots[i]].first) }
+    let out: Vec<bool> = rising(firsts)
+    if !out.contains(false) { return out }
+    let ids: Vec<u64> = []
+    firsts.clear()
+    for i in 0..spots.len() {
+        let p: Spot = x.spots[spots[i]]
+        out[i] = false
+        if p.last - p.first + 1 == p.count { ids.push(i); firsts.push(p.first) }
+    }
+    let same: Vec<bool> = rising(firsts)
+    for k in 0..ids.len() { out[ids[k]] = same[k] }
+    out
+}
+
 /// For every key of `b` where it is in `a`.
 pub fn Toml.pair_keys(x: Toml, a: Vec<Kid>, b: Vec<Kid>) -> Vec<u64> {
     let names: Map<u64, u64> = Map.new()
@@ -49,8 +67,32 @@ pub fn Toml.pair_keys(x: Toml, a: Vec<Kid>, b: Vec<Kid>) -> Vec<u64> {
     out
 }
 
-/// For every item of `b` which one of `a` it was.
-pub fn Toml.pair_items(x: Toml, a: Vec<Kid>, b: Vec<Kid>) -> Vec<u64> fails { NoWay } {
+/// For every item of `b` the one of `a` with the same comment, when no other one has it.
+priv fn Toml.pair_notes(x: Toml, a: Vec<Kid>, b: Vec<Kid>) -> Vec<u64> {
+    let there: Map<u64, u64> = Map.new()
+    for k in 0..a.len() {
+        let note: [u8] = x.old.bytes(x.s, x.old.extra(a[k].val).head)
+        if note.len == 0 { continue }
+        let h: u64 = std.hash.xxh64(note, 0)
+        there.insert(h, if there.lookup(h) is .Some(_) { NOWHERE } else { k })
+    }
+    let out: Vec<u64> = std.Vec.filled(b.len(), NOWHERE)
+    if there.len() == 0 { return out }
+    let used: Map<u64, u64> = Map.new()
+    for i in 0..b.len() {
+        let note: [u8] = x.new.bytes(x.src, x.new.extra(b[i].val).head)
+        if note.len == 0 { continue }
+        let k: u64 = there.lookup(std.hash.xxh64(note, 0)) ?? NOWHERE
+        if k == NOWHERE { continue }
+        if used.lookup(k) is .Some(j) { out[j] = NOWHERE; continue }
+        used.insert(k, i)
+        out[i] = k
+    }
+    out
+}
+
+/// For every item of `b` which one of `a` it was, and are they still the same nodes?
+pub fn Toml.pair_items(x: Toml, a: Vec<Kid>, b: Vec<Kid>) -> (Vec<u64>, bool) fails { NoWay } {
     let v: Vec<u64> = item_sums(x.old, x.s, a)?
     let w: Vec<u64> = item_sums(x.new, x.src, b)?
     let out: Vec<u64> = std.Vec.filled(b.len(), NOWHERE)
@@ -68,13 +110,24 @@ pub fn Toml.pair_items(x: Toml, a: Vec<Kid>, b: Vec<Kid>) -> Vec<u64> fails { No
         known = true
     }
     if !known {
-        // the expression made copies
-        c = changed(v, w)
+        // the expression made copies, their comments tell where they come from
+        out = x.pair_notes(a, b)
+        let some: bool = false
+        let level: bool = a.len() == b.len()
+        for i in 0..b.len() {
+            if out[i] == NOWHERE { continue }
+            some = true
+            level = level && out[i] == i
+            c.gone[out[i]] = false
+            c.added[i] = false
+        }
+        if some && level { for i in 0..b.len() { out[i] = i }; return (out, false) }
+        let same: Changed = changed(v, w)
         let j: u64 = 0
         for i in 0..b.len() {
-            if c.added[i] { continue }
-            while c.gone[j] { j += 1 }
-            out[i] = j
+            if same.added[i] { continue }
+            while same.gone[j] { j += 1 }
+            if c.added[i] && c.gone[j] { out[i] = j; c.gone[j] = false; c.added[i] = false }
             j += 1
         }
     }
@@ -100,7 +153,7 @@ pub fn Toml.pair_items(x: Toml, a: Vec<Kid>, b: Vec<Kid>) -> Vec<u64> fails { No
         }
         i = to
     }
-    out
+    (out, known)
 }
 
 priv fn item_sums(t: uq.yaml.Tree, s: [u8], all: Vec<Kid>) -> Vec<u64> fails { NoWay } {
@@ -141,12 +194,16 @@ pub fn TomlEdits.table(mut d: TomlEdits, x: Toml, at: u32, old: u32, new: u32) f
     let still: Vec<bool> = std.Vec.filled(b.len(), false)
     for pairs in [true, false] {
         let ids: Vec<u64> = []
-        let firsts: Vec<u64> = []
-        for i in 0..b.len() {
-            if from[i] < a.len() && x.is_pair(spots[from[i]]) == pairs { ids.push(i); firsts.push(x.spots[spots[from[i]]].first) }
-        }
-        let same: Vec<bool> = rising(firsts)
+        let there: Vec<u32> = []
+        for i in 0..b.len() { if from[i] < a.len() && x.is_pair(spots[from[i]]) == pairs { ids.push(i); there.push(spots[from[i]]) } }
+        let same: Vec<bool> = x.staying(there)
         for k in 0..ids.len() { still[ids[k]] = same[k] }
+    }
+    // the next table that stays
+    let next: Vec<u32> = std.Vec.filled(b.len(), 0)
+    for i in 1..b.len() {
+        let k: u64 = b.len() - i
+        next[k - 1] = if still[k] && !x.is_pair(spots[from[k]]) { spots[from[k]] } else { next[k] }
     }
     // the last ones that stay so far
     let pair: u32 = 0
@@ -164,7 +221,13 @@ pub fn TomlEdits.table(mut d: TomlEdits, x: Toml, at: u32, old: u32, new: u32) f
         let is_pair: bool = if j != NOWHERE { x.is_pair(spots[j]) } else { x.goes_inline(at, b[i].val) }
         let text: std.bytes.Bytes = if j != NOWHERE { d.moved(x, spots[j], a[j], b[i])? }
             else if is_pair { d.pair_text(x, at, x.near(at, pair), b[i])? } else { d.table_text(x, at, table, b[i])? }
-        if !is_pair { d.put_table(x, x.table_place(at, table), text, x.is_airy(0)); continue }
+        if !is_pair {
+            let place: (u64, bool) = x.table_place(at, table)
+            // the one before it can go on below others
+            if table != 0 && next[i] != 0 && x.spots[next[i]].first < x.spots[table].last { place = (x.head_of(x.spots[next[i]].first), true) }
+            d.put_table(x, place, text, x.is_airy(0))
+            continue
+        }
         let first: u32 = x.first_kid(at, true)
         if pair != 0 { d.insert(x, x.end_of(x.last_pair(pair)), text.view_of(), NEW) }
         else if first != 0 { d.insert(x, x.head_of(x.spots[first].first), text.view_of(), NEW) }
@@ -292,7 +355,7 @@ priv fn TomlEdits.drop(mut d: TomlEdits, x: Toml, id: u32) {
     }
 }
 
-/// Takes the lines of a spot out, with the edits in them. They can be in several places.
+/// Takes the lines of a spot out, with the edits in them. They can be in several places. Tables of a dotted key stay.
 priv fn TomlEdits.moved(mut d: TomlEdits, x: Toml, id: u32, old: Kid, new: Kid) -> std.bytes.Bytes fails { NoWay } {
     let first: u64 = d.k.edits.len()
     let cuts: u64 = d.cuts.len()
@@ -301,8 +364,9 @@ priv fn TomlEdits.moved(mut d: TomlEdits, x: Toml, id: u32, old: Kid, new: Kid) 
     let edits: Vec<Edit> = d.k.edits.view_of()[first..d.k.edits.len()].to_vec()
     d.k.edits.truncate(first)
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    let all: Vec<u64> = x.entries_of(id)
-    let used: u64 = 0
+    let dotted: bool = x.spots[id].kind == SpotKind.Dotted
+    let all: Vec<u64> = if dotted { x.pairs_of(id) } else { x.entries_of(id) }
+    let used: Vec<bool> = std.Vec.filled(edits.len(), false)
     let i: u64 = 0
     while i < all.len() {
         let from: u64 = x.head_of(all[i])
@@ -313,14 +377,21 @@ priv fn TomlEdits.moved(mut d: TomlEdits, x: Toml, id: u32, old: Kid, new: Kid) 
             let e: Edit = edits[k]
             // removed empty lines can be outside
             if e.text.len == 0 && e.at < to && e.end > from { e.at = std.num.max(e.at, from); e.end = std.num.min(e.end, to) }
-            if e.at >= from && e.at <= to { d.k.edits.push(e); used += 1 }
+            if e.at < from || e.at > to { continue }
+            if used[k] { fail NoWay {} }
+            used[k] = true
+            d.k.edits.push(e)
         }
         d.k.apply(x.s, from, to, first, mut out)?
         if out.len() == 0 || out.byte(out.len() - 1) != '\n' { out.push_byte('\n') }
         d.cuts.push(Row { from: from, to: to })
         i += 1
     }
-    if used != edits.len() { fail NoWay {} }
+    for k in 0..edits.len() {
+        if used[k] { continue }
+        if !dotted { fail NoWay {} }
+        d.k.edits.push(edits[k])
+    }
     out
 }
 
@@ -393,7 +464,7 @@ pub fn TomlEdits.list(mut d: TomlEdits, x: Toml, id: u32, old: u32, new: u32) fa
     let c: u32 = x.spots[id].child
     while c != 0 { spots.push(c); c = x.spots[c].next }
     if spots.len() != a.len() { fail NoWay {} }
-    let from: Vec<u64> = x.pair_items(a, b)?
+    let from: Vec<u64> = x.pair_items(a, b)?.0
     let stays: Vec<bool> = std.Vec.filled(a.len(), false)
     let ids: Vec<u64> = []
     let olds: Vec<u64> = []

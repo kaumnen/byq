@@ -104,7 +104,7 @@ priv fn TomlEdits.widen(d: TomlEdits, x: Toml, r: Row, fresh: Vec<Edit>) -> Row 
     }
     if to == s.len {
         // the line before it is the last one now
-        if s[s.len - 1] != '\n' && from > x.start { from = line_end(s, line_start(s, from - 1)) }
+        if s[s.len - 1] != '\n' && from > x.start && !comes_at(fresh, from) { from = line_end(s, line_start(s, from - 1)) }
         return Row { from: from, to: to }
     }
     let gap: bool = from < r.from || r.from == x.start
@@ -273,8 +273,11 @@ priv fn Toml.lost_notes(x: Toml, old: u32, new: u32, depth: u32) -> u64 {
     if depth > DEEPEST { return 0 }
     let e: uq.yaml.Extra = x.old.extra(old)
     let n: u64 = 0
-    if e.head.len > 0 { n += 1 }
-    if e.line.len > 0 { n += 1 }
+    // new data never had any
+    if x.is_same_node(old, new) {
+        if e.head.len > 0 { n += 1 }
+        if e.line.len > 0 { n += 1 }
+    }
     let map: bool = x.old.nodes[old].kind is .Map
     if x.new.nodes[new].kind != x.old.nodes[old].kind { return n }
     let a: Vec<Kid> = toml_kids(x.old, x.s, old)

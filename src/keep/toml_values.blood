@@ -194,7 +194,10 @@ priv fn TomlEdits.cells(mut d: TomlEdits, x: Toml, id: u32, old: u32, new: u32) 
     if a.len() != cells.len() { fail NoWay {} }
     if a.len() == 0 { d.fill(x, id, b)?; d.depth -= 1; return }
     if b.len() == 0 && d.clear(x, id, cells) { d.depth -= 1; return }
-    let from: Vec<u64> = if map { x.pair_keys(a, b) } else { x.pair_items(a, b)? }
+    let pairs: (Vec<u64>, bool) = if map { (x.pair_keys(a, b), true) } else { x.pair_items(a, b)? }
+    let from: Vec<u64> = pairs.0
+    // a new list has no comments, items that were in the old one keep theirs
+    let fresh: bool = !pairs.1 && !d.strip && has_heads(x.old, a) && !has_heads(x.new, b)
     let ids: Vec<u64> = []
     let olds: Vec<u64> = []
     for i in 0..b.len() { if from[i] != NOWHERE { ids.push(i); olds.push(from[i]) } }
@@ -211,8 +214,16 @@ priv fn TomlEdits.cells(mut d: TomlEdits, x: Toml, id: u32, old: u32, new: u32) 
     while i < b.len() {
         if still[i] {
             let j: u64 = from[i]
-            d.cell(x, id, cells, j, a[j], b[i])?
             let c: Cell = cells[j]
+            if !fresh { d.cell(x, id, cells, j, a[j], b[i])? }
+            else if !toml_alike(x.old, x.s, a[j].val, x.new, x.src, b[i].val, false, 0) {
+                if c.alone {
+                    let head: (u64, u64) = (x.cell_head(id, cells, j), line_start(x.s, c.at))
+                    if head.0 < head.1 { d.cut(x, head.0, head.1) }
+                    if x.count_marks(c.after, line_end(x.s, c.after)) > 0 { d.cut_inside(x, trim_left(x.s, x.spans.comments[x.mark_from(c.after)].at.to_u64()), line_end(x.s, c.after)) }
+                }
+                d.value(x, c.val, a[j].val, b[i].val)?
+            }
             let wants: bool = trail || i + 1 < b.len()
             if wants && c.comma == 0 { let put: uq.yaml.Text = d.k.put(","); d.k.edits.push(Edit { at: c.end, end: c.end, text: put, rank: NEW }) }
             if !wants && c.comma != 0 { d.k.remove(c.comma, c.comma + 1) }
@@ -222,13 +233,18 @@ priv fn TomlEdits.cells(mut d: TomlEdits, x: Toml, id: u32, old: u32, new: u32) 
         }
         let pieces: Vec<Piece> = []
         while i < b.len() && !still[i] {
-            pieces.push(if from[i] != NOWHERE { d.moved_piece(x, id, cells, from[i], a[from[i]], b[i])? } else { d.new_piece(x, id, cells, b[i])? })
+            pieces.push(if from[i] != NOWHERE { d.moved_piece(x, id, cells, from[i], a[from[i]], b[i], !fresh)? } else { d.new_piece(x, id, cells, b[i])? })
             i += 1
         }
         d.add_pieces(x, id, cells, after, if i < b.len() { from[i] } else { NOWHERE }, pieces, trail)?
     }
     d.drop_cells(x, id, cells, gone)?
     d.depth -= 1
+}
+
+priv fn has_heads(t: uq.yaml.Tree, all: Vec<Kid>) -> bool {
+    for i in 0..all.len() { if t.extra(all[i].val).head.len > 0 { return true } }
+    false
 }
 
 /// Edits for an item that stays.
@@ -292,16 +308,17 @@ priv fn TomlEdits.new_piece(mut d: TomlEdits, x: Toml, id: u32, cells: Vec<Cell>
 }
 
 /// An item that goes to another place, as it is in the file and with its comments.
-priv fn TomlEdits.moved_piece(mut d: TomlEdits, x: Toml, id: u32, cells: Vec<Cell>, i: u64, old: Kid, new: Kid) -> Piece fails { NoWay } {
+priv fn TomlEdits.moved_piece(mut d: TomlEdits, x: Toml, id: u32, cells: Vec<Cell>, i: u64, old: Kid, new: Kid, notes: bool) -> Piece fails { NoWay } {
     let c: Cell = cells[i]
     let p: Piece = Piece { above: std.bytes.Bytes.new(), text: std.bytes.Bytes.new(), note: std.bytes.Bytes.new() }
     let edits: u64 = d.k.edits.len()
     let cuts: u64 = d.cuts.len()
     // the comment that was read with it can be the one behind the item before it
-    if new.key == 0 && !toml_alike(x.old, x.s, old.val, x.new, x.src, new.val, true, 0) && !d.strip { fail NoWay {} }
+    if new.key == 0 && !toml_alike(x.old, x.s, old.val, x.new, x.src, new.val, notes, 0) && !d.strip { fail NoWay {} }
     if new.key != 0 { d.cell(x, id, cells, i, old, new)? }
     d.settle(x, cuts, edits)
     d.k.apply(x.s, c.at, c.end, edits, mut p.text)?
+    d.notes = add(d.notes, x.marks(c.at, c.end))
     if !c.alone { return p }
     let from: u64 = x.cell_head(id, cells, i)
     let line: u64 = line_start(x.s, c.at)
