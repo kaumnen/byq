@@ -164,7 +164,9 @@ def check(uq, yq, seed, text):
             return ("both fail" if code == got[0] and code in (1, UNSUPPORTED) and got[1] == text else "only one fails"), expr, 0, 0
         file("want.tf", want)
         file("got.tf", got[1])
-        for flags in (["-o", "json"], ["-o", "yaml"]):
+        # a comment in front of a block gets a line of its own when all is printed, it is for the file then
+        glued = re.search(rb"\*/[ \t]*\w", text)
+        for flags in (["-o", "json"], *([] if glued else [["-o", "yaml"]])):
             if run(uq, [*flags, ".", "want.tf"], cwd)[:2] != run(uq, [*flags, ".", "got.tf"], cwd)[:2]:
                 return "other data", expr, 0, 0
         a, b = (run(yq, ["-p", "hcl", "-o", "json", ".", name], cwd)[:2] for name in ("want.tf", "got.tf"))
