@@ -406,14 +406,17 @@ def marked(rnd, text):
     return text + (b"" if text.endswith(b"\n") else nl) + nl + b"# zz_head" + nl + b"[zz_table] ; zz_table" + nl + lines
 
 
+def fits(data):
+    """No quotes are left for names and values that have all kinds in them, only the last line of a value can."""
+    return not any("`" in k and re.search('"""|"$', k) or all(q in v.rpartition("\n")[0] for q in ("`", '"""'))
+                   for pairs in data.values() for k, v in pairs)
+
+
 def print_again(uq, text, cwd, file):
     """What is wrong when all of the file is printed and read again, also with YAML in between."""
     before = read(text)
-    # no quotes are left for some, those with all kinds in them
-    def fits(k, v):
-        v = v.rpartition("\n")[0]
-        return not ("`" in k and re.search('"""|"$', k) or "`" in v and '"""' in v)
-    if not before or any(v != unquoted(v) or not fits(k, v) for pairs in before.data.values() for k, v in pairs):
+    # `\r` alone ends a comment in YAML
+    if not before or re.search(rb"\r(?!\n)", text) or any(v != unquoted(v) for pairs in before.data.values() for _, v in pairs):
         return None
     file("c.ini", text)
     file("c.yaml", run(uq, ["-o", "yaml", ".", "c.ini"], cwd)[1])
@@ -453,7 +456,7 @@ def check(uq, seed, text):
         first = data(".", "a.ini")
         if not names and in_ini(first) != before.data:
             return "read in another way", ".", 0, 0
-        if rnd.random() < .3:
+        if rnd.random() < .3 and fits(in_ini(first)):
             kind = print_again(uq, text, cwd, file)
             if kind:
                 return kind, ".", 0, 0
@@ -470,7 +473,7 @@ def check(uq, seed, text):
             return "changed by nothing", expr, 0, 0
         ours, theirs = changed(text, got[1]), changed(printed, want)
         real = in_ini(data(expr, "a.ini"))
-        all_printed = read(want)
+        all_printed = read(want) if fits(real) else None
         whole = got[1] == want and (b"zz_mark   =" not in got[1] if b"zz_mark   =" in text else ours > theirs + 3)
         after = read(got[1])
         if whole:
