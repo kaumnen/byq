@@ -181,6 +181,9 @@ FILES = [
     ("[a] # 1\nx = 1\n[a] # 2\ny = 1\n", ".", "[a] # 1\nx = 1\n[a] # 2\ny = 1\n"),
     ("a = { c = [\n  1, # one\n], b = 2 } # a\n", "sort_keys(..)", "a = { b = 2, c = [\n  1, # one\n] } # a\n"),
     ("[a]\n# in a\n[b]\nx = 1\n", '.b head_comment = "new"', "[a]\n# in a\n# new\n[b]\nx = 1\n"),
+    ("[a] # h\n# in a\n[b]\nx  = 1\n", '.a head_comment = "new"', "[a] # h\n# new\n[b]\nx  = 1\n"),
+    ("y  = 1\n# up\n[a] # h\n# in a\n[b] # i\nx  = 1\n", '.a head_comment = "new"', "y  = 1\n# new\n[a] # h\n[b] # i\nx  = 1\n"),
+    ("y  = 1\n# up\n[a] # h\n# in a\n", '.a head_comment = ""', "y  = 1\n[a] # h\n"),
     ("[[a]]\nx = 1\n\n# second\n[[a]]\nx = 2\n", '.a[1] head_comment = "new"', "[[a]]\nx = 1\n\n# new\n[[a]]\nx = 2\n"),
     ('[p]\nx = ["a"]\n"*" = ["b"]\n\n[q]\ny = 1\n', ".q.y = 2", '[p]\nx = ["a"]\n"*" = ["b"]\n\n[q]\ny = 2\n'),
 ]

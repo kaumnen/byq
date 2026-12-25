@@ -156,20 +156,36 @@ priv fn indented(b: [u8], indent: [u8]) -> std.bytes.Bytes {
 pub fn TomlEdits.head(mut d: TomlEdits, x: Toml, i: u64, old: u32, new: u32) fails { NoWay } {
     let line: u64 = x.line_of(i)
     let from: u64 = if i == 0 { line } else { x.end_of(i - 1) }
-    // those of an empty table can be below its header
-    let below: (u64, u64) = (x.end_of(i), x.stop_of(i))
-    if x.count_marks(from, line) == 0 && x.count_marks(below.0, below.1) > 0 { return d.note_lines(x, below.0, below.1, below.0, old, new)? }
-    d.note_lines(x, from, line, line, old, new)?
+    let all: [uq.toml.Entry] = x.spans.entries
+    let more: u64 = 0
+    if all[i].value == 0 && (i + 1 == all.len || all[i + 1].value == 0) {
+        // all up to the next header are for an empty table
+        let below: (u64, u64) = (x.end_of(i), if i + 1 == all.len { x.s.len() } else { x.line_of(i + 1) })
+        if x.count_marks(from, line) == 0 && x.count_marks(below.0, below.1) > 0 { return d.note_lines(x, below.0, below.1, below.0, old, new, 0)? }
+        if !d.strip && !x.old.bytes(x.s, x.old.extra(old).head).eq(x.new.bytes(x.src, x.new.extra(new).head)) {
+            more = x.marks(below.0, below.1)
+            d.cut_notes(x, x.mark_from(below.0), x.mark_from(below.1))
+        }
+    }
+    d.note_lines(x, from, line, line, old, new, more)?
+}
+
+/// Removes the lines of some comments, they are counted elsewhere.
+priv fn TomlEdits.cut_notes(mut d: TomlEdits, x: Toml, from: u64, to: u64) {
+    for k in from..to {
+        let at: u64 = x.spans.comments[k].at.to_u64()
+        d.cuts.push(Row { from: std.num.max(line_start(x.s, at), x.start), to: next_line(x.s, at) })
+    }
 }
 
 /// The comment at the top of the file.
 pub fn TomlEdits.root_head(mut d: TomlEdits, x: Toml) fails { NoWay } {
     let to: u64 = if x.spans.entries.len() == 0 { x.s.len() } else { x.line_of(0) }
-    d.note_lines(x, x.start, to, x.start, x.old_root, x.root)?
+    d.note_lines(x, x.start, to, x.start, x.old_root, x.root, 0)?
 }
 
-/// The comment lines in `from..to`, new ones go to `at`.
-pub fn TomlEdits.note_lines(mut d: TomlEdits, x: Toml, from: u64, to: u64, at: u64, old: u32, new: u32) fails { NoWay } {
+/// The comment lines in `from..to`, new ones go to `at`. `more` is the sum of those that are somewhere else.
+pub fn TomlEdits.note_lines(mut d: TomlEdits, x: Toml, from: u64, to: u64, at: u64, old: u32, new: u32, more: u64) fails { NoWay } {
     let a: [u8] = x.old.bytes(x.s, x.old.extra(old).head)
     let b: [u8] = x.new.bytes(x.src, x.new.extra(new).head)
     if d.strip || a.eq(b) { return }
@@ -179,10 +195,10 @@ pub fn TomlEdits.note_lines(mut d: TomlEdits, x: Toml, from: u64, to: u64, at: u
     let i: u64 = x.mark_from(from)
     let end: u64 = x.mark_from(to)
     // others that are there stay
-    if sum != 0 && x.marks(from, to) != sum { fail NoWay {} }
+    if sum != 0 && add(x.marks(from, to), more) != sum { fail NoWay {} }
     if i == end || sum == 0 { d.insert(x, at, text.view_of(), NOTE); return }
     if text.len() == 0 {
-        for k in i..end { let m: u64 = x.spans.comments[k].at.to_u64(); d.cuts.push(Row { from: line_start(x.s, m), to: next_line(x.s, m) }) }
+        d.cut_notes(x, i, end)
         return
     }
     let first: u64 = std.num.max(line_start(x.s, x.spans.comments[i].at.to_u64()), x.start)
