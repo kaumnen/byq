@@ -4,13 +4,16 @@ namespace uq
 /// What operators may reach outside of uq.
 pub bundle World = { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live }
 
-/// Nodes an operator works on or gives back: a range of `Eval.pool`. Two of the same range are the same list.
+/// Nodes an operator works on or gives back: a range of `Eval.pool`. Two of the same range and `copy` are the same list.
 @derive(Copy)
 pub struct Ctx {
     pub at: u32 = 0
     pub len: u32 = 0
+    pub copy: u32 = 0
     /// newest variable, index into `Eval.vars`
     pub vars: u32 = 0
+    /// every pipe has its own copy of the variables
+    pub vars_copy: u32 = 0
     /// don't add what an expression looks for
     pub readonly: bool = false
     /// from `with_dtf`, empty for the usual one
@@ -53,6 +56,8 @@ pub struct Eval {
     priv half: bool = false
     /// of `explode`
     priv depth: u32 = 0
+    /// how many `Ctx.vars_copy` there are
+    priv copies: u32 = 0
     /// what the expression does last
     priv last: u32 = 0
     /// for `match.blood`
@@ -226,9 +231,10 @@ priv fn op_pipe(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad,
     let seen: u64 = e.decoded.len()
     // the right side gets a copy of the variables
     e.scope = Scope { vars: .Ours, shared: false }
-    let r: Ctx = run(mut e, Ctx { at: l.at, len: l.len, ..c }, x.rhs)?
+    e.copies += 1
+    let r: Ctx = run(mut e, Ctx { at: l.at, len: l.len, copy: l.copy, vars_copy: e.copies, ..c }, x.rhs)?
     e.decoded.truncate(seen)
-    Ctx { at: r.at, len: r.len, ..c }
+    Ctx { at: r.at, len: r.len, copy: r.copy, ..c }
 }
 
 priv fn op_union(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad, Unsupported } {
@@ -237,7 +243,7 @@ priv fn op_union(mut e: Eval, c: Ctx, x: Exp) -> Ctx needs { World } fails { Bad
     let from: u64 = e.pool.len()
     for i in 0..l.len { let id: u32 = e.pool[l.at + i]; e.pool.push(id) }
     // when both changed the input and gave it back, it counts once
-    if l.at != r.at || l.len != r.len { for i in 0..r.len { let id: u32 = e.pool[r.at + i]; e.pool.push(id) } }
+    if l.at != r.at || l.len != r.len || l.copy != r.copy { for i in 0..r.len { let id: u32 = e.pool[r.at + i]; e.pool.push(id) } }
     e.since(l, from)
 }
 
@@ -283,7 +289,7 @@ priv fn op_variable(e: Eval, c: Ctx, x: Exp) -> Ctx {
     let i: u32 = c.vars
     while i != 0 {
         let v: Var = e.vars[i]
-        if e.text(v.name).eq(e.text(x.text)) { return Ctx { at: v.at, len: v.len, ..c } }
+        if e.text(v.name).eq(e.text(x.text)) { return Ctx { at: v.at, len: v.len, copy: c.vars_copy, ..c } }
         i = v.older
     }
     Ctx { len: 0, ..c }

@@ -71,6 +71,14 @@ test "a list joined with itself counts once" {
     }
 }
 
+test "a variable counts again behind a pipe" {
+    provide { Sealed } {
+        assert answer(". as $$v | ($$v, $$v)", "1\n") == "1\n"
+        assert answer(". as $$v | ($$v, (. | $$v))", "1\n") == "1\n1\n"
+        assert answer(". as $$v | ($$v, ($$v | .))", "1\n") == "1\n"
+    }
+}
+
 test "match, capture and sub" {
     provide { Sealed } {
         assert answer("[match(\"(?P<n>o)(x)?\"; \"g\")] | length", "foo\n") == "2\n"

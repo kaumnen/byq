@@ -351,7 +351,9 @@ def check(uq, seed, text):
         behind = {re.sub(rb"\s+", b" ", x).strip() for x in re.findall(rb",[ \t]*#+[ \t]*([^\n]*)", text)}
         lost = [x for x in (printed & before) - after if x not in behind]
         missing = [x for x in printed if x not in before and x not in after]
-        extra = [x for x in after - before - printed if '= "new' not in expr or x not in (b"new", b"lines")]
+        # tables that become a list both get what was above them
+        copied = before if expr.endswith("+ .") else ()
+        extra = [x for x in after - before - printed if x not in copied and ('= "new' not in expr or x not in (b"new", b"lines"))]
         if lost or missing or extra:
             return "other comments", expr, 0, 0
         return "whole" if whole else "right", expr, ours, theirs
