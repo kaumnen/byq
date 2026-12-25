@@ -129,6 +129,14 @@ test "hcl to yaml" {
     }
 }
 
+test "two comments at the end of hcl blocks and lists" {
+    provide { Sealed } {
+        assert edited(".", "a = [\n  [\n    # b\n  ]\n  # c\n]\n") == "a = [\n  [\n    # b\n    # c\n  ]\n]\n"
+        assert edited(".", "a {\n  i {\n  }\n  i {\n    # b\n  }\n  # c\n}\n") == "a {\n  i {\n  }\n  i {\n    # b\n    # c\n  }\n}\n"
+        assert from_hcl(.Yaml, ".", "a {\n  i {}\n  i {\n    b = 1\n    # c\n  }\n  # d\n}\n") == "a:\n  i:\n    - {}\n    - b: 1\n      # c\n      # d\n"
+    }
+}
+
 test "bad hcl" {
     provide { Sealed } {
         assert as_json("a = 1\nb = \n") == "HCL: expected a value in line 2"

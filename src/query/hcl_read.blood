@@ -70,7 +70,7 @@ priv fn Eval.move_notes(mut e: Eval, from: u32) {
                 if n.kind is .Map && e.t.nodes[next].next == 0 { break }
                 last = next
             }
-            add_foot(mut e.t, last, x.foot)
+            add_foot(mut e.t, e.src.view_of(), last, x.foot)
             continue
         }
         let both: yaml.Text = e.join_notes(e.t.extra(n.key).line, x.line)
@@ -204,21 +204,27 @@ priv fn HclReader.take_line(mut r: HclReader, mut t: yaml.Tree, from: u64) -> ya
 /// Takes comments that have lines of their own.
 priv fn HclReader.take_lines(mut r: HclReader, mut t: yaml.Tree, from: u64) -> yaml.Text { let n: u64 = r.notes.len(); r.take(mut t, from, n, false) }
 
-priv fn add_foot(mut t: yaml.Tree, id: u32, text: yaml.Text) {
-    if text.len > 0 { t.set_extra(id, yaml.Extra { foot: text, ..t.extra(id) }) }
+/// Puts a comment below those that `id` has.
+priv fn add_foot(mut t: yaml.Tree, all: [u8], id: u32, text: yaml.Text) {
+    if text.len == 0 { return }
+    let x: yaml.Extra = t.extra(id)
+    x.foot = if x.foot.len == 0 { text } else { join_lines(mut t, all, x.foot, text) }
+    t.set_extra(id, x)
+}
+
+priv fn join_lines(mut t: yaml.Tree, all: [u8], a: yaml.Text, b: yaml.Text) -> yaml.Text {
+    let both: std.bytes.Bytes = std.bytes.Bytes.new()
+    both.push_bytes(t.bytes(all, a))
+    both.push_byte('\n')
+    both.push_bytes(t.bytes(all, b))
+    t.keep(both.view_of())
 }
 
 /// Puts a comment above those that `id` has.
 priv fn add_head(mut t: yaml.Tree, all: [u8], id: u32, text: yaml.Text) {
     let x: yaml.Extra = t.extra(id)
     if text.len == 0 { return }
-    if x.head.len == 0 { x.head = text } else {
-        let both: std.bytes.Bytes = std.bytes.Bytes.new()
-        both.push_bytes(t.bytes(all, text))
-        both.push_byte('\n')
-        both.push_bytes(t.bytes(all, x.head))
-        x.head = t.keep(both.view_of())
-    }
+    x.head = if x.head.len == 0 { text } else { join_lines(mut t, all, text, x.head) }
     t.set_extra(id, x)
 }
 
@@ -235,7 +241,7 @@ priv fn HclReader.body(mut r: HclReader, all: [u8], mut t: yaml.Tree, map: u32, 
         last = r.item(all, mut t, map)?
     }
     let foot: yaml.Text = r.take_lines(mut t, 0)
-    add_foot(mut t, if last == 0 || block is .None { map } else { last }, foot)
+    add_foot(mut t, all, if last == 0 || block is .None { map } else { last }, foot)
     match block {
         .Some(at) => if r.s.at_end() { fail r.s.bad_at(at, "a block has no `}`") }
         .None => if !r.s.at_end() { fail r.s.bad("there is nothing that this `}` ends") }
@@ -341,7 +347,7 @@ priv fn HclReader.block(mut r: HclReader, all: [u8], mut t: yaml.Tree, map: u32,
         if r.s.peek() != '}' { fail r.s.bad("a block on one line can only have one argument, expected a `}`") }
     } else {
         let foot: yaml.Text = r.take_lines(mut t, 0)
-        add_foot(mut t, to.body, foot)
+        add_foot(mut t, all, to.body, foot)
     }
     r.s.at += 1
     r.end_line()?
@@ -404,7 +410,7 @@ priv fn HclReader.make_list(mut r: HclReader, mut t: yaml.Tree, all: [u8], key: 
     if x.head.len == 0 && x.line.len == 0 && x.foot.len == 0 { return }
     t.set_extra(key, yaml.Extra {})
     add_head(mut t, all, first, x.head)
-    if old.child == 0 { add_foot(mut t, first, x.line) } else { add_head(mut t, all, old.child, x.line) }
+    if old.child == 0 { add_foot(mut t, all, first, x.line) } else { add_head(mut t, all, old.child, x.line) }
 }
 
 // Values.
@@ -535,14 +541,14 @@ priv fn HclReader.list(mut r: HclReader, all: [u8], mut t: yaml.Tree, keyed: boo
         last = v
         count += 1
     }
-    r.end_brackets(mut t, if last == 0 { id } else { last }, mark, opener)
+    r.end_brackets(all, mut t, if last == 0 { id } else { last }, mark, opener)
     id
 }
 
 /// Goes over the closing bracket.
-priv fn HclReader.end_brackets(mut r: HclReader, mut t: yaml.Tree, last: u32, mark: u64, opener: yaml.Text) {
+priv fn HclReader.end_brackets(mut r: HclReader, all: [u8], mut t: yaml.Tree, last: u32, mark: u64, opener: yaml.Text) {
     let foot: yaml.Text = r.take_lines(mut t, mark)
-    add_foot(mut t, last, foot)
+    add_foot(mut t, all, last, foot)
     r.s.at += 1
     r.s.shallower()
     r.opener = opener
@@ -578,7 +584,7 @@ priv fn HclReader.object(mut r: HclReader, all: [u8], mut t: yaml.Tree, keyed: b
         let line: yaml.Text = r.take_line(mut t, mark)
         if line.len > 0 { t.set_extra(v, yaml.Extra { line: line, ..t.extra(v) }) }
     }
-    r.end_brackets(mut t, if last == 0 { id } else { last }, mark, opener)
+    r.end_brackets(all, mut t, if last == 0 { id } else { last }, mark, opener)
     id
 }
 
