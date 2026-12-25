@@ -593,8 +593,8 @@ def leaf(text):
     return [text], []
 
 
-# `.a+1`, `.a*2`, `.a-=1` and `.a>1` calculate and compare, `."a b"` is a key and `."a` an error, `first` works alone
-DIFFERENT = re.compile(r'''\.[^\s;{}:\[\],|.()=!"]*([+<>/%]|-=|\*["$(\d=+])|\."(?![^"\s]+")|\bfirst\b(?!\s*\()''')
+# `.a+1`, `.a*2`, `.a-=1` and `.a>1` calculate and compare, `."a b"` is a key and `."a` an error, `first` works alone, but not `first()`
+DIFFERENT = re.compile(r'''\.[^\s;{}:\[\],|.()=!"]*([+<>/%]|-=|\*["$(\d=+])|\."(?![^"\s]+")|\bfirst\b(?!\s*\(\s*[^\s)])''')
 with open(os.path.join(os.path.dirname(HERE), "src", "query", "words.blood"), encoding="utf-8") as f:
     WORDS = [name.rstrip("(").replace("?", "_?") for name in re.findall(r'name: "([^"@]+)"', f.read())]
 WORD = re.compile("|".join([*WORDS, "if|then|elif|else|end|c", "(?i:true|false|null)"]))
