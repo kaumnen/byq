@@ -410,7 +410,10 @@ def print_again(uq, text, cwd, file):
     """What is wrong when all of the file is printed and read again, also with YAML in between."""
     before = read(text)
     # no quotes are left for some, those with all kinds in them
-    if not before or any(v != unquoted(v) or "`" in k and '"' in k or "`" in v and re.search('"""|"$', v) for pairs in before.data.values() for k, v in pairs):
+    def fits(k, v):
+        v = v.rpartition("\n")[0]
+        return not ("`" in k and re.search('"""|"$', k) or "`" in v and '"""' in v)
+    if not before or any(v != unquoted(v) or not fits(k, v) for pairs in before.data.values() for k, v in pairs):
         return None
     file("c.ini", text)
     file("c.yaml", run(uq, ["-o", "yaml", ".", "c.ini"], cwd)[1])

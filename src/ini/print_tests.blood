@@ -12,6 +12,7 @@ test "prints ini" {
         // all of these are read as something else in other quotes or without them
         assert converted(.Yaml, .Ini, "'#a': 1\n';b': 1\n'[c': 1\n'd`:': 1\n") == "`#a`      = 1\n`;b`      = 1\n`[c`      = 1\n\"\"\"d`:\"\"\" = 1\n"
         assert converted(.Yaml, .Ini, "a: '\"\"\"x'\nb: '\"y\" '\nc: \"\\\"\\\"\\\"\\nz\"\n") == "a = `\"\"\"x`\nb = `\"y\" `\nc = `\"\"\"\nz`\n"
+        assert converted(.Ini, .Ini, "a = `x\n\"\"\"\ny `z`\nb = 1\n") == "a = `x\n\"\"\"\ny `z`\nb = 1\n"
         assert converted(.Ini, .Ini, "- = a\n") == "`#1` = a\n"
         assert converted(.Yaml, .Ini, "x") == "x\n"
         assert converted(.Yaml, .Ini, "[1]") == "bad"

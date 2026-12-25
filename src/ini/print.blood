@@ -164,8 +164,12 @@ priv fn key_quote(b: [u8]) -> str {
 }
 
 priv fn value_quote(b: [u8]) -> str {
-    if has(b, '`') { return "\"\"\"" }
-    if has(b, '\n') { return if std.bytes.find(b, 0, b.len, "\"\"\"") < b.len { "`" } else { "\"\"\"" } }
+    if has(b, '`') || has(b, '\n') {
+        // only the last line can have the same quotes in it
+        let last: u64 = b.len
+        while last > 0 && b[last - 1] != '\n' { last -= 1 }
+        return if std.bytes.find(b, 0, last, "\"\"\"") < last && !has(b[0..last], '`') { "`" } else { "\"\"\"" }
+    }
     if has(b, '#') || has(b, ';') { return "`" }
     if uq.trim(b).len == b.len && !b.starts_with("\"\"\"") { return "" }
     if has(b, '"') { "`" } else { "\"" }
