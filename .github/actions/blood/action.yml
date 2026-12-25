@@ -7,15 +7,15 @@ runs:
     - shell: bash
       run: |
         case "$RUNNER_OS-$RUNNER_ARCH" in
-          Linux-X64) name=linux-x86_64 sha=d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c ;;
-          Linux-ARM64) name=linux-arm64 sha=6b64e1616218c160e4d42788cf559bff881f454b457e60e7df96f60ffa298870 ;;
-          macOS-ARM64) name=macos-arm64 sha=6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a ;;
-          Windows-X64) name=windows-x86_64 sha=14a9f40f751ad9c623b910f37febeb1b6077b25432b237b0650890751e27f664 ;;
+          Linux-X64) name=linux-x86_64 sha=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b ;;
+          Linux-ARM64) name=linux-arm64 sha=2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468 ;;
+          macOS-ARM64) name=macos-arm64 sha=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 ;;
+          Windows-X64) name=windows-x86_64 sha=52292dd17861f8f33edab7b8f395e52487d184c5da01c6e2392d2cb2132cfbff ;;
           *) echo "no blood for $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
         esac
         cd "$RUNNER_TEMP"
-        if [ "$RUNNER_OS" = Windows ]; then archive="blood-0.0.21-$name.zip"; else archive="blood-0.0.21-$name.tar.gz"; fi
-        curl -fsSLO --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.21/$archive"
+        if [ "$RUNNER_OS" = Windows ]; then archive="blood-0.0.22-$name.zip"; else archive="blood-0.0.22-$name.tar.gz"; fi
+        curl -fsSLO --retry 3 "https://github.com/anomalyco/blood/releases/download/v0.0.22/$archive"
         # windows has no shasum, older macs have no sha256sum
         if command -v sha256sum > /dev/null; then check="sha256sum -c -"; else check="shasum -a 256 -c -"; fi
         echo "$sha  $archive" | $check
