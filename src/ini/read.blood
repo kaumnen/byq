@@ -5,34 +5,195 @@ pub struct Options {
     /// what can be between a key and its value, one byte each
     pub delimiters: str = "=:"
     pub keep_quotes: bool = false
+    /// remember which comments start with `;`
+    pub keep_signs: bool = false
 }
 
-priv struct Reader {
+@derive(Copy)
+priv struct Row {
+    priv from: u64 = 0
+    priv to: u64 = 0
+}
+
+/// A comment, without the line break.
+@derive(Copy)
+priv struct Note {
+    /// where its line starts
+    priv line: u64
+    priv from: u64
+    priv to: u64
+    /// there is an empty line above it
+    priv gap: bool = false
+}
+
+/// A header or a key with its value, and where all of it is.
+priv struct Entry {
+    priv header: bool = false
+    /// the map of its section
+    priv section: u32 = 0
+    /// the node of the key, 0 for `[DEFAULT]`
+    priv key: u32 = 0
+    /// the value before names in it are replaced
+    priv raw: uq.yaml.Text = uq.yaml.Text {}
+    /// where the lines of its comment start, or its own line
+    priv head: u64 = 0
+    priv line: u64 = 0
+    /// the key with its quotes, or what is between `[` and `]`
+    priv name: Row = Row {}
+    /// the value with its quotes
+    priv value: Row = Row {}
+    /// the comment behind it, empty when there is none
+    priv note: Row = Row {}
+    /// behind its last line break
+    priv end: u64 = 0
+    /// behind the comments that belong to it below that
+    priv foot: u64 = 0
+}
+
+pub struct Reader {
     priv file: File
     priv o: Options
+    priv root: u32 = 0
     /// the section that takes the next key
     priv section: u32 = 0
     /// counts the keys that are `-`
     priv count: u32 = 1
     /// where the next line starts
     priv at: u64
+    /// comments that wait for what comes next
+    priv notes: Vec<Note> = []
+    /// the last line was empty
+    priv gap: bool = false
+    /// the key that was read last, 0 for none and `[DEFAULT]`
+    priv last: u32 = 0
+    priv x: Entry = Entry {}
+    /// only for `look`: all entries and comments, and which lines those at the top and at the end have
+    priv spans: bool = false
+    priv entries: Vec<Entry> = []
+    priv marks: Vec<Note> = []
+    priv top: Row
+    priv tail: Row = Row {}
+}
+
+pub fn Reader.new(src: [u8], from: u64, o: Options, mut t: uq.yaml.Tree) -> Reader {
+    let at: u64 = from + mark_len(src[from..src.len])
+    Reader { file: new_file(mut t), o: o.clone(), at: at, top: Row { from: at, to: at } }
 }
 
 /// Reads all from `from` on, there is always a document.
 pub fn read(src: [u8], from: u64, o: Options, mut t: uq.yaml.Tree) -> u32 fails { uq.Bad, uq.Unsupported } {
-    let r: Reader = Reader { file: new_file(mut t), o: o.clone(), at: from + mark_len(src[from..src.len]) }
-    let root: u32 = r.file.section(mut t, src, r.file.default)?
-    r.section = root
+    let r: Reader = Reader.new(src, from, o, mut t)
+    r.lines(src, mut t)?
+    if std.bytes.find_byte(src, from, src.len, '%') < src.len { r.file.expand(mut t, src)? }
+    r.file.join(mut t, r.root)
+    r.root
+}
+
+pub fn Reader.lines(mut r: Reader, src: [u8], mut t: uq.yaml.Tree) fails { uq.Bad } {
+    r.root = r.file.section(mut t, src, r.file.default)?
+    r.section = r.root
+    // nothing was read yet
+    let first: bool = true
     while r.at < src.len {
         let line: u64 = r.at
         r.at = r.line_end(src)
-        let first: u64 = skip_space(src, line, r.at)
-        if first == r.at || src[first] == '#' || src[first] == ';' { continue }
-        if src[first] == '[' { r.header(src, first, mut t)? } else { r.pair(src, first, mut t)? }
+        let from: u64 = skip_space(src, line, r.at)
+        if from == r.at { r.gap = true; continue }
+        if src[from] == '#' || src[from] == ';' {
+            r.notes.push(Note { line: line, from: from, to: end_of(src, from, r.at), gap: r.gap })
+            if r.spans { r.marks.push(r.notes[r.notes.len() - 1]) }
+            r.gap = false
+            continue
+        }
+        r.x = Entry { header: src[from] == '[', line: line }
+        let (name, text): (uq.yaml.Text, uq.yaml.Text) = if r.x.header { (r.header(src, from)?, uq.yaml.Text {}) } else { r.pair(src, from, mut t)? }
+        r.share_notes(mut t, src, first)
+        first = false
+        r.put(mut t, src, name, text)?
     }
-    if std.bytes.find_byte(src, from, src.len, '%') < src.len { r.file.expand(mut t, src)? }
-    r.file.join(mut t, root)
-    root
+    r.gap = true
+    r.x = Entry { header: true }
+    r.share_notes(mut t, src, first)
+    let n: u64 = r.notes.len()
+    r.tail = Row { from: src.len, to: src.len }
+    if n > 0 { r.tail = Row { from: r.notes[0].line, to: next_line(src, r.notes[n - 1].to) } }
+    r.file.foot = r.take_notes(mut t, src, n)
+    r.file.join_all(mut t, src)
+}
+
+/// Puts what was read in its place, with the comments that wait.
+priv fn Reader.put(mut r: Reader, mut t: uq.yaml.Tree, src: [u8], name: uq.yaml.Text, text: uq.yaml.Text) fails { uq.Bad } {
+    r.x.head = if r.notes.len() > 0 { r.notes[0].line } else { r.x.line }
+    r.x.end = r.at
+    r.x.foot = r.at
+    r.x.raw = text
+    let note: Note = Note { line: r.x.line, from: r.x.note.from, to: r.x.note.to }
+    if r.spans && note.to > 0 { r.marks.push(note) }
+    if r.x.header {
+        r.section = r.file.section(mut t, src, name)?
+        r.count = 1
+        r.last = t.nodes[r.section].key
+        if r.section == r.root {
+            // this one is not in the data, the next key gets its comments
+            r.last = 0
+            if note.to > 0 { r.notes.push(note) }
+        }
+    } else { r.last = r.file.set(mut t, src, r.section, name, text)? }
+    r.x.key = r.last
+    r.x.section = r.section
+    if r.spans { r.entries.push(r.x.clone()) }
+    if r.last == 0 || r.notes.len() == 0 && note.to == 0 { return }
+    let n: u64 = r.notes.len()
+    let more: uq.yaml.Extra = uq.yaml.Extra { head: r.take_notes(mut t, src, n) }
+    if note.to > 0 { more.line = r.text_of(mut t, src, [note]) }
+    r.file.add_notes(mut t, r.last, if r.x.header { r.last } else { t.nodes[r.last].next }, more)
+}
+
+/// Gives away the comments that don't belong to what comes next: those at the top of the file, and those right below something
+/// else. Both have an empty line below them.
+priv fn Reader.share_notes(mut r: Reader, mut t: uq.yaml.Tree, src: [u8], first: bool) {
+    let n: u64 = r.notes.len()
+    let to: u64 = if r.gap { n } else { 0 }
+    r.gap = false
+    if n == 0 { return }
+    if first {
+        if to == 0 { for i in 1..n { if r.notes[i].gap { to = i } } }
+        if to == 0 { return }
+        r.top = Row { from: r.notes[0].line, to: next_line(src, r.notes[to - 1].to) }
+        r.file.head = r.take_notes(mut t, src, to)
+        return
+    }
+    // those below a header are for the first key
+    if r.last == 0 || r.notes[0].gap || !r.x.header && t.nodes[t.nodes[r.last].next].kind is .Map { return }
+    for i in 1..n { if r.notes[i].gap { to = i; break } }
+    if to == 0 { return }
+    if r.spans { let i: u64 = r.entries.len() - 1; r.entries[i].foot = next_line(src, r.notes[to - 1].to) }
+    let foot: uq.yaml.Text = r.take_notes(mut t, src, to)
+    r.file.add_notes(mut t, r.last, r.last, uq.yaml.Extra { foot: foot })
+}
+
+/// The first `n` of the comments that wait.
+priv fn Reader.take_notes(mut r: Reader, mut t: uq.yaml.Tree, src: [u8], n: u64) -> uq.yaml.Text {
+    if n == 0 { return uq.yaml.Text {} }
+    let rest: Vec<Note> = r.notes.view_of()[n..r.notes.len()].to_vec()
+    r.notes.truncate(n)
+    let text: uq.yaml.Text = r.text_of(mut t, src, r.notes)
+    r.notes = move rest
+    text
+}
+
+/// Comments as they are in the data, all with `#`.
+priv fn Reader.text_of(r: Reader, mut t: uq.yaml.Tree, src: [u8], notes: [Note]) -> uq.yaml.Text {
+    if notes.len == 0 { return uq.yaml.Text {} }
+    let all: uq.yaml.Text = range(notes[0].from, notes[notes.len - 1].to)
+    if notes.len == 1 && src[notes[0].from] == '#' { return all }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i in 0..notes.len {
+        if i > 0 { b.push_str(if notes[i].gap { "\n\n" } else { "\n" }) }
+        b.push_byte('#')
+        b.push_bytes(src[notes[i].from + 1..notes[i].to])
+    }
+    if r.o.keep_signs { t.keep_raw(b.view_of(), all) } else { t.keep(b.view_of()) }
 }
 
 /// Bytes of a byte order mark. What follows is read as UTF-8 after any of them.
@@ -45,9 +206,9 @@ priv fn mark_len(b: [u8]) -> u64 {
 priv fn range(from: u64, to: u64) -> uq.yaml.Text { uq.yaml.Text { at: from.to_u32(), len: (to - from).to_u32() } }
 
 /// The end of the line at `r.at`, with its break.
-priv fn Reader.line_end(r: Reader, src: [u8]) -> u64 {
-    std.num.min(std.bytes.find_byte(src, r.at, src.len, '\n') + 1, src.len)
-}
+pub fn Reader.line_end(r: Reader, src: [u8]) -> u64 { next_line(src, r.at) }
+
+priv fn next_line(src: [u8], at: u64) -> u64 { std.num.min(std.bytes.find_byte(src, at, src.len, '\n') + 1, src.len) }
 
 priv fn skip_space(src: [u8], from: u64, to: u64) -> u64 {
     let b: [u8] = src[0..to]
@@ -60,10 +221,13 @@ priv fn skip_space(src: [u8], from: u64, to: u64) -> u64 {
     i
 }
 
+/// Where the text at `from` ends that has space behind it up to `to`.
+priv fn end_of(src: [u8], from: u64, to: u64) -> u64 { from + uq.trim(src[from..to]).len }
+
 /// Without the space around it
 priv fn trimmed(src: [u8], from: u64, to: u64) -> uq.yaml.Text {
     let start: u64 = skip_space(src, from, to)
-    range(start, start + uq.trim(src[start..to]).len)
+    range(start, end_of(src, start, to))
 }
 
 /// Where the last `what` starts, or `to`.
@@ -77,22 +241,32 @@ priv fn find_last(src: [u8], from: u64, to: u64, what: [u8]) -> u64 {
 }
 
 /// `[name]`
-priv fn Reader.header(mut r: Reader, src: [u8], from: u64, mut t: uq.yaml.Tree) fails { uq.Bad } {
+priv fn Reader.header(mut r: Reader, src: [u8], from: u64) -> uq.yaml.Text fails { uq.Bad } {
     let end: u64 = find_last(src, from + 1, r.at, "]")
     if end == r.at { fail uq.Bad { msg: "a section in the INI file has no ]" } }
-    r.section = r.file.section(mut t, src, range(from + 1, end))?
-    r.count = 1
+    r.x.name = Row { from: from + 1, to: end }
+    r.x.value = Row { from: end + 1, to: end + 1 }
+    r.x.note = r.note_behind(src, end + 1)
+    range(from + 1, end)
 }
 
-priv fn Reader.pair(mut r: Reader, src: [u8], from: u64, mut t: uq.yaml.Tree) fails { uq.Bad } {
+/// The comment in the rest of the line.
+priv fn Reader.note_behind(r: Reader, src: [u8], at: u64) -> Row {
+    for i in at..r.at { if src[i] == '#' || src[i] == ';' { return Row { from: i, to: end_of(src, i, r.at) } } }
+    Row {}
+}
+
+/// The name and the value of a key.
+priv fn Reader.pair(mut r: Reader, src: [u8], from: u64, mut t: uq.yaml.Tree) -> (uq.yaml.Text, uq.yaml.Text) fails { uq.Bad } {
     let key: Key = r.key(src, from)?
     let name: uq.yaml.Text = key.name
     if name.len == 1 && src[name.at] == '-' {
         name = t.keep("#${r.count}")
         r.count += 1
     }
-    let value: uq.yaml.Text = r.value(src, key.end, mut t)?
-    r.file.set(mut t, src, r.section, name, value)?
+    r.x.name = Row { from: from, to: end_of(src, from, key.end - 1) }
+    r.x.value = Row { from: key.end, to: key.end }
+    (name, r.value(src, key.end, mut t)?)
 }
 
 @derive(Copy)
@@ -123,31 +297,38 @@ priv fn Reader.delimiter(r: Reader, src: [u8], from: u64) -> u64 fails { uq.Bad 
 }
 
 /// The value from `at` on, it can go on in the next lines.
-priv fn Reader.value(mut r: Reader, src: [u8], at: u64, mut t: uq.yaml.Tree) -> uq.yaml.Text fails { uq.Bad } {
+pub fn Reader.value(mut r: Reader, src: [u8], at: u64, mut t: uq.yaml.Tree) -> uq.yaml.Text fails { uq.Bad } {
     let from: u64 = skip_space(src, at, r.at)
     if from == r.at { return uq.yaml.Text {} }
     let line: [u8] = src[from..r.at]
     let quote: u64 = if line.len > 3 && line.starts_with("\"\"\"") { 3 } else if line[0] == '`' { 1 } else { 0 }
-    if quote > 0 { return r.quoted(src, from + quote, line[0..quote])? }
-    let text: uq.yaml.Text = trimmed(src, from, r.at)
-    let end: u64 = from + text.len.to_u64()
+    if quote > 0 { return r.quoted(src, from, line[0..quote])? }
+    let end: u64 = end_of(src, from, r.at)
     if src[end - 1] == '\\' { return r.continued(src, from, end - 1, mut t) }
-    for i in from..end { if src[i] == '#' || src[i] == ';' { end = i; break } }
-    text = trimmed(src, from, end)
+    r.x.note = r.note_behind(src, from)
+    if r.x.note.to > 0 { end = r.x.note.from }
+    let text: uq.yaml.Text = trimmed(src, from, end)
+    if text.len == 0 { return text }
+    end = from + text.len.to_u64()
+    r.x.value = Row { from: from, to: end }
     if r.o.keep_quotes || text.len < 2 { return text }
-    end = from + text.len.to_u64() - 1
     let c: u8 = src[from]
     // only when there are no more of these quotes
-    if (c != '"' && c != '\'') || std.bytes.find_byte(src, from + 1, end + 1, c) != end { return text }
-    range(from + 1, end)
+    if (c != '"' && c != '\'') || std.bytes.find_byte(src, from + 1, end, c) != end - 1 { return text }
+    range(from + 1, end - 1)
 }
 
 /// Up to the last quotes in the first line that has some.
-priv fn Reader.quoted(mut r: Reader, src: [u8], from: u64, quote: [u8]) -> uq.yaml.Text fails { uq.Bad } {
+priv fn Reader.quoted(mut r: Reader, src: [u8], at: u64, quote: [u8]) -> uq.yaml.Text fails { uq.Bad } {
+    let from: u64 = at + quote.len
     let start: u64 = from
     loop {
         let end: u64 = find_last(src, start, r.at, quote)
-        if end < r.at { return range(from, end) }
+        if end < r.at {
+            r.x.value = Row { from: at, to: end + quote.len }
+            r.x.note = r.note_behind(src, end + quote.len)
+            return range(from, end)
+        }
         if r.at == src.len { fail uq.Bad { msg: "a value in the INI file has no closing quote" } }
         start = r.at
         r.at = r.line_end(src)
@@ -158,11 +339,13 @@ priv fn Reader.quoted(mut r: Reader, src: [u8], from: u64, quote: [u8]) -> uq.ya
 priv fn Reader.continued(mut r: Reader, src: [u8], from: u64, to: u64, mut t: uq.yaml.Tree) -> uq.yaml.Text {
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     out.push_bytes(src[from..to])
+    r.x.value = Row { from: from, to: to + 1 }
     while r.at < src.len {
         let start: u64 = r.at
         r.at = r.line_end(src)
         let next: [u8] = uq.trim(src[start..r.at])
         out.push_bytes(next)
+        if next.len > 0 { r.x.value.to = end_of(src, skip_space(src, start, r.at), r.at) }
         if !next.ends_with("\\") { break }
         out.truncate(out.len() - 1)
     }

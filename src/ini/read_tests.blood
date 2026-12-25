@@ -5,7 +5,7 @@ priv fn from_ini(doc: str) -> str needs { World, Posix, std.sys.Stdio } { conver
 test "ini sections" {
     provide { Sealed } {
         assert from_ini("a = 1\n[s.t]\nb: x y ; note\n# note\n[DEFAULT]\nc =\n[s.t]\nd=2\nb=3\n") ==
-            "a: \"1\"\nc: \"\"\ns.t:\n  b: \"3\"\n  d: \"2\"\n"
+            "a: \"1\"\n# note\nc: \"\"\ns.t:\n  b: \"3\" # note\n  d: \"2\"\n"
         assert from_ini("- = a\n- = b\n[s]\n- = c\n") == "'#1': a\n'#2': b\ns:\n  '#1': c\n"
         assert from_ini("") == "{}\n"
         for doc in ["a", "[a", "[]", "= 1", "\"a = 1", "a = `b"] { assert from_ini(doc) == "bad" }
@@ -14,9 +14,19 @@ test "ini sections" {
 
 test "quotes and long values in ini" {
     provide { Sealed } {
-        assert from_ini("a = \"b c\"\nd = 'e' f\n`g=h` = \"i\" # j\n") == "a: b c\nd: '''e'' f'\ng=h: i\n"
+        assert from_ini("a = \"b c\"\nd = 'e' f\n`g=h` = \"i\" # j\n") == "a: b c\nd: '''e'' f'\ng=h: i # j\n"
         assert from_ini("a = \"\"\"b # c\n  d\"\"\" e\nf = g \\\n  h \\\n  i\nj = `k;`\n") ==
             "a: |-\n  b # c\n    d\nf: g h i\nj: k;\n"
+    }
+}
+
+test "comments in ini" {
+    provide { Sealed } {
+        assert from_ini("; top\n\n; one\n[a] ; two\n#three\nb = \"c;d\" ; e\nf = 1 # g\n; h\n\n; i\n") ==
+            "# top\n# one\na: # two\n  #three\n  b: '\"c' #d\" ; e\n  f: \"1\" # g\n  # h\n# i\n"
+        assert from_ini("[a] ; b\n; c\n\n; d\n[e]\n") == "a: {} # b\n# c\n\n# d\ne: {}\n"
+        assert from_ini("a = 1 ; b\n; c\na = 2 ; d\n") == "# b\n# c\na: \"2\" # d\n"
+        assert from_ini("; a\n") == "# a\n{}\n"
     }
 }
 

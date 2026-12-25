@@ -1,55 +1,104 @@
 /// `Tree` to ini.
 namespace uq.ini
 
-/// Prints one node, aliases have to be gone. Comments, lists and all below the second level are lost.
-pub fn emit(mut t: uq.yaml.Tree, src: [u8], id: u32, mut out: std.bytes.Bytes) fails { uq.Bad } {
+/// Prints one node, aliases have to be gone. Lists and all below the second level are lost. With `own` the comments are from
+/// an ini file and keep their sign.
+pub fn emit(mut t: uq.yaml.Tree, src: [u8], id: u32, own: bool, mut out: std.bytes.Bytes) fails { uq.Bad } {
     if t.nodes[id].kind is .Scalar {
         out.push_bytes(t.bytes(src, t.nodes[id].text))
         out.push_byte('\n')
         return
     }
     if !(t.nodes[id].kind is .Map) { fail uq.Bad { msg: "only a map can be the root of an INI file" } }
-    let f: File = collect(mut t, src, id)?
+    let f: File = collect(mut t, src, id, own)?
+    let signs: Signs = Signs.new(t, src, own)
+    let from: u64 = out.len()
+    signs.push(t, src, f.head, "", mut out)
+    if out.len() > from && !f.tight { out.push_byte('\n') }
     let section: u32 = t.nodes[f.sections].child
     let first: bool = true
     while section != 0 {
         let map: u32 = t.nodes[section].next
         let next: u32 = t.nodes[map].next
+        let x: uq.yaml.Extra = t.extra(section)
         if !first {
+            signs.push(t, src, x.head, "", mut out)
+            let note: std.bytes.Bytes = signs.behind(t, src, x.line, "]")
+            if note.len() == 0 { signs.push(t, src, x.line, "", mut out) }
             out.push_byte('[')
             out.push_bytes(t.bytes(src, t.nodes[section].text))
-            out.push_str("]\n")
+            out.push_byte(']')
+            out.push_bytes(note.view_of())
+            out.push_byte('\n')
         }
         if !first || t.nodes[map].child != 0 {
-            print_keys(t, src, map, mut out)
+            print_keys(t, src, map, signs, mut out)
+            signs.push(t, src, x.foot, "", mut out)
             if next != 0 { out.push_byte('\n') }
         }
         first = false
         section = next
     }
+    if f.foot.len > 0 && out.len() > from { out.push_byte('\n') }
+    signs.push(t, src, f.foot, "", mut out)
 }
 
-/// Sorts what is in a map into sections.
-priv fn collect(mut t: uq.yaml.Tree, src: [u8], id: u32) -> File fails { uq.Bad } {
+/// Sorts what is in a map into sections. The keys and values in them have the node that they come from as `pos`, the keys have all
+/// comments.
+priv fn collect(mut t: uq.yaml.Tree, src: [u8], id: u32, own: bool) -> File fails { uq.Bad } {
     let f: File = new_file(mut t)
     let default: u32 = f.section(mut t, src, f.default)?
+    let x: uq.yaml.Extra = t.extra(id)
+    let lead: uq.yaml.Text = lead_notes(mut t, src, t.origins[x.origin].lead)
+    f.tight = lead.len > 0 && !t.bytes(src, lead).ends_with("\n")
+    f.head = join_notes(mut t, src, [lead, x.head])
+    f.foot = x.foot
     let k: u32 = t.nodes[id].child
     while k != 0 {
         let v: u32 = t.nodes[k].next
         let name: uq.yaml.Text = t.nodes[k].text
-        if t.nodes[v].kind is .Scalar { f.set(mut t, src, default, name, shown(t, src, t.nodes[v]))? }
+        if t.nodes[v].kind is .Scalar { f.set_from(mut t, src, default, name, k, own)? }
         if t.nodes[v].kind is .Map {
             let section: u32 = f.section(mut t, src, name)?
+            f.origin(mut t, t.nodes[section].key, k, own)
             let inner: u32 = t.nodes[v].child
             while inner != 0 {
-                let value: uq.yaml.Node = t.nodes[t.nodes[inner].next]
-                if value.kind is .Scalar { f.set(mut t, src, section, t.nodes[inner].text, shown(t, src, value))? }
-                inner = value.next
+                if t.nodes[t.nodes[inner].next].kind is .Scalar { f.set_from(mut t, src, section, t.nodes[inner].text, inner, own)? }
+                inner = t.nodes[t.nodes[inner].next].next
             }
         }
         k = t.nodes[v].next
     }
+    f.join_all(mut t, src)
+    // the first section has no header
+    let y: uq.yaml.Extra = t.extra(t.nodes[default].key)
+    f.head = join_notes(mut t, src, [f.head, y.head, y.line, y.foot])
     f
+}
+
+/// Sets a key to the value that `from` has.
+priv fn File.set_from(mut f: File, mut t: uq.yaml.Tree, src: [u8], section: u32, name: uq.yaml.Text, from: u32, own: bool)
+    fails { uq.Bad } {
+    let text: uq.yaml.Text = shown(t, src, t.nodes[t.nodes[from].next])
+    let key: u32 = f.set(mut t, src, section, name, text)?
+    f.origin(mut t, key, from, own)
+}
+
+/// `key` gets the comments of `from` and its value.
+priv fn File.origin(mut f: File, mut t: uq.yaml.Tree, key: u32, from: u32, own: bool) {
+    let value: u32 = t.nodes[from].next
+    t.nodes[key].pos = from
+    t.nodes[t.nodes[key].next].pos = value
+    let x: uq.yaml.Extra = t.extra(from)
+    let y: uq.yaml.Extra = t.extra(value)
+    if own {
+        // the expression put these on the value, they are instead of those from the file
+        if y.head.len > 0 { x.head = y.head; y.head = uq.yaml.Text {} }
+        if y.line.len > 0 { x.line = uq.yaml.Text {} }
+        if y.foot.len > 0 { x.foot = uq.yaml.Text {} }
+    }
+    f.add_notes(mut t, key, key, x)
+    f.add_notes(mut t, key, key, y)
 }
 
 /// Null has no text.
@@ -60,7 +109,7 @@ priv fn shown(t: uq.yaml.Tree, src: [u8], n: uq.yaml.Node) -> uq.yaml.Text {
 }
 
 /// `key = value`, with the `=` in one column.
-priv fn print_keys(t: uq.yaml.Tree, src: [u8], map: u32, mut out: std.bytes.Bytes) {
+priv fn print_keys(t: uq.yaml.Tree, src: [u8], map: u32, signs: Signs, mut out: std.bytes.Bytes) {
     let width: u64 = 0
     let k: u32 = t.nodes[map].child
     while k != 0 {
@@ -69,17 +118,31 @@ priv fn print_keys(t: uq.yaml.Tree, src: [u8], map: u32, mut out: std.bytes.Byte
         k = t.nodes[t.nodes[k].next].next
     }
     k = t.nodes[map].child
+    let gap: bool = true
     while k != 0 {
         let v: u32 = t.nodes[k].next
-        let from: u64 = out.len()
         let name: [u8] = t.bytes(src, t.nodes[k].text)
+        let value: [u8] = t.bytes(src, t.nodes[v].text)
+        let x: uq.yaml.Extra = t.extra(k)
+        let note: std.bytes.Bytes = signs.behind(t, src, x.line, value_quote(value))
+        if x.head.len > 0 {
+            // else the first part would belong to the key before
+            let b: [u8] = t.bytes(src, x.head)
+            if !gap && std.bytes.find(b, 0, b.len, "\n\n") < b.len { out.push_byte('\n') }
+            signs.push(t, src, x.head, "", mut out)
+        }
+        if note.len() == 0 { signs.push(t, src, x.line, "", mut out) }
+        let from: u64 = out.len()
         push_quoted(mut out, name, key_quote(name))
         while out.len() < from + width { out.push_byte(' ') }
         out.push_str(" = ")
-        let value: [u8] = t.bytes(src, t.nodes[v].text)
         push_quoted(mut out, value, value_quote(value))
+        out.push_bytes(note.view_of())
         out.push_byte('\n')
+        signs.push(t, src, x.foot, "", mut out)
         k = t.nodes[v].next
+        gap = k != 0 && x.foot.len > 0
+        if gap { out.push_byte('\n') }
     }
 }
 

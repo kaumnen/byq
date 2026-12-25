@@ -11,3 +11,13 @@ test "prints ini" {
         assert converted(.Yaml, .Ini, "'': 1") == "bad"
     }
 }
+
+test "comments in printed ini" {
+    provide { Sealed } {
+        let doc: str = "; top\n\n# one\n[a] ; two\nb    = 1 # c\n; d\nlong = x\n\n; e\n[f]\n; g\n\n; end\n"
+        assert converted(.Ini, .Ini, doc) == doc
+        assert converted(.Yaml, .Ini, "# a\nb: c # d\ne: # f\n  g: \"h\\ni\" # j\n") == "; a\nb = c ; d\n\n[e] ; f\ng = \"\"\"h\ni\"\"\" ; j\n"
+        // here a comment would be a part of the value
+        assert converted(.Yaml, .Ini, "a: \"b;\" # c`\nd: \"e\\\\\" # f\n") == "; c`\na = `b;`\nd = e\\ ; f\n"
+    }
+}

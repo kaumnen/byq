@@ -153,6 +153,9 @@ def main():
         if source == "json" and plain(text) != text:
             # yq gets it without comments and commas at the end
             expr, text = f'... comments="" | {expr}', text if plain(text).strip() else ""
+        if "ini" in (source, target):
+            # yq has no comments for ini, all else is the same.
+            expr = f'... comments="" | {expr}'
         return ["-p", source, "-o", target, *args, expr], text
 
     compare(sys.argv[1], job, seconds, seed, lambda *x: {"hcl": hcl_alike, "toml": toml_alike}.get(x[2].split()[1], toml_alike if x[2].split()[3] == "toml" else alike)(*x),

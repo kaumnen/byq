@@ -12,13 +12,13 @@ uq picks the format by the name of the first file and prints the same one. `-p` 
 | [HCL](#hcl) | `hcl`, `tf` | `.hcl`, `.tf`, `.tfvars` | ✓ | ✓ | ✓ | ✓ |
 | [XML](#xml) | `xml`, `x` | `.xml` | ✓ | ✓ | ✓ | |
 | [properties](#properties) | `props`, `p` | `.properties` | ✓ | ✓ | ✓ | |
-| [INI](#ini) | `ini` | `.ini` | ✓ | ✓ | | |
+| [INI](#ini) | `ini` | `.ini` | ✓ | ✓ | ✓ | |
 | [Lua](#lua) | `lua`, `l` | `.lua` | ✓ | ✓ | | |
 | [CSV and TSV](#csv-and-tsv) | `csv`, `c`, `tsv`, `t` | `.csv`, `.tsv` | ✓ | ✓ | | |
 | [base64 and URI](#base64-and-uri) | `base64`, `base64url`, `uri` | | ✓ | ✓ | | |
 | [shell](#shell) | `shell`, `s` | | | ✓ | | |
 
-- **comments**: they are still there when uq writes the same format. INI and Lua files lose them, also with `-i`. Properties files lose those below the last key.
+- **comments**: they are still there when uq writes the same format. Lua files lose them, also with `-i`. Properties files lose those below the last key.
 - **exact edits**: `-i` changes only what it has to, see [Editing a file](#editing-a-file). In the other formats it writes the whole file again.
 
 Null is an empty value in CSV, XML, INI, properties and shell. TOML leaves the key out.
@@ -414,26 +414,35 @@ resource "aws_instance" "web" {
 Sections become maps. All values are strings.
 
 ```ini app.ini
+; settings of the shop
 name = shop
 
+; the main database
 [db]
-host = localhost
-port = 5432
+host    = localhost   ; only for tests
+port    = 5432
+; user = admin
 ```
 
 ```sh
-uq -o json app.ini
+uq -o yaml app.ini
 ```
 
-```json
-{
-  "name": "shop",
-  "db": {
-    "host": "localhost",
-    "port": "5432"
-  }
-}
+```yaml
+# settings of the shop
+name: shop
+# the main database
+db:
+  host: localhost # only for tests
+  port: "5432"
+  # user = admin
 ```
+
+A comment starts with `;` or `#`, and new ones get the sign that the file has. One above a section or key belongs to that key: `.db | key | head_comment` reads it and `.db head_comment = "new"` sets it.
+
+Values that take others with `%(name)s` are printed with the result. A key that is only `-` becomes `#1`, `#2` and so on.
+
+`--ini-preserve-quotes` keeps the quotes around values, `--ini-key-value-delimiters` sets the characters that can be between a key and its value, by default `=:`.
 
 ## Properties
 

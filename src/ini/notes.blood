@@ -1,0 +1,100 @@
+/// Comments in ini files. They start with `;` or `#`, in the tree always with `#`.
+namespace uq.ini
+
+@derive(Copy)
+pub struct Signs {
+    /// comments with `#` are from an ini file
+    priv own: bool
+    /// for new comments
+    priv new: u8 = ';'
+}
+
+/// New comments get the sign of the first one in the file.
+pub fn Signs.new(t: uq.yaml.Tree, src: [u8], own: bool) -> Signs {
+    let s: Signs = Signs { own: own }
+    if !own { return s }
+    for i in 1..t.extras.len() {
+        let x: uq.yaml.Extra = t.extras[i]
+        for text in [x.head, x.line, x.foot] {
+            let raw: uq.yaml.Text = t.raw(text)
+            if raw.len == 0 && text.at & uq.yaml.SIDE != 0 { continue }
+            let b: [u8] = t.bytes(src, if raw.len > 0 { raw } else { text })
+            if b.len > 0 && is_sign(b[0]) { return Signs { new: b[0], ..s } }
+        }
+    }
+    // the expression removed or changed all of them
+    if t.raws.len() > 0 { let b: [u8] = t.bytes(src, t.raws[0].source); if b.len > 0 && is_sign(b[0]) { s.new = b[0] } }
+    s
+}
+
+@inline
+priv fn is_sign(c: u8) -> bool { c == ';' || c == '#' }
+
+/// A comment the way it was in the ini file, if it is from one.
+priv fn Signs.written(s: Signs, t: uq.yaml.Tree, src: [u8], x: uq.yaml.Text) -> [u8] from { t, src } {
+    let raw: [u8] = if s.own { t.bytes(src, t.raw(x)) } else { src[0..0] }
+    if raw.len == 0 { return t.bytes(src, x) }
+    // there can be a header in between
+    let at: u64 = 0
+    while at < raw.len {
+        let end: u64 = next_line(raw, at)
+        let line: [u8] = uq.trim(raw[at..end])
+        if line.len > 0 && !is_sign(line[0]) { return t.bytes(src, x) }
+        at = end
+    }
+    raw
+}
+
+/// Prints comments on lines of their own.
+pub fn Signs.push(s: Signs, t: uq.yaml.Tree, src: [u8], x: uq.yaml.Text, indent: [u8], mut out: std.bytes.Bytes) {
+    if x.len == 0 { return }
+    let b: [u8] = s.written(t, src, x)
+    let from: u64 = out.len()
+    let gap: bool = false
+    let at: u64 = 0
+    while at < b.len {
+        let end: u64 = next_line(b, at)
+        let line: [u8] = uq.trim(b[at..end])
+        at = end
+        if line.len == 0 { gap = true; continue }
+        if gap && out.len() > from { out.push_byte('\n') }
+        gap = false
+        out.push_bytes(indent)
+        if line[0] == ';' || s.own && line[0] == '#' { out.push_bytes(line) } else {
+            out.push_byte(s.new)
+            if line[0] == '#' { out.push_bytes(line[1..]) } else { out.push_byte(' '); out.push_bytes(line) }
+        }
+        out.push_byte('\n')
+    }
+}
+
+/// A comment to go behind something that ends with `mark`, with a space before it. Empty when it can't be there.
+pub fn Signs.behind(s: Signs, t: uq.yaml.Tree, src: [u8], x: uq.yaml.Text, mark: str) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    if x.len == 0 { return out }
+    s.push(t, src, x, " ", mut out)
+    if out.len() > 0 { out.truncate(out.len() - 1) }
+    let b: [u8] = out.view_of()
+    let is_header: bool = mark == "]"
+    let fits: bool = !has(b, '\n') && (is_header || !b.ends_with("\\"))
+        && (mark.len() == 0 || mark == "\"" || std.bytes.find(b, 0, b.len, mark) == b.len)
+    if !fits { out.clear() }
+    out
+}
+
+/// The comment lines at the start of a yaml file.
+priv fn lead_notes(mut t: uq.yaml.Tree, src: [u8], lead: uq.yaml.Text) -> uq.yaml.Text {
+    if lead.len == 0 { return lead }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let b: [u8] = t.bytes(src, lead)
+    let at: u64 = 0
+    while at < b.len {
+        let end: u64 = next_line(b, at)
+        let line: [u8] = uq.trim(b[at..end])
+        at = end
+        if line.len > 0 && line[0] != '#' || line.len == 0 && out.len() == 0 { continue }
+        if out.len() > 0 { out.push_byte('\n') }
+        out.push_bytes(line)
+    }
+    if out.len() == 0 { uq.yaml.Text {} } else { t.keep(out.view_of()) }
+}

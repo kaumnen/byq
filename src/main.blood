@@ -185,6 +185,7 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
     let reader: json.Reader = json.Reader.new(from)
     reader.spans = w.keep.on && index == 0 && is_json(o.input)
     let tables: toml.Reader = toml.Reader.new(from)
+    let how_ini: ini.Options = ini.Options { keep_signs: o.output == Format.Ini, ..o.ini.clone() }
     let at: yaml.Origin = yaml.Origin {
         file: index.to_u32()
         from: (from + lead.from).to_u32()
@@ -199,7 +200,7 @@ priv fn file(mut w: Work, move data: Vec<u8>, index: u64, o: Opts)
             .Json | .Jsonc => reader.next(w.e.src.view_of(), mut w.e.t)?
             .Toml => tables.next(mut w.e)?
             // the others have one document
-            .Ini if at.doc == 0 => .Some(ini.read(w.e.src.view_of(), from, o.ini, mut w.e.t)?)
+            .Ini if at.doc == 0 => .Some(ini.read(w.e.src.view_of(), from, how_ini, mut w.e.t)?)
             _ => if at.doc > 0 { .None } else { w.e.read(o.input, all, true)? }
         }
         if reader.noted && root is .Some(r) {

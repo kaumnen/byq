@@ -12,6 +12,12 @@ pub struct File {
     priv sections: u32
     /// name of the section for what comes before the others
     priv default: uq.yaml.Text
+    /// comments at the top and at the end
+    priv head: uq.yaml.Text = uq.yaml.Text {}
+    priv foot: uq.yaml.Text = uq.yaml.Text {}
+    /// no empty line below the head
+    priv tight: bool = false
+    priv more: Vec<More> = []
 }
 
 priv fn new_file(mut t: uq.yaml.Tree) -> File {
@@ -29,17 +35,19 @@ pub fn File.section(mut f: File, mut t: uq.yaml.Tree, src: [u8], name: uq.yaml.T
     map
 }
 
-pub fn File.set(mut f: File, mut t: uq.yaml.Tree, src: [u8], section: u32, name: uq.yaml.Text, text: uq.yaml.Text)
+/// Gives the node of the key.
+pub fn File.set(mut f: File, mut t: uq.yaml.Tree, src: [u8], section: u32, name: uq.yaml.Text, text: uq.yaml.Text) -> u32
     fails { uq.Bad } {
     if name.len == 0 { fail uq.Bad { msg: "a key of an INI file has no name" } }
     let found: uq.yaml.Found = f.keys.find(t, src, section, name)
     if found.key != 0 {
         put_text(mut t, src, t.nodes[found.key].next, text)
-        return
+        return found.key
     }
     let value: u32 = t.add(uq.yaml.Node {})
     put_text(mut t, src, value, text)
     f.keys.add(mut t, src, section, found.last, name, value)
+    t.nodes[value].key
 }
 
 priv fn put_text(mut t: uq.yaml.Tree, src: [u8], id: u32, text: uq.yaml.Text) {
@@ -47,14 +55,98 @@ priv fn put_text(mut t: uq.yaml.Tree, src: [u8], id: u32, text: uq.yaml.Text) {
     t.nodes[id].tag = if t.bytes(src, text).eq("<<") { uq.yaml.TAG_MERGE } else { uq.yaml.TAG_STR }
 }
 
+// Comments.
+
+/// One more comment for a key that has some.
+@derive(Copy)
+priv struct More {
+    priv key: u32
+    priv foot: bool
+    /// its number
+    priv at: u64
+    priv text: uq.yaml.Text
+}
+
+/// Comments on lines of their own.
+priv fn join_notes(mut t: uq.yaml.Tree, src: [u8], all: [uq.yaml.Text]) -> uq.yaml.Text {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    let last: uq.yaml.Text = uq.yaml.Text {}
+    let n: u64 = 0
+    for x in all {
+        if x.len == 0 { continue }
+        if n > 0 { raw.push_byte('\n'); text.push_byte('\n') }
+        let was: uq.yaml.Text = t.raw(x)
+        raw.push_bytes(t.bytes(src, if was.len > 0 { was } else { x }))
+        text.push_bytes(t.bytes(src, x))
+        last = x
+        n += 1
+    }
+    if n < 2 { return last }
+    let source: uq.yaml.Text = t.keep(raw.view_of())
+    t.keep_raw(text.view_of(), source)
+}
+
+/// Gives a key more comments, `place` is the node for the one behind it. When there are two of these the first one goes above.
+pub fn File.add_notes(mut f: File, mut t: uq.yaml.Tree, key: u32, place: u32, more: uq.yaml.Extra) {
+    if more.line.len > 0 {
+        let x: uq.yaml.Extra = t.extra(place)
+        let was: uq.yaml.Text = x.line
+        x.line = more.line
+        t.set_extra(place, x)
+        f.add_note(mut t, key, false, was)
+    }
+    f.add_note(mut t, key, false, more.head)
+    f.add_note(mut t, key, true, more.foot)
+}
+
+priv fn File.add_note(mut f: File, mut t: uq.yaml.Tree, key: u32, foot: bool, text: uq.yaml.Text) {
+    if text.len == 0 { return }
+    let x: uq.yaml.Extra = t.extra(key)
+    if (if foot { x.foot } else { x.head }).len > 0 { let n: u64 = f.more.len(); f.more.push(More { key: key, foot: foot, at: n, text: text }); return }
+    if foot { x.foot = text } else { x.head = text }
+    t.set_extra(key, x)
+}
+
+/// Joins the comments of keys that have more than one.
+pub fn File.join_all(mut f: File, mut t: uq.yaml.Tree, src: [u8]) {
+    let more: Vec<More> = std.mem.replace(mut f.more, [])
+    more.sort_by({ (a: More, b: More) -> std.Ordering =>
+        if a.key != b.key { a.key.cmp(b.key) } else if a.foot != b.foot { if a.foot { .Greater } else { .Less } } else { a.at.cmp(b.at) }
+    })
+    let i: u64 = 0
+    while i < more.len() {
+        let first: More = more[i]
+        let x: uq.yaml.Extra = t.extra(first.key)
+        let all: Vec<uq.yaml.Text> = [if first.foot { x.foot } else { x.head }]
+        while i < more.len() && more[i].key == first.key && more[i].foot == first.foot { all.push(more[i].text); i += 1 }
+        let text: uq.yaml.Text = join_notes(mut t, src, all)
+        if first.foot { x.foot = text } else { x.head = text }
+        t.set_extra(first.key, x)
+    }
+}
+
 /// Makes one map of all: the default section with the others behind its keys.
 pub fn File.join(f: File, mut t: uq.yaml.Tree, root: u32) {
+    t.set_extra(root, uq.yaml.Extra { head: f.head, foot: f.foot })
     let next: u32 = t.nodes[root].next
     let last: u32 = t.nodes[root].child
     if last != 0 { while t.nodes[last].next != 0 { last = t.nodes[last].next } }
     if last == 0 { t.nodes[root].child = next } else { t.nodes[last].next = next }
     t.nodes[root] = uq.yaml.Node { next: 0, parent: 0, key: 0, ..t.nodes[root] }
-    while next != 0 { t.nodes[next].parent = root; next = t.nodes[next].next }
+    while next != 0 {
+        t.nodes[next].parent = root
+        let map: u32 = t.nodes[next].next
+        t.nodes[map].parent = root
+        let x: uq.yaml.Extra = t.extra(next)
+        if t.nodes[map].child == 0 && x.line.len > 0 {
+            // `{}` can't be in the line below in yaml
+            t.set_extra(map, uq.yaml.Extra { line: x.line })
+            x.line = uq.yaml.Text {}
+            t.set_extra(next, x)
+        }
+        next = t.nodes[map].next
+    }
 }
 
 // `%(name)s` in a value stands for the value of another key.
