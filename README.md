@@ -80,13 +80,17 @@ uq '.. | select(has("image")) | .image' k8s/*.yaml
 
 ## AI agents
 
-`uq mcp` is an MCP server. Agents can read, change and convert files below the current folder with it, or see the outline of a big one. For Claude Code:
+`uq mcp` is an MCP server. Agents can read, change and convert files below one folder with it, or see the outline of a big one. Most clients take this:
 
-```
-claude mcp add uq -- uq mcp
+```json
+{
+  "mcpServers": {
+    "uq": { "command": "uq", "args": ["mcp", "--root", "/path/to/project"] }
+  }
+}
 ```
 
-[More about it](docs/mcp.md)
+[Setup and tools](docs/mcp.md)
 
 ## Comparison
 

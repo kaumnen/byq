@@ -6,13 +6,7 @@ An agent can ask for one value of a big file in place of reading all of it. When
 
 ## Setup
 
-Claude Code, run this in your project:
-
-```
-claude mcp add uq -- uq mcp
-```
-
-Most other clients have a file for this:
+Any client that can start a server with a command works. Most have a file for this:
 
 ```json
 {
@@ -23,6 +17,12 @@ Most other clients have a file for this:
     }
   }
 }
+```
+
+Others have a command, for example Claude Code. Run it in your project:
+
+```
+claude mcp add uq -- uq mcp
 ```
 
 | flag | |
