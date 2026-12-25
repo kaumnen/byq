@@ -2,7 +2,7 @@
 
 `uq mcp` lets AI agents read and change files with uq. It is a server for the [Model Context Protocol](https://modelcontextprotocol.io) that the agent starts by itself.
 
-An agent can ask for one value of a big file in place of reading all of it. When it changes a YAML, JSON, TOML or HCL file, the rest of the file stays as it is.
+An agent can ask for one value of a big file in place of reading all of it. When it changes a YAML, JSON, TOML, HCL or INI file, the rest of the file stays as it is.
 
 ## Setup
 

@@ -1,0 +1,971 @@
+/// Edits for ini files.
+///
+/// The file is written again from its own lines: sections and keys that are still there as they are, with small changes where the
+/// expression changed something, and new ones with the look of their neighbours. The result is read again and compared.
+namespace uq.ini
+
+/// `at..end` becomes a part of `Editor.text`.
+@derive(Copy)
+priv struct Change {
+    priv at: u64
+    priv end: u64
+    priv text: Row
+    /// the sum of the comments in the text
+    priv notes: u64
+}
+
+/// The entries of a section below one header, or before the first one.
+@derive(Copy)
+priv struct Block {
+    priv from: u64
+    priv to: u64
+    priv section: u32
+    /// the next block of the same section
+    priv next: u64 = NOWHERE
+    /// the block that new keys look like: this one, one above or one below
+    priv like: u64 = 0
+}
+
+/// How the lines of keys look.
+priv struct Style {
+    priv indent: Vec<u8> = []
+    /// blanks around the sign, and the column where all signs are or 0
+    priv before: u64 = 1
+    priv column: u64 = 0
+    priv sign: u8 = '='
+    priv after: Vec<u8> = [' ']
+    /// the quotes that all values have
+    priv quote: str = ""
+    /// an empty line between all keys
+    priv airy: bool = false
+}
+
+priv struct Editor {
+    /// the file, always with a line break at the end
+    priv s: Vec<u8>
+    priv o: Options
+    /// what it has, and where that is
+    priv r: Reader
+    priv old: uq.yaml.Tree
+    priv blocks: Vec<Block> = []
+    /// the first block of every section, by its map
+    priv homes: Map<u32, u64>
+    /// the first and last entry of every key, by its node
+    priv first: Vec<u64> = []
+    priv last: Vec<u64> = []
+    /// what the expression made of it
+    priv new: File
+    /// how far the nodes of the new data are from those of the old
+    priv shift: u32
+    /// keys of the new data by those of the old, and the other way round
+    priv to: Vec<u32> = []
+    priv from: Map<u32, u32>
+    priv changes: Vec<Change> = []
+    priv text: std.bytes.Bytes
+    /// where the part of an entry starts that goes with it
+    priv tops: Vec<u64> = []
+    priv signs: Signs
+    priv line_break: str
+    /// the expression removed all comments
+    priv wiped: bool = false
+    priv out: std.bytes.Bytes
+    /// the style that was looked up last, and for which block
+    priv look: Option<Style> = .None
+    priv look_at: u64 = 0
+    /// which entry goes to the place of each one
+    priv places: Vec<u64> = []
+    /// something before this was left out
+    priv cut: bool = false
+    /// the sum of the comments in `out`, and of those in changes that are not there yet
+    priv notes: u64 = 0
+    priv open: u64 = 0
+}
+
+priv const NOWHERE: u64 = 0xffff_ffff_ffff_ffff
+
+/// `file` with what the expression changed, or `.None` when that is not possible. `root` is what it made of `was_root`.
+pub fn edited(file: [u8], o: Options, was_root: u32, mut t: uq.yaml.Tree, src: [u8], root: u32) -> Option<std.bytes.Bytes> {
+    try { .Some(edit(file, o, was_root, mut t, src, root)?) } catch {
+        uq.Bad { .. } => .None
+        uq.Unsupported { .. } => .None
+        uq.keep.NoWay {} => .None
+    }
+}
+
+priv fn edit(file: [u8], o: Options, was_root: u32, mut t: uq.yaml.Tree, src: [u8], root: u32) -> std.bytes.Bytes
+    fails { uq.Bad, uq.Unsupported, uq.keep.NoWay } {
+    if !(t.nodes[root].kind is .Map) { fail uq.keep.NoWay {} }
+    let s: Vec<u8> = file.to_vec()
+    let nl: u64 = std.bytes.find_byte(file, 0, file.len, '\n')
+    let line_break: str = if nl > 0 && nl < file.len && file[nl - 1] == '\r' { "\r\n" } else { "\n" }
+    let full: bool = file.len == 0 || file.ends_with("\n")
+    if !full { for c in std.bytes.of_str(line_break) { s.push(c) } }
+    let old: uq.yaml.Tree = uq.yaml.Tree.new()
+    let r: Reader = look(s, Options { keep_signs: true, ..o.clone() }, mut old)?
+    r.file.expand(mut old, s)?
+    let e: Editor = Editor {
+        s: s, o: o.clone(), shift: was_root - r.root, r: r, old: old, new: collect(mut t, src, root, true)?, from: Map.new(), homes: Map.new()
+        text: std.bytes.Bytes.new(), signs: Signs.new(t, src, true), line_break: line_break
+        out: std.bytes.Bytes.with_capacity(file.len + 256)
+    }
+    e.find_blocks()
+    e.match_all(mut t, src)
+    e.wiped = e.is_wiped(t, root == was_root)
+    e.find_changes(t, src)?
+    e.write(t, src, root == was_root)?
+    if !full && e.out.view_of().ends_with(e.line_break) { let n: u64 = e.out.len() - e.line_break.len(); e.out.truncate(n) }
+    if !e.is_right(t, src)? { fail uq.keep.NoWay {} }
+    std.mem.replace(mut e.out, std.bytes.Bytes.new())
+}
+
+/// Reads a file and remembers where everything is. Names in values stay.
+priv fn look(s: [u8], o: Options, mut t: uq.yaml.Tree) -> Reader fails { uq.Bad } {
+    let r: Reader = Reader.new(s, 0, o, mut t)
+    r.spans = true
+    r.lines(s, mut t)?
+    r
+}
+
+// What is where.
+
+/// Which entries belong together, and where each of them starts.
+priv fn Editor.find_blocks(mut e: Editor) {
+    let n: u64 = e.old.nodes.len()
+    e.first = std.Vec.filled(n, NOWHERE)
+    e.last = std.Vec.filled(n, NOWHERE)
+    let all: Vec<Entry> = e.r.entries.clone()
+    e.places = std.Vec.filled(all.len(), 0u64)
+    let low: u64 = e.r.top.to
+    let from: u64 = 0
+    for i in 0..all.len() {
+        let x: Entry = all[i].clone()
+        let k: u64 = x.key.to_u64()
+        e.places[i] = i
+        if e.first[k] == NOWHERE { e.first[k] = i }
+        e.last[k] = i
+        if x.header && i > from { e.blocks.push(Block { from: from, to: i, section: all[from].section }); from = i }
+        // the comments right above go with it
+        let at: u64 = x.line
+        while at > low && has_note(e.s, line_before(e.s, at)) { at = line_before(e.s, at) }
+        e.tops.push(std.num.max(at, low))
+        low = x.foot
+    }
+    if all.len() > 0 { e.blocks.push(Block { from: from, to: all.len(), section: all[from].section }) }
+    for i in 0..e.blocks.len() {
+        let b: u64 = e.blocks.len() - 1 - i
+        let section: u32 = e.blocks[b].section
+        e.blocks[b].next = e.homes.lookup(section) ?? NOWHERE
+        e.homes.insert(section, b)
+    }
+    let like: u64 = NOWHERE
+    for b in 0..e.blocks.len() {
+        if e.has_keys(e.blocks[b]) {
+            if like == NOWHERE { for i in 0..b { e.blocks[i].like = b } }
+            like = b
+        }
+        e.blocks[b].like = std.num.min(like, b)
+    }
+}
+
+/// Are there keys that others can look like?
+priv fn Editor.has_keys(e: Editor, x: Block) -> bool {
+    for i in x.from..x.to { if e.r.entries[i].key != 0 && !e.r.entries[i].header { return true } }
+    false
+}
+
+priv fn line_before(s: [u8], at: u64) -> u64 {
+    let i: u64 = at - 1
+    while i > 0 && s[i - 1] != '\n' { i -= 1 }
+    i
+}
+
+/// Is there only a comment in the line at `at`?
+priv fn has_note(s: [u8], at: u64) -> bool {
+    let end: u64 = next_line(s, at)
+    let i: u64 = skip_space(s, at, end)
+    i < end && is_sign(s[i])
+}
+
+priv fn is_empty(s: [u8], at: u64) -> bool { at < s.len && uq.trim(s[at..next_line(s, at)]).len == 0 }
+
+/// Finds the keys of the new data in the old.
+priv fn Editor.match_all(mut e: Editor, mut t: uq.yaml.Tree, src: [u8]) {
+    e.to = std.Vec.filled(e.old.nodes.len(), 0u32)
+    let old: u32 = e.r.file.sections
+    let new: u32 = e.new.sections
+    e.match_keys(mut t, src, old, new)
+    let k: u32 = e.old.nodes[old].child
+    while k != 0 {
+        let map: u32 = e.old.nodes[k].next
+        let other: u32 = e.to[k.to_u64()]
+        if other != 0 { e.match_keys(mut t, src, map, t.nodes[other].next) }
+        k = e.old.nodes[map].next
+    }
+}
+
+priv fn Editor.match_keys(mut e: Editor, mut t: uq.yaml.Tree, src: [u8], old: u32, new: u32) {
+    // most are in the same order
+    let near: u32 = e.old.nodes[old].child
+    let k: u32 = t.nodes[new].child
+    while k != 0 {
+        let name: [u8] = t.bytes(src, t.nodes[k].text)
+        let found: u32 = near
+        if near == 0 || !e.old.bytes(e.s, e.old.nodes[near].text).eq(name) {
+            let text: uq.yaml.Text = e.old.keep(name)
+            found = e.r.file.keys.find(e.old, e.s, old, text).key
+        }
+        if found == 0 {
+            // it can have another name now
+            let id: u32 = t.nodes[k].pos.wrapping_sub(e.shift)
+            if id.to_u64() < e.old.nodes.len() && e.old.nodes[id].parent == old && e.old.nodes[id].key == uq.yaml.IS_KEY {
+                let was: uq.yaml.Text = t.keep(e.old.bytes(e.s, e.old.nodes[id].text))
+                if e.new.keys.find(t, src, new, was).key == 0 { found = id }
+            }
+        }
+        if found != 0 {
+            e.to[found.to_u64()] = k
+            e.from.insert(k, found)
+            near = e.old.nodes[e.old.nodes[found].next].next
+        }
+        k = t.nodes[t.nodes[k].next].next
+    }
+}
+
+/// The old key of a new one, or 0.
+priv fn Editor.was(e: Editor, key: u32) -> u32 { e.from.lookup(key) ?? 0 }
+
+/// Is `new`, from the new data, the node `old`?
+priv fn Editor.is_same(e: Editor, old: u32, new: u32) -> bool { new.wrapping_sub(e.shift) == old }
+
+/// The comments of a key of the file.
+priv fn Editor.old_notes(e: Editor, x: Entry) -> uq.yaml.Extra {
+    let y: uq.yaml.Extra = e.old.extra(x.key)
+    if !x.header { y.line = e.old.extra(e.old.nodes[x.key].next).line }
+    y
+}
+
+/// Did the expression remove all comments? What it set again never had any, that alone doesn't count.
+priv fn Editor.is_wiped(e: Editor, t: uq.yaml.Tree, same_root: bool) -> bool {
+    if e.new.head.len + e.new.foot.len > 0 { return false }
+    let section: u32 = t.nodes[e.new.sections].child
+    while section != 0 {
+        let map: u32 = t.nodes[section].next
+        if has_notes(t.extra(section)) { return false }
+        let k: u32 = t.nodes[map].child
+        while k != 0 { if has_notes(t.extra(k)) { return false }; k = t.nodes[t.nodes[k].next].next }
+        section = t.nodes[map].next
+    }
+    let gone: u64 = if same_root && e.r.file.head.len + e.r.file.foot.len > 0 { 1 } else { 0 }
+    let set: u64 = 0
+    for i in 0..e.r.entries.len() {
+        let x: Entry = e.r.entries[i].clone()
+        let k: u64 = x.key.to_u64()
+        if x.key == 0 || e.to[k] == 0 || e.last[k] != i { continue }
+        let y: uq.yaml.Extra = e.old_notes(x)
+        if !has_notes(y) { continue }
+        let new: u32 = e.to[k]
+        let same: bool = if x.header || y.line.len == 0 { e.is_same(x.key, t.nodes[new].pos) }
+            else { e.is_same(e.old.nodes[x.key].next, t.nodes[t.nodes[new].next].pos) }
+        if same { gone += 1 } else { set += 1 }
+    }
+    // one alone can have been removed for itself
+    gone > 1 || gone == 1 && set == 0
+}
+
+priv fn has_notes(x: uq.yaml.Extra) -> bool { x.head.len + x.line.len + x.foot.len > 0 }
+
+/// Did the expression change this comment? `same` says that the node that had it is still there.
+priv fn Editor.differs(e: Editor, t: uq.yaml.Tree, src: [u8], old: uq.yaml.Text, new: uq.yaml.Text, same: bool) -> bool {
+    if new.len == 0 { return old.len > 0 && same && !e.wiped }
+    !e.old.bytes(e.s, old).eq(t.bytes(src, new))
+}
+
+// Changes in the lines that stay.
+
+priv fn Editor.find_changes(mut e: Editor, t: uq.yaml.Tree, src: [u8]) fails { uq.keep.NoWay } {
+    for b in 0..e.blocks.len() {
+        for i in e.blocks[b].from..e.blocks[b].to {
+            let x: Entry = e.r.entries[i].clone()
+            let k: u64 = x.key.to_u64()
+            if x.key != 0 && e.to[k] != 0 { e.rename(x, t.bytes(src, t.nodes[e.to[k]].text)) }
+            if x.key != 0 && e.last[k] == i && e.to[k] != 0 { e.change(t, src, b, i, e.to[k])? }
+            else if e.wiped && x.note.to > 0 { e.put(end_of_text(e.s, x.value.to, x.note.from), x.note.to, "", 0) }
+        }
+    }
+    if e.wiped { e.remove_notes() }
+    e.changes.sort_by({ (a: Change, b: Change) -> std.Ordering => a.at.cmp(b.at) })
+    for i in 1..e.changes.len() { if e.changes[i].at < e.changes[i - 1].end { fail uq.keep.NoWay {} } }
+}
+
+/// Removes all comments that have a line of their own.
+priv fn Editor.remove_notes(mut e: Editor) {
+    let all: Vec<Note> = e.r.marks.clone()
+    for i in 0..all.len() {
+        let from: u64 = all[i].line
+        if skip_space(e.s, from, all[i].to) != all[i].from { continue }
+        let to: u64 = next_line(e.s, all[i].to)
+        // one empty line is enough
+        if from == e.r.top.from || from > 0 && is_empty(e.s, line_before(e.s, from)) { while is_empty(e.s, to) { to = next_line(e.s, to) } }
+        e.put(from, to, "", 0)
+    }
+}
+
+/// Goes back over the space before `to`.
+priv fn end_of_text(s: [u8], from: u64, to: u64) -> u64 {
+    let i: u64 = to
+    while i > from && uq.trim(s[i - 1..i]).len == 0 { i -= 1 }
+    i
+}
+
+priv fn Editor.put(mut e: Editor, at: u64, end: u64, b: [u8], notes: u64) {
+    let from: u64 = e.text.len()
+    e.text.push_bytes(b)
+    e.open = e.open.wrapping_add(notes)
+    e.changes.push(Change { at: at, end: end, text: Row { from: from, to: e.text.len() }, notes: notes })
+}
+
+/// `new` is the key that entry `i` has now.
+priv fn Editor.change(mut e: Editor, t: uq.yaml.Tree, src: [u8], b: u64, i: u64, new: u32) fails { uq.keep.NoWay } {
+    let x: Entry = e.r.entries[i].clone()
+    let a: uq.yaml.Extra = e.old_notes(x)
+    let y: uq.yaml.Extra = t.extra(new)
+    let was: u32 = e.old.nodes[x.key].next
+    let is: u32 = t.nodes[new].next
+    let same: bool = e.is_same(x.key, t.nodes[new].pos)
+    let value: [u8] = t.bytes(src, t.nodes[is].text)
+    let head: bool = e.differs(t, src, a.head, y.head, same)
+    let line: bool = e.wiped && x.note.to > 0 || e.differs(t, src, a.line, y.line, if x.header { same } else { e.is_same(was, t.nodes[is].pos) })
+    let foot: bool = e.differs(t, src, a.foot, y.foot, same)
+    let set: bool = !x.header && !e.old.bytes(e.s, e.old.nodes[was].text).eq(value)
+    // a key that is there twice
+    let twice: bool = e.first[x.key.to_u64()] != i
+    if twice && (head && a.head.len > 0 || line && a.line.len > 0 && x.note.to == 0 || foot && a.foot.len > 0) { fail uq.keep.NoWay {} }
+    let above: std.bytes.Bytes = std.bytes.Bytes.new()
+    if line || set {
+        let note: std.bytes.Bytes = std.bytes.Bytes.new()
+        if line { e.signs.push(t, src, y.line, "", mut note) } else if x.note.to > 0 { note.push_bytes(e.s.view_of()[x.note.from..x.note.to]); note.push_byte('\n') }
+        above = e.change_rest(b, x, if set { value } else { e.old.bytes(e.s, x.raw) }, set, note, line)?
+    }
+    if head || above.len() > 0 {
+        let lines: std.bytes.Bytes = std.bytes.Bytes.new()
+        let indent: [u8] = e.s.view_of()[x.line..skip_blanks(e.s, x.line)]
+        let from: u64 = x.line
+        let to: u64 = x.line
+        if head {
+            e.signs.push(t, src, y.head, indent, mut lines)
+            let old: std.bytes.Bytes = std.bytes.Bytes.new()
+            e.signs.push(e.old, e.s, a.head, indent, mut old)
+            // when there are only more of them the others stay as they are
+            if old.len() > 0 && lines.view_of().starts_with(old.view_of()) { lines = copied(lines.view_range(old.len(), lines.len())) }
+            else if old.len() > 0 { from = x.head; e.tops[i] = from }
+            if i > 0 && from < e.r.entries[i - 1].foot {
+                // they are above `[DEFAULT]`
+                let y: Entry = e.r.entries[i - 1].clone()
+                if y.key != 0 || y.note.to > 0 || above.len() > 0 || e.has_marks(y.line, to) { fail uq.keep.NoWay {} }
+                e.tops[i] = to
+                e.tops[i - 1] = from
+                to = y.line
+            }
+        }
+        if above.len() > 0 { lines.push_bytes(indent); lines.push_bytes(above.view_of()) }
+        let sum: u64 = sum_notes(lines.view_of())
+        e.put(from, to, e.with_breaks(lines.view_of()).view_of(), sum)
+    }
+    if foot { e.change_foot(t, src, b, x, a.foot.len > 0, y.foot)? }
+}
+
+priv fn copied(b: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_bytes(b)
+    out
+}
+
+/// Lines with the line breaks of the file.
+priv fn Editor.with_breaks(e: Editor, b: [u8]) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for c in b { if c == '\n' { out.push_str(e.line_break) } else { out.push_byte(c) } }
+    out
+}
+
+priv fn Editor.rename(mut e: Editor, x: Entry, name: [u8]) {
+    if e.old.bytes(e.s, e.old.nodes[x.key].text).eq(name) { return }
+    if x.header { e.put(x.name.from, x.name.to, name, 0); return }
+    let b: std.bytes.Bytes = e.key_text(name)
+    let sign: u64 = skip_blanks(e.s, x.name.to)
+    if sign < x.name.to + 2 { e.put(x.name.from, x.name.to, b.view_of(), 0); return }
+    // the sign stays in its column
+    b.push_byte(' ')
+    while b.len() < sign - x.name.from { b.push_byte(' ') }
+    e.put(x.name.from, sign, b.view_of(), 0)
+}
+
+/// A key with quotes when it needs them.
+priv fn Editor.key_text(e: Editor, name: [u8]) -> std.bytes.Bytes {
+    let quote: str = key_quote(name)
+    let split: bool = false
+    for c in name { if has(e.o.delimiters, c) { split = true } }
+    if quote == "" && (split || is_sign(name[0]) || name[0] == '[' || name.eq("-") || uq.trim(name).len < name.len) { quote = "`" }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_quoted(mut b, name, quote)
+    b
+}
+
+/// Writes a value, new with `set`, and the comment behind it, new with `line`. Gives the comment when it can't be there.
+priv fn Editor.change_rest(mut e: Editor, b: u64, x: Entry, value: [u8], set: bool, note: std.bytes.Bytes, line: bool)
+    -> std.bytes.Bytes fails { uq.keep.NoWay } {
+    let from: u64 = x.value.from
+    let to: u64 = end_of_text(e.s, x.value.to, x.end)
+    let tail: std.bytes.Bytes = std.bytes.Bytes.new()
+    let one: bool = note.len() > 0 && std.bytes.find_byte(note.view_of(), 0, note.len(), '\n') == note.len() - 1
+    if !line { tail.push_bytes(e.s.view_of()[x.value.to..to]) } else if one {
+        if x.note.from > x.value.to { tail.push_bytes(e.s.view_of()[x.value.to..x.note.from]) } else { tail.push_byte(' ') }
+        tail.push_bytes(note.view_range(0, note.len() - 1))
+    }
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    if set && x.value.to == from && value.len > 0 {
+        // the blanks that are there or those of others
+        let end: u64 = skip_blanks(e.s, from)
+        if x.note.to == 0 && end > from { to = end; text.push_bytes(e.s.view_of()[from..end]) } else { text.push_bytes(e.style(b).after) }
+    }
+    let above: std.bytes.Bytes = std.bytes.Bytes.new()
+    if line && note.len() > 0 && !one || !e.push_rest(x, value, set, tail.view_of(), one, mut text) {
+        above.push_bytes(note.view_of())
+        if note.len() == 0 || !e.push_rest(x, value, set, "", false, mut text) { fail uq.keep.NoWay {} }
+    }
+    let sum: u64 = if above.len() == 0 { sum_notes(note.view_of()) } else { 0 }
+    e.put(from, to, text.view_of(), sum)
+    above
+}
+
+/// Adds a value and what comes behind it, in a form that is read as that.
+priv fn Editor.push_rest(e: Editor, x: Entry, value: [u8], set: bool, tail: [u8], note: bool, mut out: std.bytes.Bytes) -> bool {
+    if x.header { if has(tail, ']') { return false }; out.push_bytes(tail); return true }
+    if set { return e.push_value(value, e.quote_of(x), tail, note, mut out) }
+    out.push_bytes(e.s.view_of()[x.value.from..x.value.to])
+    out.push_bytes(tail)
+    if e.reads_as(out.view_of(), value, note) { return true }
+    out.clear()
+    false
+}
+
+priv fn Editor.push_value(e: Editor, value: [u8], quote: str, tail: [u8], note: bool, mut out: std.bytes.Bytes) -> bool {
+    let from: u64 = out.len()
+    let own: bool = has_own_quotes(value)
+    for q in [if own { "" } else { quote.clone() }, "", "\"", "`", "\"\"\""] {
+        push_quoted(mut out, value, q)
+        out.push_bytes(tail)
+        if e.reads_as(out.view_range(from, out.len()), value, note) { return true }
+        out.truncate(from)
+    }
+    false
+}
+
+/// Is `b`, what comes behind the sign, this value, and is there a comment?
+priv fn Editor.reads_as(e: Editor, b: [u8], value: [u8], note: bool) -> bool {
+    let s: Vec<u8> = b.to_vec()
+    s.push('\n')
+    let t: uq.yaml.Tree = uq.yaml.Tree.new()
+    let r: Reader = Reader.new(s, 0, e.o, mut t)
+    r.at = r.line_end(s)
+    let text: uq.yaml.Text = try { r.value(s, 0, mut t)? } catch { uq.Bad { .. } => return false }
+    r.at == s.len() && note == (r.x.note.to > 0) && is_value(t.bytes(s, text), value)
+}
+
+/// The quotes around the value of an entry.
+priv fn Editor.quote_of(e: Editor, x: Entry) -> str {
+    let b: [u8] = e.s.view_of()[x.value.from..x.value.to]
+    if b.len < 2 { return "" }
+    if b[0] == '`' { return "`" }
+    if b.starts_with("\"\"\"") { return "\"\"\"" }
+    if x.raw.len.to_u64() + 2 != b.len || b[0] != b[b.len - 1] { return "" }
+    if b[0] == '"' { "\"" } else if b[0] == '\'' { "'" } else { "" }
+}
+
+/// Changes the comment below an entry.
+priv fn Editor.change_foot(mut e: Editor, t: uq.yaml.Tree, src: [u8], b: u64, x: Entry, had: bool, foot: uq.yaml.Text) fails { uq.keep.NoWay } {
+    // below the last key of a section
+    let y: Entry = if x.header { e.r.entries[e.blocks[b].to - 1].clone() } else { x.clone() }
+    let inner: bool = y.line != x.line && y.foot > y.end
+    if y.line != x.line && had { fail uq.keep.NoWay {} }
+    let lines: std.bytes.Bytes = std.bytes.Bytes.new()
+    e.signs.push(t, src, foot, e.s.view_of()[y.line..skip_blanks(e.s, y.line)], mut lines)
+    let sum: u64 = sum_notes(lines.view_of())
+    // without an empty line it is the comment of what follows
+    let end: u64 = if inner { y.foot } else { y.end }
+    if !had && end < e.s.len() && !is_empty(e.s, end) { lines.push_byte('\n') }
+    let all: std.bytes.Bytes = e.with_breaks(lines.view_of())
+    if had { e.put(y.end, y.foot, all.view_of(), sum); return }
+    // the line break goes with it, or this would be a change of what follows
+    let brk: u64 = if end > 1 && e.s[end - 2] == '\r' { end - 2 } else { end - 1 }
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    text.push_bytes(e.s.view_of()[brk..end])
+    text.push_bytes(all.view_of())
+    e.put(brk, end, text.view_of(), sum)
+}
+
+priv fn skip_blanks(s: [u8], at: u64) -> u64 {
+    let i: u64 = at
+    while i < s.len && (s[i] == ' ' || s[i] == '\t') { i += 1 }
+    i
+}
+
+/// The sum of all comment lines, in any order.
+priv fn sum_notes(b: [u8]) -> u64 {
+    let sum: u64 = 0
+    let at: u64 = 0
+    while at < b.len {
+        let end: u64 = next_line(b, at)
+        let line: [u8] = uq.trim(b[at..end])
+        at = end
+        if line.len > 0 { sum = sum.wrapping_add(std.hash.xxh64(uq.trim(if is_sign(line[0]) { line[1..] } else { line }), 2) | 1) }
+    }
+    sum
+}
+
+// The new text.
+
+/// Writes `from..to` of the file with the changes in it.
+priv fn Editor.copy_part(mut e: Editor, from: u64, to: u64) {
+    let i: u64 = 0
+    let hi: u64 = e.changes.len()
+    while i < hi {
+        let mid: u64 = (i + hi) / 2
+        if e.changes[mid].at < from { i = mid + 1 } else { hi = mid }
+    }
+    let at: u64 = from
+    while i < e.changes.len() && e.changes[i].at < to {
+        let c: Change = e.changes[i]
+        e.copy_as_is(at, c.at)
+        e.out.push_bytes(e.text.view_range(c.text.from, c.text.to))
+        e.notes = e.notes.wrapping_add(c.notes)
+        e.open = e.open.wrapping_sub(c.notes)
+        at = c.end
+        i += 1
+    }
+    e.copy_as_is(at, std.num.max(at, to))
+}
+
+priv fn Editor.copy_as_is(mut e: Editor, from: u64, to: u64) {
+    e.out.push_bytes(e.s.view_of()[from..to])
+    let i: u64 = e.mark_from(from)
+    while i < e.r.marks.len() && e.r.marks[i].from < to {
+        e.notes = e.notes.wrapping_add(sum_notes(e.s.view_of()[e.r.marks[i].from..e.r.marks[i].to]))
+        i += 1
+    }
+}
+
+/// The number of the first comment at or after `at`.
+priv fn Editor.mark_from(e: Editor, at: u64) -> u64 {
+    let i: u64 = 0
+    let hi: u64 = e.r.marks.len()
+    while i < hi {
+        let mid: u64 = (i + hi) / 2
+        if e.r.marks[mid].from < at { i = mid + 1 } else { hi = mid }
+    }
+    i
+}
+
+priv fn Editor.has_marks(e: Editor, from: u64, to: u64) -> bool { e.mark_from(from) < e.mark_from(to) }
+
+/// Writes what is between two entries. When something was left out there it has an empty line only once.
+priv fn Editor.gap(mut e: Editor, from: u64, to: u64) {
+    let at: u64 = from
+    if e.cut { while at < to && is_empty(e.s, at) && e.is_open() { at = next_line(e.s, at) } }
+    if at < to { e.cut = false }
+    e.copy_part(at, to)
+}
+
+/// Is the last line empty, or is there none?
+priv fn Editor.is_open(e: Editor) -> bool {
+    let b: [u8] = e.out.view_of()
+    b.len == 0 || b.eq("\u{feff}") || b.ends_with("\n\n") || b.ends_with("\n\r\n")
+}
+
+priv fn Editor.empty_line(mut e: Editor) { if !e.is_open() { e.out.push_str(e.line_break) } }
+
+priv fn Editor.add_lines(mut e: Editor, lines: std.bytes.Bytes) {
+    e.notes = e.notes.wrapping_add(sum_notes(lines.view_of()))
+    let all: std.bytes.Bytes = e.with_breaks(lines.view_of())
+    e.out.push_bytes(all.view_of())
+}
+
+priv fn Editor.write(mut e: Editor, t: uq.yaml.Tree, src: [u8], same_root: bool) fails { uq.keep.NoWay } {
+    let at: u64 = e.r.top.from
+    e.copy_as_is(0, at)
+    if e.differs(t, src, e.r.file.head, e.new.head, same_root) {
+        let lines: std.bytes.Bytes = std.bytes.Bytes.new()
+        e.signs.push(t, src, e.new.head, "", mut lines)
+        e.add_lines(lines)
+        e.empty_line()
+        at = e.r.top.to
+        e.cut = true
+    }
+    let default: u32 = t.nodes[e.new.sections].child
+    // new keys above the first header
+    let lost: bool = e.homes.lookup(e.r.root) is .None && e.has_fresh_key(t, default)
+    let kept: Vec<u32> = e.kept_keys(t, t.nodes[t.nodes[default].next].next)
+    let order: Vec<Item> = e.block_order(kept)
+    let slot: u64 = 0
+    // new sections behind the last one that is kept go to the end
+    let last: u32 = if kept.len() == 0 { default } else { e.to[kept[kept.len() - 1].to_u64()] }
+    for b in 0..e.blocks.len() {
+        let x: Block = e.blocks[b]
+        let top: u64 = e.tops[x.from]
+        e.gap(at, top)
+        if b == 0 && lost { e.fresh_keys(t, src, b, t.nodes[t.nodes[default].next].child)?; e.empty_line() }
+        at = e.r.entries[x.to - 1].foot
+        if x.section == e.r.root { e.write_block(t, src, b, default)?; continue }
+        if e.to[e.r.entries[x.from].key.to_u64()] == 0 { e.cut = true; continue }
+        if slot == 0 && e.fresh_sections(t, src, b, default)? && e.is_airy() { e.empty_line() }
+        let from: u64 = if order.len() > 0 { order[slot].at } else { b }
+        slot += 1
+        let key: u32 = e.to[e.r.entries[e.blocks[from].from].key.to_u64()]
+        e.write_block(t, src, from, key)?
+        if key != last && e.homes.lookup(e.blocks[from].section) == .Some(from) { let _: bool = e.fresh_sections(t, src, from, key)? }
+    }
+    if e.blocks.len() == 0 {
+        e.gap(at, e.s.len())
+        at = e.s.len()
+        if lost { e.fresh_keys(t, src, 0, t.nodes[t.nodes[default].next].child)? }
+    }
+    let _: bool = e.fresh_sections(t, src, std.num.max(e.blocks.len(), 1) - 1, last)?
+    if e.differs(t, src, e.r.file.foot, e.new.foot, same_root) {
+        if e.r.file.foot.len > 0 { e.gap(at, e.r.tail.from); at = e.r.tail.to } else { e.gap(at, e.s.len()); at = e.s.len() }
+        let lines: std.bytes.Bytes = std.bytes.Bytes.new()
+        e.signs.push(t, src, e.new.foot, "", mut lines)
+        if lines.len() > 0 { e.empty_line() }
+        e.add_lines(lines)
+    }
+    e.gap(at, e.s.len())
+    // what came last can have had empty lines below it
+    let most: u64 = empty_end(e.s)
+    while empty_end(e.out.view_of()) > most { let n: u64 = e.out.len() - e.line_break.len(); e.out.truncate(n) }
+}
+
+/// How many empty lines there are at the end.
+priv fn empty_end(b: [u8]) -> u64 {
+    let n: u64 = 0
+    let i: u64 = b.len
+    while i > 1 && b[i - 1] == '\n' {
+        i -= if b[i - 2] == '\r' { 2 } else { 1 }
+        if i == 0 || b[i - 1] == '\n' { n += 1 }
+    }
+    n
+}
+
+/// A block or an entry and its key.
+@derive(Copy)
+priv struct Item {
+    priv key: u32
+    priv at: u64
+}
+
+/// The items in the order that `keys` has, nothing when it is the old one. A key can be there more than once, the first one counts.
+priv fn in_order(items: Vec<Item>, keys: Vec<u32>) -> Vec<Item> {
+    let rank: Map<u32, u64> = Map.new()
+    for i in 0..keys.len() { rank.insert(keys[i], i) }
+    let next: u64 = 0
+    let same: bool = true
+    for i in 0..items.len() {
+        let n: u64 = rank.lookup(items[i].key) ?? 0
+        if n > next { same = false }
+        if n == next { next += 1 }
+    }
+    let out: Vec<Item> = []
+    if same { return out }
+    for i in 0..items.len() { out.push(items[i]) }
+    out.sort_by({ (a: Item, b: Item) -> std.Ordering =>
+        if a.key == b.key { a.at.cmp(b.at) } else { (rank.lookup(a.key) ?? 0).cmp(rank.lookup(b.key) ?? 0) }
+    })
+    out
+}
+
+/// The blocks of the sections that are kept in the order of `new`.
+priv fn Editor.block_order(e: Editor, new: Vec<u32>) -> Vec<Item> {
+    let old: Vec<Item> = []
+    for b in 0..e.blocks.len() {
+        let key: u32 = e.r.entries[e.blocks[b].from].key
+        if e.blocks[b].section != e.r.root && e.to[key.to_u64()] != 0 { old.push(Item { key: key, at: b }) }
+    }
+    in_order(old, new)
+}
+
+/// The old keys of `key` and those behind it, without new ones.
+priv fn Editor.kept_keys(e: Editor, t: uq.yaml.Tree, key: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let k: u32 = key
+    while k != 0 {
+        if e.was(k) != 0 { out.push(e.was(k)) }
+        k = t.nodes[t.nodes[k].next].next
+    }
+    out
+}
+
+/// Finds the new places for the keys of a section, `b` is its first block and `map` what it has in the new data.
+priv fn Editor.move_keys(mut e: Editor, t: uq.yaml.Tree, b: u64, map: u32) {
+    let old: Vec<Item> = []
+    let at: u64 = b
+    while at != NOWHERE {
+        for i in e.blocks[at].from..e.blocks[at].to {
+            let key: u32 = e.r.entries[i].key
+            if !e.r.entries[i].header && e.to[key.to_u64()] != 0 { old.push(Item { key: key, at: i }) }
+        }
+        at = e.blocks[at].next
+    }
+    let new: Vec<Item> = in_order(old, e.kept_keys(t, t.nodes[map].child))
+    for i in 0..new.len() { e.places[old[i].at] = new[i].at }
+}
+
+/// Writes a section, `key` is the one that it has in the new data.
+priv fn Editor.write_block(mut e: Editor, t: uq.yaml.Tree, src: [u8], b: u64, key: u32) fails { uq.keep.NoWay } {
+    let x: Block = e.blocks[b]
+    let map: u32 = t.nodes[key].next
+    let home: bool = e.homes.lookup(x.section) == .Some(b)
+    let first: u32 = if home { t.nodes[map].child } else { 0 }
+    if home { e.move_keys(t, b, map) }
+    let from: u64 = x.from
+    let at: u64 = e.tops[from]
+    if e.r.entries[from].header {
+        let y: Entry = e.r.entries[from].clone()
+        e.copy_part(at, y.end)
+        at = y.end
+        from += 1
+        if from == x.to { e.gap(at, y.foot) }
+    }
+    e.cut = false
+    e.fresh_keys(t, src, b, first)?
+    for i in from..x.to {
+        let y: Entry = e.r.entries[i].clone()
+        e.gap(at, e.tops[i])
+        at = y.end
+        let gone: bool = e.to[y.key.to_u64()] == 0
+        let j: u64 = e.places[i]
+        if gone { e.cut = true } else {
+            e.copy_part(e.tops[j], e.r.entries[j].end)
+            e.cut = false
+        }
+        if i + 1 == x.to { e.gap(at, y.foot) }
+        let k: u32 = e.r.entries[j].key
+        if !gone && e.first[k.to_u64()] == j { e.fresh_keys(t, src, b, t.nodes[t.nodes[e.to[k.to_u64()]].next].next)? }
+    }
+}
+
+// What is new.
+
+priv fn Editor.has_fresh_key(e: Editor, t: uq.yaml.Tree, section: u32) -> bool {
+    let k: u32 = t.nodes[t.nodes[section].next].child
+    k != 0 && e.was(k) == 0
+}
+
+/// Writes `key` and those behind it until one is in the file. They look like those in block `b`.
+priv fn Editor.fresh_keys(mut e: Editor, t: uq.yaml.Tree, src: [u8], b: u64, key: u32, own: bool = false) fails { uq.keep.NoWay } {
+    if key == 0 || e.was(key) != 0 { return }
+    let y: Style = e.style(b)
+    if y.column > 0 && (own || e.blocks[b].like != b) {
+        // their signs have a column of their own
+        y.column = 0
+        let k: u32 = key
+        while k != 0 && e.was(k) == 0 {
+            y.column = std.num.max(y.column, e.key_text(t.bytes(src, t.nodes[k].text)).len() + std.num.min(y.before, 1))
+            k = t.nodes[t.nodes[k].next].next
+        }
+    }
+    let k: u32 = key
+    while k != 0 && e.was(k) == 0 {
+        let v: u32 = t.nodes[k].next
+        e.fresh_key(t, src, y, k, t.bytes(src, t.nodes[v].text))?
+        k = t.nodes[v].next
+    }
+}
+
+priv fn Editor.fresh_key(mut e: Editor, t: uq.yaml.Tree, src: [u8], y: Style, key: u32, value: [u8]) fails { uq.keep.NoWay } {
+    if y.airy { e.empty_line() }
+    let x: uq.yaml.Extra = t.extra(key)
+    let lines: std.bytes.Bytes = std.bytes.Bytes.new()
+    e.signs.push(t, src, x.head, y.indent, mut lines)
+    let name: std.bytes.Bytes = e.key_text(t.bytes(src, t.nodes[key].text))
+    let blanks: u64 = std.num.min(y.before, 1)
+    if y.column == 0 { blanks = y.before } else if name.len() + blanks < y.column { blanks = y.column - name.len() }
+    for _ in 0..blanks { name.push_byte(' ') }
+    name.push_byte(y.sign)
+    if value.len > 0 { name.push_bytes(y.after) }
+    let note: std.bytes.Bytes = e.signs.behind(t, src, x.line, "")
+    if note.len() == 0 || !e.push_value(value, y.quote, note.view_of(), true, mut name) {
+        // the comment has no place behind this value
+        if note.len() > 0 || x.line.len > 0 { e.signs.push(t, src, x.line, y.indent, mut lines) }
+        note.clear()
+        if !e.push_value(value, y.quote, "", false, mut name) { fail uq.keep.NoWay {} }
+    }
+    e.add_lines(lines)
+    e.notes = e.notes.wrapping_add(sum_notes(note.view_of()))
+    e.out.push_bytes(y.indent)
+    e.out.push_bytes(name.view_of())
+    e.out.push_str(e.line_break)
+    e.fresh_foot(t, src, x.foot, y.indent)
+}
+
+priv fn Editor.fresh_foot(mut e: Editor, t: uq.yaml.Tree, src: [u8], foot: uq.yaml.Text, indent: [u8]) {
+    if foot.len == 0 { return }
+    let lines: std.bytes.Bytes = std.bytes.Bytes.new()
+    e.signs.push(t, src, foot, indent, mut lines)
+    lines.push_byte('\n')
+    e.add_lines(lines)
+    e.cut = true
+}
+
+/// Writes the sections behind `key` until one is in the file. Is there any?
+priv fn Editor.fresh_sections(mut e: Editor, t: uq.yaml.Tree, src: [u8], b: u64, key: u32) -> bool fails { uq.keep.NoWay } {
+    let k: u32 = t.nodes[t.nodes[key].next].next
+    let any: bool = false
+    while k != 0 && e.was(k) == 0 {
+        any = true
+        if e.is_airy() { e.empty_line() }
+        let x: uq.yaml.Extra = t.extra(k)
+        let indent: Vec<u8> = e.header_indent()
+        let lines: std.bytes.Bytes = std.bytes.Bytes.new()
+        e.signs.push(t, src, x.head, indent, mut lines)
+        let note: std.bytes.Bytes = e.signs.behind(t, src, x.line, "]")
+        if note.len() == 0 { e.signs.push(t, src, x.line, indent, mut lines) }
+        lines.push_bytes(indent)
+        e.add_lines(lines)
+        e.out.push_byte('[')
+        e.out.push_bytes(t.bytes(src, t.nodes[k].text))
+        e.out.push_byte(']')
+        e.out.push_bytes(note.view_of())
+        e.out.push_str(e.line_break)
+        e.notes = e.notes.wrapping_add(sum_notes(note.view_of()))
+        e.fresh_keys(t, src, b, t.nodes[t.nodes[k].next].child, true)?
+        e.fresh_foot(t, src, x.foot, indent)
+        k = t.nodes[t.nodes[k].next].next
+    }
+    any
+}
+
+/// The last header that has something above it.
+priv fn Editor.last_header(e: Editor) -> u64 {
+    let b: u64 = e.blocks.len()
+    if b == 0 { return 0 }
+    e.blocks[b - 1].from
+}
+
+/// Is there an empty line above headers?
+priv fn Editor.is_airy(e: Editor) -> bool {
+    let i: u64 = e.last_header()
+    i == 0 || e.has_gap(i)
+}
+
+/// Is there an empty line between an entry and the one before?
+priv fn Editor.has_gap(e: Editor, i: u64) -> bool {
+    let at: u64 = e.r.entries[i - 1].end
+    while at < e.r.entries[i].line { if is_empty(e.s, at) { return true }; at = next_line(e.s, at) }
+    false
+}
+
+priv fn Editor.header_indent(e: Editor) -> Vec<u8> {
+    let i: u64 = e.last_header()
+    if i >= e.r.entries.len() || !e.r.entries[i].header { return [] }
+    let at: u64 = e.r.entries[i].line
+    e.s.view_of()[at..skip_blanks(e.s, at)].to_vec()
+}
+
+/// How new keys in this block look.
+priv fn Editor.style(mut e: Editor, b: u64) -> Style {
+    if e.blocks.len() == 0 { return Style {} }
+    let like: u64 = e.blocks[b].like
+    if e.look is .Some(y) { if e.look_at == like { return y.clone() } }
+    let found: Style = e.style_of(e.blocks[like]) ?? Style {}
+    e.look = .Some(found.clone())
+    e.look_at = like
+    found
+}
+
+priv fn Editor.style_of(e: Editor, x: Block) -> Option<Style> {
+    let y: Style = Style { airy: true }
+    let s: [u8] = e.s
+    let count: u64 = 0
+    let width: u64 = 0
+    let quotes: u64 = 0
+    // they are all in one column, and that is no accident
+    let lined: bool = true
+    let sure: bool = false
+    for i in x.from..x.to {
+        let z: Entry = e.r.entries[i].clone()
+        let sign: u64 = skip_blanks(s, z.name.to)
+        if z.header || !has(e.o.delimiters, s[sign]) { continue }
+        if count > 0 && !e.has_gap(i) { y.airy = false }
+        if count > 0 && y.column != sign - z.name.from { lined = false }
+        if count > 0 && width != z.name.to - z.name.from { sure = true }
+        width = z.name.to - z.name.from
+        y.column = sign - z.name.from
+        y.before = sign - z.name.to
+        if y.before > 1 { sure = true }
+        y.sign = s[sign]
+        y.indent = s[z.line..z.name.from].to_vec()
+        if z.value.to > z.value.from {
+            let quote: str = e.quote_of(z)
+            if quotes == 0 { y.quote = quote } else if y.quote != quote { y.quote = "" }
+            quotes += 1
+            y.after = s[sign + 1..z.value.from].to_vec()
+        }
+        count += 1
+    }
+    if count == 0 { return .None }
+    if quotes == 0 { y.after = s[0..0].to_vec(); if y.before > 0 { y.after.push(' ') } }
+    if count < 2 { y.airy = false }
+    if !lined || !sure { y.column = 0 }
+    .Some(y)
+}
+
+// The new text is read again.
+
+/// Is `e.out` what the expression made?
+priv fn Editor.is_right(e: Editor, t: uq.yaml.Tree, src: [u8]) -> bool fails { uq.Bad } {
+    let b: [u8] = e.out.view_of()
+    let got: uq.yaml.Tree = uq.yaml.Tree.new()
+    let r: Reader = look(b, e.o, mut got)?
+    let sum: u64 = 0
+    for i in 0..r.marks.len() { sum = sum.wrapping_add(sum_notes(b[r.marks[i].from..r.marks[i].to])) }
+    if sum != e.notes || e.open != 0 { return false }
+    let k: u32 = got.nodes[r.file.sections].child
+    let n: u32 = t.nodes[e.new.sections].child
+    while k != 0 && n != 0 {
+        if !same_name(got.bytes(b, got.nodes[k].text), t.bytes(src, t.nodes[n].text)) { return false }
+        let x: u32 = got.nodes[got.nodes[k].next].child
+        let y: u32 = t.nodes[t.nodes[n].next].child
+        while x != 0 && y != 0 {
+            let value: u32 = t.nodes[y].next
+            if !same_name(got.bytes(b, got.nodes[x].text), t.bytes(src, t.nodes[y].text)) { return false }
+            if !is_value(got.bytes(b, got.nodes[got.nodes[x].next].text), e.in_file(t, src, y)) { return false }
+            x = got.nodes[got.nodes[x].next].next
+            y = t.nodes[value].next
+        }
+        if x != 0 || y != 0 { return false }
+        k = got.nodes[got.nodes[k].next].next
+        n = t.nodes[t.nodes[n].next].next
+    }
+    k == 0 && n == 0
+}
+
+/// A value that has quotes around it is written with only those, they are gone when it is read.
+priv fn is_value(got: [u8], want: [u8]) -> bool { got.eq(want) || has_own_quotes(want) && got.eq(want[1..want.len - 1]) }
+
+priv fn has_own_quotes(b: [u8]) -> bool {
+    b.len > 1 && (b[0] == '"' || b[0] == '\'') && std.bytes.find_byte(b, 1, b.len, b[0]) == b.len - 1
+}
+
+/// Keys that are `-` in the file get other numbers when one of them is gone.
+priv fn same_name(got: [u8], want: [u8]) -> bool { got.eq(want) || is_number_key(got) && is_number_key(want) }
+
+priv fn is_number_key(b: [u8]) -> bool {
+    if b.len < 2 || b[0] != '#' { return false }
+    for c in b[1..] { if c < '0' || c > '9' { return false } }
+    true
+}
+
+/// The value of a new key as it is in the file. When it didn't change the names in it are still there.
+priv fn Editor.in_file(e: Editor, t: uq.yaml.Tree, src: [u8], key: u32) -> [u8] from { e, t, src } {
+    let value: [u8] = t.bytes(src, t.nodes[t.nodes[key].next].text)
+    let was: u32 = e.was(key)
+    if was == 0 || !e.old.bytes(e.s, e.old.nodes[e.old.nodes[was].next].text).eq(value) { return value }
+    e.old.bytes(e.s, e.r.entries[e.last[was.to_u64()]].raw)
+}

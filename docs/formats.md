@@ -12,7 +12,7 @@ uq picks the format by the name of the first file and prints the same one. `-p` 
 | [HCL](#hcl) | `hcl`, `tf` | `.hcl`, `.tf`, `.tfvars` | ✓ | ✓ | ✓ | ✓ |
 | [XML](#xml) | `xml`, `x` | `.xml` | ✓ | ✓ | ✓ | |
 | [properties](#properties) | `props`, `p` | `.properties` | ✓ | ✓ | ✓ | |
-| [INI](#ini) | `ini` | `.ini` | ✓ | ✓ | ✓ | |
+| [INI](#ini) | `ini` | `.ini` | ✓ | ✓ | ✓ | ✓ |
 | [Lua](#lua) | `lua`, `l` | `.lua` | ✓ | ✓ | | |
 | [CSV and TSV](#csv-and-tsv) | `csv`, `c`, `tsv`, `t` | `.csv`, `.tsv` | ✓ | ✓ | | |
 | [base64 and URI](#base64-and-uri) | `base64`, `base64url`, `uri` | | ✓ | ✓ | | |
@@ -97,7 +97,7 @@ These print the whole file again:
 - expressions that turn a document into something else, like `.image` or `to_entries`
 - more than one file, except with `eval-all`
 
-JSON, TOML and HCL files work the same way. Lines that change in HCL get the layout of `terraform fmt`. Files in other formats are always printed as a whole.
+JSON, TOML, HCL and INI files work the same way. Lines that change in HCL get the layout of `terraform fmt`. Files in other formats are always printed as a whole.
 
 ## KYAML
 
@@ -438,9 +438,29 @@ db:
   # user = admin
 ```
 
+```sh
+uq -i '.db.port = 5433 | .db.password = "a;b" | .cache.size = 10' app.ini
+cat app.ini
+```
+
+```ini
+; settings of the shop
+name = shop
+
+; the main database
+[db]
+host    = localhost   ; only for tests
+port    = 5433
+; user = admin
+password = `a;b`
+
+[cache]
+size = 10
+```
+
 A comment starts with `;` or `#`, and new ones get the sign that the file has. One above a section or key belongs to that key: `.db | key | head_comment` reads it and `.db head_comment = "new"` sets it.
 
-Values that take others with `%(name)s` are printed with the result. A key that is only `-` becomes `#1`, `#2` and so on.
+Values that take others with `%(name)s` are printed with the result. With `-i` they stay as they are in the file, except those that the expression changes. A key that is only `-` becomes `#1`, `#2` and so on.
 
 `--ini-preserve-quotes` keeps the quotes around values, `--ini-key-value-delimiters` sets the characters that can be between a key and its value, by default `=:`.
 

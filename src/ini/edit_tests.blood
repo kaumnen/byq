@@ -1,0 +1,45 @@
+namespace uq
+
+/// What `-i` writes, "whole" when it has to print all of the file again.
+priv fn ini_edited(expr: str, doc: str) -> str needs { World, Posix, std.sys.Stdio } {
+    let o: Opts = Opts { input: .Ini, output: .Ini }
+    let w: Work = Work { e: Eval.new(), p: Printer.new(), by_spans: true }
+    try {
+        w.exp = w.e.parse(expr)?
+        w.e.files.push("x")
+        w.e.opts = o.clone()
+        file(mut w, std.slice.to_vec(doc), 0, o)?
+        if std.mem.take(mut w.edited) is .Some(b) { b.into_str_lossy() } else { "whole" }
+    } catch {
+        Bad { .. } => "bad"
+        Unsupported { .. } => "unsupported"
+        std.sys.IoError { .. } => "io"
+    }
+}
+
+test "ini edits keep the rest" {
+    provide { Sealed } {
+        let doc: str = "; top\n\n[a] ; one\nx  = 'y'   # two\n; three\n\n; four\n[b]\nz: %(x)s\nx: 1"
+        assert ini_edited(".a.x = \"y\"", doc) == doc
+        assert ini_edited(".a.x = \"q\"", doc) == doc.replace("'y'", "'q'")
+        assert ini_edited(".b.x = 2", doc) == doc.replace("x: 1", "x: 2")
+        assert ini_edited(".b.n = \"c;d\"", doc) == "${doc}\nn: `c;d`"
+        assert ini_edited("del(.a)", doc) == "; top\n\n; four\n[b]\nz: %(x)s\nx: 1"
+        assert ini_edited("del(.b)", doc) == "; top\n\n[a] ; one\nx  = 'y'   # two\n; three"
+        assert ini_edited("(.a | key) = \"c\"", doc) == doc.replace("[a]", "[c]")
+        assert ini_edited(".a.x line_comment = \"new\"", doc) == doc.replace("# two", "; new")
+        assert ini_edited(".b head_comment = \"new\"", doc) == doc.replace("; four", "; new")
+        assert ini_edited("... comments = \"\"", doc) == "[a]\nx  = 'y'\n\n[b]\nz: %(x)s\nx: 1"
+        assert ini_edited("sort_keys(..)", "b=1\r\n; a\r\na=2\r\n") == "; a\r\na=2\r\nb=1\r\n"
+        assert ini_edited(".a = \"'b c'\"", "a = \"x\" ; y\n") == "a = 'b c' ; y\n"
+        assert ini_edited(".a.y = 2", "[a]\nx=1\n[b]\n[a]\nx=2 ; c\n") == "[a]\nx=1\ny=2\n[b]\n[a]\nx=2 ; c\n"
+    }
+}
+
+test "ini files that can only be printed as a whole" {
+    provide { Sealed } {
+        assert ini_edited(".a = \"b\"", "[a]\nx = 1\n") == "a = b\n"
+        assert ini_edited(".[\" \"] = 1", "a = 1\n") == "whole"
+        assert ini_edited(".a", "a = 1\n") == "whole"
+    }
+}

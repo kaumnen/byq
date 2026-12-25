@@ -20,7 +20,7 @@
 > Blood is still unstable and uq evolves with it. Flags and output can change before 1.0, so use a fixed version in scripts and CI.
 
 - queries, edits, merges and converts files
-- `-i` changes only the lines it has to, spaces, empty lines and comments in the rest of a YAML, JSON, TOML or Terraform file stay as they are
+- `-i` changes only the lines it has to, spaces, empty lines and comments in the rest of a YAML, JSON, TOML, Terraform or INI file stay as they are
 - keeps comments, anchors and the order of keys
 - one 2 MB binary, nothing else to install
 

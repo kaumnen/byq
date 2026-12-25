@@ -50,7 +50,7 @@ priv struct Work {
     /// the same for formats that are edited line by line, and how the file is printed without the expression
     priv by_rows: bool = false
     priv before: Option<std.bytes.Bytes> = .None
-    /// the same for TOML, and the new text of the file
+    /// the same for TOML and INI, and the new text of the file
     priv by_spans: bool = false
     priv edited: Option<std.bytes.Bytes> = .None
     /// comments of TOML files that have nothing else
@@ -77,9 +77,10 @@ priv fn wants_rows(o: Opts) -> bool {
         && !o.colors && o.front == "" && o.split == "" && o.files.len() == 1
 }
 
-/// The same for TOML.
+/// The same for TOML and INI.
 priv fn wants_spans(o: Opts) -> bool {
-    o.in_place && !o.reformat && !o.pretty && o.input == Format.Toml && o.output == Format.Toml && !o.null_input && !o.nul
+    let known: bool = o.input == Format.Toml || o.input == Format.Ini
+    o.in_place && !o.reformat && !o.pretty && known && o.input == o.output && !o.null_input && !o.nul
         && !o.colors && o.front == "" && o.split == "" && (o.together || o.files.len() == 1)
 }
 
@@ -134,7 +135,11 @@ priv fn print_all(mut w: Work, r: Ctx, o: Opts) needs { World, Posix } fails { B
         w.p.out.clear()
         w.written += 1
     }
-    if w.by_spans && r.len == 1 { let id: u32 = w.e.pool[r.at]; w.edited = by_spans(mut w, id) }
+    if w.by_spans && r.len == 1 {
+        let id: u32 = w.e.pool[r.at]
+        w.edited = if o.input == Format.Toml { by_spans(mut w, id) }
+            else { ini.edited(w.e.src.view_range(0, w.first), o.ini, w.root, mut w.e.t, w.e.src.view_of(), id) }
+    }
     if r.len > 0 && w.rest.len() > 0 {
         if o.split != "" { fail Unsupported { what: "--front-matter with --split-exp" } }
         w.p.out.push_bytes(w.rest.view_of())

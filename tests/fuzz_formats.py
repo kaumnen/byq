@@ -154,7 +154,7 @@ def main():
             # yq gets it without comments and commas at the end
             expr, text = f'... comments="" | {expr}', text if plain(text).strip() else ""
         if "ini" in (source, target):
-            # yq has no comments for ini, all else is the same.
+            # yq has no comments for ini, all else is the same. keep_ini.py checks the comments
             expr = f'... comments="" | {expr}'
         return ["-p", source, "-o", target, *args, expr], text
 
