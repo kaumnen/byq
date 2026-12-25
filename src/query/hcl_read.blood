@@ -213,6 +213,16 @@ priv fn add_foot(mut t: yaml.Tree, all: [u8], id: u32, text: yaml.Text) {
 }
 
 priv fn join_lines(mut t: yaml.Tree, all: [u8], a: yaml.Text, b: yaml.Text) -> yaml.Text {
+    // `/* */` stays what it is
+    let source: yaml.Text = push_lines(mut t, all, as_written(t, a), as_written(t, b))
+    let both: yaml.Text = push_lines(mut t, all, a, b)
+    t.raws.push(yaml.Raw { at: both.at, source: source })
+    both
+}
+
+priv fn as_written(t: yaml.Tree, x: yaml.Text) -> yaml.Text { let raw: yaml.Text = t.raw(x); if raw.len > 0 { raw } else { x } }
+
+priv fn push_lines(mut t: yaml.Tree, all: [u8], a: yaml.Text, b: yaml.Text) -> yaml.Text {
     let both: std.bytes.Bytes = std.bytes.Bytes.new()
     both.push_bytes(t.bytes(all, a))
     both.push_byte('\n')

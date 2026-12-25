@@ -315,7 +315,8 @@ def check(uq, seed, text):
         if code:
             return "not read", "", 0, 0
         paths = json.loads(run(uq, ["-o", "json", "[.. | path | select(length > 0)]", "a.toml"], cwd)[1] or b"[]")
-        path = rnd.choice([x for x in paths if not str(x[-1]).startswith("zz_")] or [["a"]])
+        # `*` in an expression is all keys
+        path = rnd.choice([x for x in paths if not str(x[-1]).startswith("zz_") and not re.search("[*?]", str(x))] or [["a"]])
         ref = "." + "".join(f"[{x}]" if isinstance(x, int) else "[" + json.dumps(x) + "]" for x in path)
         expr = re.sub(r"\bP\b", lambda _: ref, re.sub(r"\bV\b", lambda _: rnd.choice(WORDS), rnd.choice(EDITS)))
         code, want, _ = run(uq, [expr, "a.toml"], cwd)
