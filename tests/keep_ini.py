@@ -107,6 +107,9 @@ EXAMPLES = [
     ('. foot_comment = "new"', "; end", "; new"),
 ]
 
+# values that end with `\`
+SLASHES = '[a]\nb = "C:\\c\\"\nd = `"e" \\`\nf = g\\ ; h\ni = 1\n'
+
 # file, expression, result
 FILES = [
     ("a = 1\nb = 2", ".b = 3", "a = 1\nb = 3"),
@@ -164,6 +167,9 @@ FILES = [
     ("a = 'x' ; one\n", '.a = "it\'s"', "a = it's ; one\n"),
     ("a = x y ; one\n", '.a = "\\"z\\""', 'a = "z" ; one\n'),
     ("a = x ; one `\n", '.a = "y;z"', 'a = """y;z""" ; one `\n'),
+    (SLASHES, ".a.i = 2", '[a]\nb = "C:\\c\\"\nd = `"e" \\`\nf = g\\ ; h\ni = 2\n'),
+    ('a = "b"\nc = 1\n', '.a = "C:\\\\"', 'a = "C:\\"\nc = 1\n'),
+    ("a = b\nc = 1\n", '.a = "C:\\\\"', 'a = "C:\\"\nc = 1\n'),
     ("a = %(b)s\nb = 1\n[c]\nd = %(a)s ; d\n", '.b = 2 | .c.e = 3', "a = %(b)s\nb = 2\n[c]\nd = %(a)s ; d\ne = 3\n"),
     ("  [a]\n  x = 1\n\n  [b]\n  y = 1\n", ".a.z = 1 | .c.d = 1", "  [a]\n  x = 1\n  z = 1\n\n  [b]\n  y = 1\n\n  [c]\n  d = 1\n"),
     ("[a]\nx = 1\n\n\n[b]\ny = 1\n\n", "del(.b)", "[a]\nx = 1\n\n"),
@@ -403,7 +409,7 @@ def print_again(uq, text, cwd, file):
     # `-` is printed as `#1`, a comment
     text = re.sub(rb"(?m)^[ \t]*-[ \t]*[=:].*\n?", b"", text)
     before = read(text)
-    if not before or any(re.match("[#;[\"`]", k) or v[-1:] == "\\" or v != unquoted(v) for pairs in before.data.values() for k, v in pairs):
+    if not before or any(re.match("[#;[\"`]", k) or v != unquoted(v) for pairs in before.data.values() for k, v in pairs):
         return None
     file("c.ini", text)
     file("c.yaml", run(uq, ["-o", "yaml", ".", "c.ini"], cwd)[1])
@@ -511,7 +517,7 @@ def main():
                 with open(rnd.choice(files), "rb") as f:
                     yield rnd.random(), f.read()
                 continue
-            text = rnd.choice(texts + [MAIN] * 3)
+            text = rnd.choice(texts + [MAIN] * 3 + [SLASHES])
             if rnd.random() < .4:
                 text = mutate(text, rnd, tokens, notes)
             yield rnd.random(), other_layout(rnd, text).encode()
