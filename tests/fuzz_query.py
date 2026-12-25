@@ -604,6 +604,8 @@ LOST_ROW = re.compile(r"(@[ct]sv\b|to_[ct]sv).*(@[ct]svd|from_[ct]sv)", re.S)
 NULL_IN_XML = re.compile(r"(@xml\b|to_xml).*(@xmld|from_xml)", re.S)
 # `[{}, {}] | .[] | key | [del(.)]` gives 0 for both in yq
 DELETED_KEY = re.compile(r"\bkey\b.*\bdel\(\s*\.\s*\)", re.S)
+# `327663360` is `3.2766336e+08` in yq
+LONG_NUMBER = re.compile(r"/.*\blength\b", re.S)
 # with it yq finds a merged key again that another one has replaced
 SPLIT_MERGE = re.compile(r"split_?doc", re.I)
 
@@ -931,7 +933,7 @@ def check(yq, uq, case, timeout=TIMEOUT):
     lost_row = (want[0], got[0]) == (1, 0) and LOST_ROW.search(row["expr"])
     no_text = (want[0], got[0]) == (0, 1) and NULL_IN_XML.search(row["expr"])
     merged = "<<" in case.doc + case.doc2 + row["expr"] and SPLIT_MERGE.search(row["expr"])
-    return "different on purpose" if kind == "wrong" and (lost_row or no_text or merged or on_purpose(row["expr"])) else kind, want, got
+    return "different on purpose" if kind == "wrong" and (lost_row or no_text or merged or LONG_NUMBER.search(row["expr"]) or on_purpose(row["expr"])) else kind, want, got
 
 
 def shrink(yq, uq, case, want, got):
