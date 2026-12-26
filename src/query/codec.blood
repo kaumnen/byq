@@ -23,7 +23,9 @@ pub fn Eval.write(mut e: Eval, id: u32, how: How, mut out: std.bytes.Bytes)
     match how.format {
         .Json | .Jsonc => if !(e.kind(id) is .Scalar && how.unwrap) {
             let from: u64 = out.len()
-            if how.format == Format.Json { json.emit(e.t, e.src.view_of(), id, how.indent, mut out)? }
+            // a single value has no comments, only when it is the whole document
+            let single: bool = e.kind(id) is .Scalar && (e.t.nodes[id].parent != 0 || e.origin(id).line == 0)
+            if how.format == Format.Json || single { json.emit(e.t, e.src.view_of(), id, how.indent, mut out)? }
             else { json.emit_notes(e.t, e.src.view_of(), id, how.indent, mut out)? }
             if how.colors { add_colors(mut out, from, how.format) }
             return

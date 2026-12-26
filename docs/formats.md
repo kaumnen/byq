@@ -182,6 +182,16 @@ cat tsconfig.json
 }
 ```
 
+A single value is printed without its comment.
+
+```sh
+uq .compilerOptions.target tsconfig.json
+```
+
+```json
+"es2024"
+```
+
 Files that end with `.json` can have comments too and keep them. `-o json` prints JSON without comments, `-o jsonc` with them.
 
 ```sh

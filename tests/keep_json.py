@@ -91,6 +91,16 @@ FILES = [
     ('// nothing yet\n', ".a = 1", '// nothing yet\n{\n  "a": 1\n}\n'),
 ]
 
+# what is printed without `-i`: a single value has no comments, all else keeps them
+READ = [
+    (".a", "1\n"),
+    (".l[]", '"x // y"\n3\n'),
+    (".a + 1", "2\n"),
+    (".l[1] | . // 5", "3\n"),
+    (".o", '{\n  "k": 2 // four\n}\n'),
+]
+READ_FROM = '{\n  // zero\n  "a": 1, // one\n  "l": [\n    "x // y", // two\n    3 /* three */\n  ],\n  "o": {\n    "k": 2 // four\n  }\n}\n'
+
 # `P` is a path that is there, `V` a value
 EDITS = """
 P = V
@@ -152,6 +162,16 @@ def examples(uq):
                     if wrong == 1:
                         print(f"{expr} in {name} on {a!r}\n  want {b!r}\n  got  {out!r} {err.decode()}")
         failed += wrong
+    with tempfile.TemporaryDirectory() as cwd:
+        for name in ("a.json", "a.jsonc"):
+            with open(os.path.join(cwd, name), "w") as f:
+                f.write(READ_FROM)
+            for expr, want in READ + [(".", READ_FROM)]:
+                out = run(uq, [expr, name], cwd)[1].decode()
+                count += 1
+                if out != want:
+                    failed += 1
+                    print(f"{expr} in {name}\n  want {want!r}\n  got  {out!r}")
     print(f"{count - failed} of {count} examples are right")
     return failed
 
