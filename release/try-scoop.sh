@@ -11,7 +11,11 @@ release/scoop.sh 0.0.0 "$temp/checksums.txt" | sed 's#https://github.com/.*/\(uq
 cat "$temp/uq.json"
 MANIFEST=$(cygpath -w "$temp/uq.json") powershell -NoProfile -ExecutionPolicy Bypass -Command '
     $ErrorActionPreference = "Stop"
-    Invoke-WebRequest -UseBasicParsing get.scoop.sh -OutFile install.ps1
+    # the server is too busy sometimes
+    for ($n = 1; ; $n++) {
+        try { Invoke-WebRequest -UseBasicParsing get.scoop.sh -OutFile install.ps1; break }
+        catch { if ($n -eq 5) { throw }; Start-Sleep 15 }
+    }
     ./install.ps1 -RunAsAdmin
     Remove-Item install.ps1
     $env:PATH = "$HOME\scoop\shims;$env:PATH"
