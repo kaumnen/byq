@@ -1,6 +1,6 @@
 Package {
     name: "uq"
-    version: "0.3.0"
+    version: "0.3.1"
     src: "src"
     entry: "uq.main"
     toolchain: "0.0.22"

@@ -1,7 +1,7 @@
 /// What `--help` and `--version` print.
 namespace uq
 
-pub const VERSION: str = "uq 0.3.0\n"
+pub const VERSION: str = "uq 0.3.1\n"
 
 pub const HELP: str = "uq reads, changes and converts YAML, JSON, XML, TOML, HCL, INI, Lua, properties, CSV and TSV.
 The docs are at https://uq.kaumnen.com/docs/

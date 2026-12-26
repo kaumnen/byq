@@ -118,7 +118,7 @@ The chart and the memory are for [GitHub's OpenAPI description](https://github.c
 ## GitHub Actions
 
 ```yaml
-- uses: kaumnen/uq@v0.3.0
+- uses: kaumnen/uq@v0.3.1
   id: image
   with:
     cmd: uq '.services.web.image' compose.yaml
